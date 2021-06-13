@@ -5,5 +5,8 @@
 
 pub mod bit_reader;
 pub mod bmff;
+pub mod entropy_coding;
 pub mod error;
 pub mod headers;
+pub mod icc;
+mod util;
