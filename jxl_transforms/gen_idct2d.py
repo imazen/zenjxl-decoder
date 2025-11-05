@@ -62,8 +62,7 @@ def impl_r_less_c(ROWS, COLS):
         "D::F32Vec::transpose_square(d, &mut data[i * %d + j..], column_chunks);" % COLS
     )
     print("}")
-    maybe_wrap(
-        COLS, "do_idct_%d_rowblock(d, &mut data[i * %d..])" % (COLS, COLS))
+    maybe_wrap(COLS, "do_idct_%d_rowblock(d, &mut data[i * %d..])" % (COLS, COLS))
     print("}")
     # Step 2: do column-DCTs on groups of K columns, transposing KxK blocks back.
     print("for i in 0..column_chunks {")
@@ -86,13 +85,10 @@ def impl_square(N):
     # Step 2: do column-DCTs on groups of K columns, transposing KxK blocks and
     # swapping them in their final place as we do so.
     print("for i in 0..chunks {")
-    print(
-        "D::F32Vec::transpose_square(d, &mut data[i * %d + i..], chunks);" % N)
+    print("D::F32Vec::transpose_square(d, &mut data[i * %d + i..], chunks);" % N)
     print("for j in i+1..chunks {")
-    print(
-        "D::F32Vec::transpose_square(d, &mut data[j * %d + i..], chunks);" % N)
-    print(
-        "D::F32Vec::transpose_square(d, &mut data[i * %d + j..], chunks);" % N)
+    print("D::F32Vec::transpose_square(d, &mut data[j * %d + i..], chunks);" % N)
+    print("D::F32Vec::transpose_square(d, &mut data[i * %d + j..], chunks);" % N)
     print("for k in 0..D::F32Vec::LEN {")
     print("data.swap(i * %d + j + k * chunks, j * %d + i + k * chunks);" % (N, N))
     print("}")
@@ -165,8 +161,7 @@ for ROWS, COLS in SIZES:
     print("#[inline(always)]")
     print("#[allow(unused_variables)]")
     print(
-        "pub fn idct2d_%d_%d<D: SimdDescriptor>(d: D, data: &mut[f32]) {" % (
-            ROWS, COLS)
+        "pub fn idct2d_%d_%d<D: SimdDescriptor>(d: D, data: &mut[f32]) {" % (ROWS, COLS)
     )
     if ROWS < 4 or COLS < 4:
         descriptor = "jxl_simd::ScalarDescriptor"
