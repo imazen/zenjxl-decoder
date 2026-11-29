@@ -29,6 +29,16 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ### Fixed
 
+- CLI: write PNG and APNG output through zenpng (zenpixels-0.5 branch,
+  `a25ffa82`, pinned by git with matching workspace patches; CLI MSRV 1.93).
+  The former `png` 0.18.1 `StreamWriter` path put a sequence number into
+  every IDAT chunk of animated output, which independent decoders reject.
+  Samples keep their decoded depth and colour under zero alpha; sRGB output
+  is now signalled by cICP instead of sRGB/gAMA/cHRM. APNG frames are written
+  as RGB/RGBA (16-bit frames as RGBA16), and animated gray output with an ICC
+  profile is refused. `tests/png_output.rs` reads every frame back with the
+  `png` crate.
+
 - Return a decode error when an inverse Modular RCT receives incompatible
   input grids, before scheduling its tiles.
 - Reproduce the pinned libjxl AVX2 noise rounding and retain exact RGB F32

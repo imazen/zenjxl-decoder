@@ -28,3 +28,14 @@ chunks_exact_to_as_chunks = "allow"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+# zenjxl-decoder-cli's zenpng dependency (zenpixels-0.5 branch, a25ffa82) is
+# built against these unreleased revisions; they match that commit's own
+# [patch.crates-io]. No other workspace member uses these crates.
+[patch.crates-io]
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "c52b17d196474bdb44821079d0487468e8b5979b" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "07a9efb91a3e2d1a693db1b0d057377efcd35966" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "07a9efb91a3e2d1a693db1b0d057377efcd35966" }
+garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
+linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "ae83f19426737635fee3dd16f228681019f52585" }
+zenflate = { git = "https://github.com/imazen/zenflate", rev = "7270e38faca9cdbae793938fa229d40ac4fe4c39" }
