@@ -186,17 +186,15 @@ This fork builds on `libjxl/jxl-rs` and adds the pieces a production service nee
 
 ## Conformance
 
-Against the [libjxl/conformance](https://github.com/libjxl/conformance) suite (Level 5): **17/23 passing** (as of December 2025).
+Against the [libjxl/conformance](https://github.com/libjxl/conformance) suite, both corpus lists (24 Level 5 and 16 additional Level 10 cases): **40/40 passing** (2026-11-29, `b1d0f990` of the suite). The strict harness also checks header metadata against each `test.json`, the 15 embedded `original.icc` profiles byte for byte and the 6 `reconstructed.jpg` files byte for byte.
 
 ```bash
-cargo test --features cms conformance -- --ignored --nocapture
+just conformance-data ~/conformance             # 1.2 GB
+CONFORMANCE_PATH=~/conformance just conformance-lcms    # CLI lcms2 provider
+CONFORMANCE_PATH=~/conformance just conformance-moxcms  # library, MoxCMS
 ```
 
-| Status | Tests |
-|--------|-------|
-| Pass | alpha_nonpremultiplied, alpha_triangles, bench_oriented_brg_5, bicycles, blendmodes_5, cafe_5, delta_palette, grayscale_5, grayscale_jpeg_5, grayscale_public_university, lz77_flower, noise_5, opsin_inverse_5, patches_5, patches_lossless, sunset_logo, upsampling_5 |
-| Skip | animation_icos4d_5, animation_newtons_cradle, animation_spline_5 (animation *rendering* not yet supported; animation metadata is parsed — see `JxlBasicInfo::animation`, reachable from `read_header`'s `JxlImageInfo` or a decoded `JxlImage`) |
-| Fail | bike_5, progressive_5 (out-of-gamut / HDR values), spot (6-channel output not yet supported) |
+`spot` and `mul_no_extra_channels` are listed under Level 5 upstream but clear `modular_16bit_buffers`, which ISO/IEC 18181-1 Annex M, Table M.1 permits only at Level 10; they are refused at the default Level 5 and checked at Level 10.
 
 Against [codec-corpus](https://github.com/imazen/codec-corpus) (184 JXL files with djxl reference output): **184/184 passing** (as of December 2025).
 

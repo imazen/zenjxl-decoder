@@ -179,11 +179,21 @@ struct FrameInfo {
     peak_error: f32,
 }
 
+/// Upstream lists these in `main_level5.txt`, but both clear
+/// `modular_16bit_buffers`, which ISO/IEC 18181-1 Annex M, Table M.1 permits
+/// only at Level 10 (`spot` also signals Level 10 in its `jxll` box). Their
+/// Level 5 refusal is tested in `conformance_limit_tests`; pixels are checked
+/// at Level 10.
+const LEVEL5_LISTED_REQUIRING_LEVEL10: &[&str] = &["spot", "mul_no_extra_channels"];
+
 /// Metadata for a conformance test case.
 #[derive(Debug)]
 struct ConformanceTestCase {
     name: String,
     path: PathBuf,
+    /// Level used to decode: Level 5 for `main_level5.txt` entries (except
+    /// [`LEVEL5_LISTED_REQUIRING_LEVEL10`]), Level 10 for the rest.
+    level: crate::api::JxlCodestreamLevel,
     frames: Vec<FrameInfo>,
     #[allow(dead_code)]
     intensity_target: f32,
@@ -266,6 +276,7 @@ fn parse_test_json(path: &Path) -> Option<ConformanceTestCase> {
     Some(ConformanceTestCase {
         name: path.file_name()?.to_str()?.to_string(),
         path: path.to_path_buf(),
+        level: crate::api::JxlCodestreamLevel::Level10,
         frames,
         intensity_target,
         extra_channel_types,
@@ -273,51 +284,54 @@ fn parse_test_json(path: &Path) -> Option<ConformanceTestCase> {
     })
 }
 
-/// Discover all conformance test cases.
+/// Read a corpus list (`main_level5.txt` / `main_level10.txt`).
+fn read_corpus_list(testcases_dir: &Path, list: &str) -> Vec<String> {
+    let path = testcases_dir.join(list);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("conformance corpus list {path:?}: {e}"))
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+/// Discover the conformance test cases of both corpus lists.
+///
+/// Each case appears once: entries of `main_level5.txt` decode at Level 5
+/// (except [`LEVEL5_LISTED_REQUIRING_LEVEL10`]); entries only in
+/// `main_level10.txt` decode at Level 10.
 fn discover_conformance_tests() -> Vec<ConformanceTestCase> {
-    // Ensure conformance data is available (auto-fetch if needed)
-    let conformance_dir = match ensure_conformance_data() {
-        Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("Conformance data not available: {}", e);
-            return vec![];
-        }
-    };
-
+    use crate::api::JxlCodestreamLevel;
+    let conformance_dir =
+        ensure_conformance_data().unwrap_or_else(|e| panic!("conformance data: {e}"));
     let testcases_dir = conformance_dir.join("testcases");
+    let level5 = read_corpus_list(&testcases_dir, "main_level5.txt");
+    let level10 = read_corpus_list(&testcases_dir, "main_level10.txt");
 
-    // Read main_level5.txt to get the list of tests
-    let corpus_path = testcases_dir.join("main_level5.txt");
-    let test_names: Vec<String> = if corpus_path.exists() {
-        std::fs::read_to_string(&corpus_path)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|s| s.trim().to_string())
-            .collect()
-    } else {
-        // Fall back to listing directories
-        std::fs::read_dir(&testcases_dir)
-            .ok()
-            .map(|entries| {
-                entries
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.path().is_dir())
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let mut names: Vec<(String, JxlCodestreamLevel)> = Vec::new();
+    for name in level5 {
+        let level = if LEVEL5_LISTED_REQUIRING_LEVEL10.contains(&name.as_str()) {
+            JxlCodestreamLevel::Level10
+        } else {
+            JxlCodestreamLevel::Level5
+        };
+        names.push((name, level));
+    }
+    for name in level10 {
+        if !names.iter().any(|(n, _)| *n == name) {
+            names.push((name, JxlCodestreamLevel::Level10));
+        }
+    }
 
-    test_names
+    names
         .into_iter()
-        .filter_map(|name| {
+        .map(|(name, level)| {
             let test_path = testcases_dir.join(&name);
-            if test_path.exists() {
-                parse_test_json(&test_path)
-            } else {
-                None
-            }
+            let mut case = parse_test_json(&test_path)
+                .unwrap_or_else(|| panic!("conformance case {name}: unreadable test.json"));
+            case.level = level;
+            case
         })
         .collect()
 }
@@ -406,7 +420,10 @@ struct DecodeResult {
 /// planar buffers and interleaved into the final pixel array. This ensures the
 /// output matches the NPY reference layout which includes all channels.
 #[cfg(feature = "cms")]
-fn decode_jxl_to_f32(path: &Path) -> Result<DecodeResult, String> {
+fn decode_jxl_to_f32(
+    path: &Path,
+    level: crate::api::JxlCodestreamLevel,
+) -> Result<DecodeResult, String> {
     use crate::image::{Image, Rect};
 
     let data = std::fs::read(path).map_err(|e| format!("Failed to read JXL: {}", e))?;
@@ -418,6 +435,8 @@ fn decode_jxl_to_f32(path: &Path) -> Result<DecodeResult, String> {
         render_spot_colors: false,
         ..JxlDecoderOptions::default()
     };
+    let mut options = options;
+    options.limits.max_codestream_level = level;
 
     let mut decoder = JxlDecoder::<states::Initialized>::new(options);
 
@@ -965,7 +984,7 @@ mod tests {
         eprintln!("  Reference shape: {:?}", ref_shape);
 
         // Decode JXL
-        let result = decode_jxl_to_f32(&input_path)?;
+        let result = decode_jxl_to_f32(&input_path, test.level)?;
         eprintln!(
             "  Decoded shape: ({}, {}, {}, {})",
             result.frames, result.height, result.width, result.channels
@@ -1126,15 +1145,11 @@ mod tests {
     #[ignore] // Run with: CONFORMANCE_PATH=/path/to/conformance cargo test --features cms run_all_conformance -- --ignored --nocapture
     fn run_all_conformance() {
         let tests = discover_conformance_tests();
-        if tests.is_empty() {
-            eprintln!("No conformance tests found. Set CONFORMANCE_PATH.");
-            eprintln!("1. git clone https://github.com/libjxl/conformance");
-            eprintln!("2. cd conformance && bash scripts/download_and_symlink_using_curl.sh");
-            eprintln!(
-                "3. CONFORMANCE_PATH=/path/to/conformance cargo test --features cms run_all_conformance -- --ignored --nocapture"
-            );
-            return;
-        }
+        assert!(
+            !tests.is_empty(),
+            "no conformance tests found; set CONFORMANCE_PATH to a libjxl/conformance \
+             checkout after scripts/download_and_symlink_using_curl.sh"
+        );
 
         eprintln!("Running {} conformance tests...\n", tests.len());
 
@@ -1174,10 +1189,6 @@ mod tests {
             #[test]
             #[ignore]
             fn $name() {
-                if conformance_dir().is_none() {
-                    eprintln!("Skipped: CONFORMANCE_PATH not set");
-                    return;
-                }
                 run_conformance_test(stringify!($name)).unwrap();
             }
         };
@@ -1199,6 +1210,7 @@ mod tests {
     conformance_test!(grayscale_jpeg_5);
     conformance_test!(grayscale_public_university);
     conformance_test!(lz77_flower);
+    conformance_test!(mul_no_extra_channels);
     conformance_test!(noise_5);
     conformance_test!(opsin_inverse_5);
     conformance_test!(patches_5);
@@ -1207,4 +1219,22 @@ mod tests {
     conformance_test!(spot);
     conformance_test!(sunset_logo);
     conformance_test!(upsampling_5);
+
+    // Level 10 conformance tests (main_level10.txt entries not in main_level5.txt)
+    conformance_test!(alpha_premultiplied);
+    conformance_test!(animation_icos4d);
+    conformance_test!(animation_spline);
+    conformance_test!(bench_oriented_brg);
+    conformance_test!(bike);
+    conformance_test!(blendmodes);
+    conformance_test!(cafe);
+    conformance_test!(cmyk_layers);
+    conformance_test!(grayscale_jpeg);
+    conformance_test!(grayscale);
+    conformance_test!(lossless_pfm);
+    conformance_test!(noise);
+    conformance_test!(opsin_inverse);
+    conformance_test!(patches);
+    conformance_test!(progressive);
+    conformance_test!(upsampling);
 }

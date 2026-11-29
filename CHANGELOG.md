@@ -8,6 +8,14 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ### Changed
 
+- Tests: the conformance harnesses cover both libjxl/conformance lists, each
+  at its level (`spot` and `mul_no_extra_channels` at Level 10 per ISO/IEC
+  18181-1 Annex M, Table M.1, with a regular test of their Level 5 refusal).
+  New `zenjxl-decoder-cli/tests/conformance_lcms.rs` decodes with lcms2 and
+  checks `test.json` metadata, embedded `original.icc` and `reconstructed.jpg`
+  byte for byte (40/40 cases). CI runs conformance on pushes to `main` in
+  `conformance.yml`, including the Level 10 list and the strict harness.
+
 - Upgrade `archmage` and `magetypes` to `0.9.33` (including `fuzz/Cargo.lock`,
   retaining `moxcms` 0.9.1 in `Cargo.lock`).
 - Bump compatible stable dependencies (`enough` 0.4.5, `almost-enough` 0.4.5,

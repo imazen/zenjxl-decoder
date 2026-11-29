@@ -545,3 +545,25 @@ profile-admission-fault output:
 
 decoder-regions llvm archive output kind:
     python3 scripts/decoder_regions.py {{quote(llvm)}} {{quote(archive)}} {{quote(output)}} --kind {{quote(kind)}}
+
+# libjxl/conformance data (1.2 GB from the public jxl-conformance bucket) into <dir>.
+conformance-data dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! -d '{{dir}}/.git' ]]; then git clone --depth 1 https://github.com/libjxl/conformance '{{dir}}'; fi
+    bash '{{dir}}/scripts/download_and_symlink_using_curl.sh'
+
+# Both corpus lists through the CLI's lcms2 provider, with metadata, embedded
+# original.icc and reconstructed.jpg checks. Caller sets CONFORMANCE_PATH.
+conformance-lcms:
+    cargo test --locked --release -p zenjxl-decoder-cli --test conformance_lcms -- --ignored --nocapture
+
+# Both corpus lists through the library harness (MoxCMS). Caller sets CONFORMANCE_PATH.
+conformance-moxcms:
+    cargo test --locked --release -p zenjxl-decoder --features cms,threads,jpeg --lib -- run_all_conformance --ignored --nocapture --test-threads=1
+
+# PNG/APNG output read back by the png crate, and the Level 5 refusal of
+# upstream Level-5-listed streams without 16-bit modular buffers.
+png-and-level-check:
+    cargo test --locked --release -p zenjxl-decoder-cli --test png_output
+    cargo test --locked --release -p zenjxl-decoder --all-features --lib -- upstream_level5_listed_streams_without_16bit_buffers_require_level10

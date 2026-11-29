@@ -706,6 +706,53 @@ mod conformance_limit_tests {
         );
     }
 
+    /// ISO/IEC 18181-1 Annex M, Table M.1: `modular_16bit_buffers` is `true`
+    /// at Level 5 and `true or false` at Level 10, and a codestream without a
+    /// level signal is assumed to conform to Level 5.
+    ///
+    /// libjxl/conformance lists both streams in `main_level5.txt`, but both
+    /// clear the flag. `spot` carries a `jxll` box signalling Level 10;
+    /// `mul_no_extra_channels` is a bare codestream (assumed Level 5). Both
+    /// must be refused at Level 5 and accepted at Level 10.
+    #[test]
+    fn upstream_level5_listed_streams_without_16bit_buffers_require_level10() {
+        let spot = crate::util::test::fixture_bytes("conformance_test_images/spot.jxl");
+        let mul = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/testdata/jxlrs-858/mul_no_extra_channels.jxl"),
+        )
+        .unwrap();
+        // spot: ISOBMFF container whose `jxll` box (after JXL and ftyp) says 10.
+        assert_eq!(&spot[4..8], b"JXL ");
+        assert_eq!(&spot[36..40], b"jxll");
+        assert_eq!(spot[40], 10);
+        // mul_no_extra_channels: bare codestream, no level signal.
+        assert_eq!(&mul[..2], &[0xff, 0x0a]);
+
+        for (name, data) in [("spot", &spot), ("mul_no_extra_channels", &mul)] {
+            let level10 = JxlDecoderLimits::unlimited();
+            crate::api::read_header_with(data, level10.clone())
+                .unwrap_or_else(|e| panic!("{name}: Level 10 header: {e:?}"));
+            let error = crate::api::read_header_with(
+                data,
+                level10.with_max_codestream_level(JxlCodestreamLevel::Level5),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{name}: Level 5 must refuse modular_16bit_buffers=false"));
+            assert!(
+                matches!(
+                    error.error(),
+                    Error::LimitExceeded {
+                        resource: "modular buffer bits",
+                        actual: 32,
+                        limit: 16,
+                    }
+                ),
+                "{name}: {error:?}"
+            );
+        }
+    }
+
     #[test]
     fn black_channel_requires_cmyk_icc_and_gray_flag_matches_profile() {
         use crate::headers::color_encoding::ColorSpace;

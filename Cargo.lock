@@ -2517,6 +2517,7 @@ dependencies = [
  "lcms2",
  "png",
  "rayon",
+ "serde_json",
  "tracing-subscriber",
  "vergen-gitcl",
  "zencodec",
