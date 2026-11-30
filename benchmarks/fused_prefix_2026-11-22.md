@@ -545,3 +545,58 @@ The focused release tests take 99 s at 4.29 GiB peak RSS.
 [class summaries](fused_rle_gradient_i32_classes_2026-11-22.tsv).
 The raw samples, pixel and binary hashes, and commands are under
 `gradient-i32-i270-2026-11-22` on i270.
+
+## Two-symbol replay on Zen 3
+
+Main contains the frame-owned one-residual lookup in `6000956`, the
+shared fixed-Gradient RLE lookup in `8496962` and `e14ae58`, and
+boundary recycling in `ff36edc`. The two-residual lookup and group
+interleaving remain experimental. This replay adapts the two-residual
+change to the landed frame tree, eligibility checks, and fallback
+reader. Each eligible cluster's memory-tracked table grows from 16 KiB
+to 32 KiB. The pair builder looks up the second residual in the same
+table and stores it when both lengths fit the 12-bit window. [PR 61](https://github.com/imazen/zenjxl-decoder/pull/61)
+
+The baseline is `c2f434e13e8b28ebe2421302f48c2dca5dec9377` and the
+local candidate is `f7bb23fe2c374e7cec8803471b9e684a8e6b5730`. Both
+use Rust 1.100.0, locked release dependencies and `all-simd,threads`.
+The Ryzen 9 5900XT runs used one, four and eight physical cores on the
+same CCD, starting at Linux CPU 8. The two CLI binaries start with
+SHA-256 `efc21bf094bd` and `2d20c8f10078`, respectively.
+
+| Fast-prefix workload | 1 worker | 4 workers | 8 workers |
+|---|---:|---:|---:|
+| Cold allocating, four photos | 1.110× | 1.087× | 1.032× |
+| Warm allocating, four photos | 0.871× | 1.102× | 1.053× |
+| Warm allocating repeat, four photos | 1.122× | | |
+| Reused caller buffer, three 2048×2048 photos | 1.125× | 1.082× | 1.039× |
+
+Each cell is the median of the per-file paired throughput ratios. The
+CLI measures decoding resident input to fresh u8 output with CMS
+disabled. Cold uses three blocks of five fresh processes per arm. Warm
+uses five blocks of five timed decodes after one warm-up per process.
+The reuse comparison uses Zenbench with four paired process blocks.
+Each process supplies 15 timed decodes into an existing RGB8 buffer.
+Every comparison includes a baseline A/A repeat. The VarDCT reuse
+control reaches 0.999×, 0.998× and 1.003×. The initial reuse run reached
+its deadline during that control. A resumed run completed the control
+and retained all completed photo cases.
+
+The original one-worker warm run puts three of four photos below
+0.88×. The same one-worker replay, with lower host load, puts all
+four at 1.112×–1.193× and their A/A medians at 0.999×–1.000×.
+Multi-worker fast-prefix A/A medians range from 0.915× to 1.173×
+across endpoints. The warm runs disagree on the direction at one
+worker, and the broader scaling result remains unresolved. The
+candidate stays experimental.
+
+All 48 PNG8 and all 48 PNG16 readbacks match across the two builds and
+worker counts. Fourteen lossless inputs also match independent
+normalized 16-bit samples from libjxl 0.13.0 `b877389`. The encoded
+byte counts are fixed. All 24 focused Modular tests pass, including a
+check that the paired reader ran and matched the ordinary cursor.
+Scoped formatting and strict release library Clippy pass.
+Run-heavy peak RSS is 0.28 GiB across timing runs and 4.14 GiB for
+the focused test build and execution.
+
+[Per-file speed, input hashes and A/A measurements](two_symbol_prefix_2026-11-30.tsv).
