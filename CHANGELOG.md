@@ -37,6 +37,10 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ### Fixed
 
+- Inverse Modular squeeze now widens intermediate arithmetic when samples exceed
+  the safe i32 vector range, preserving the specified result when the residual
+  plus tendency crosses the signed 32-bit boundary.
+
 - CLI: write PNG and APNG output through zenpng (zenpixels-0.5 branch,
   `a25ffa82`, pinned by git with matching workspace patches; CLI MSRV 1.93).
   The former `png` 0.18.1 `StreamWriter` path put a sequence number into

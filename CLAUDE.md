@@ -1,5 +1,27 @@
 # Decoder investigation notes
 
+## Known Bugs: inverse Modular squeeze wide intermediates (resolved 2026-11-30)
+
+The inverse squeeze kernel formerly wrapped `residual + tendency` to i32
+before dividing by two. With `(avg, residual, next_avg, prev) =
+(0, 2000000000, -600000000, 600000000)`, the Annex H.6.2 wide calculation
+returns `(1175000000, -1175000000)` while the wrapping path returned
+`(-972483648, 972483648)`. Both required outputs fit i32. The decoder now
+uses the existing vector path within a conservative safe range and wide
+arithmetic outside it. The exact witnesses, 4,096 deterministic inputs per
+available tier, 21 squeeze checks with the feature corpus present, two
+global-squeeze fixture checks and three truncated partial-render checks pass
+locally. This is a kernel-level correction; a conformant encoded stream
+reaching the boundary remains unproven. The released-versus-draft default/grid
+policy remains in `docs/DECODER_API_PROPOSALS.md`.
+The cross-tier gate has zero differing bytes in 40 fixture/configuration
+comparisons over nine executable x86 permutations. AVX-512 was compiled but
+did not execute on this host. Strict all-feature and no-default-feature Clippy,
+plus the focused scalar-only test configuration, pass.
+An encoded 16x8 lossless float candidate recovered all 384 source samples in
+both pinned djxl v0.12 and Zenjxl; transform tracing showed no squeeze step,
+so it is not an encoded witness for the arithmetic boundary.
+
 ## Modular inverse RCT input grids — 2026-11-25
 
 The inverse reversible color transform reads the same tile index from

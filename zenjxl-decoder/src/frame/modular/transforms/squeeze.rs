@@ -160,6 +160,34 @@ fn unsqueeze_impl<D: SimdDescriptor>(
     next_avg: D::I32Vec,
     prev: D::I32Vec,
 ) -> (D::I32Vec, D::I32Vec) {
+    const { assert!(D::I32Vec::LEN <= 16) };
+    // Within this range every intermediate in the vector tendency and inverse
+    // fits i32. Wider samples need the specification's unwrapped arithmetic.
+    const SAFE: i32 = 1 << 25;
+    let lo = D::I32Vec::splat(d, -SAFE);
+    let hi = D::I32Vec::splat(d, SAFE);
+    let safe = [avg, res, next_avg, prev]
+        .into_iter()
+        .map(|v| v.gt(lo) & hi.gt(v))
+        .reduce(|a, b| a & b)
+        .expect("four inverse-squeeze inputs")
+        .all();
+    if !safe {
+        let mut averages = [0; 16];
+        let mut residuals = [0; 16];
+        let mut next = [0; 16];
+        let mut previous = [0; 16];
+        let mut first = [0; 16];
+        let mut second = [0; 16];
+        avg.store(&mut averages);
+        res.store(&mut residuals);
+        next_avg.store(&mut next);
+        prev.store(&mut previous);
+        for i in 0..D::I32Vec::LEN {
+            (first[i], second[i]) = unsqueeze_wide(averages[i], residuals[i], next[i], previous[i]);
+        }
+        return (D::I32Vec::load(d, &first), D::I32Vec::load(d, &second));
+    }
     let tendency = smooth_tendency_impl(d, prev, avg, next_avg);
     let diff = res + tendency;
     let sign = shr!(diff.bitcast_to_u32(), 31).bitcast_to_i32();
@@ -169,21 +197,40 @@ fn unsqueeze_impl<D: SimdDescriptor>(
     (a, b)
 }
 
+#[inline(never)]
+fn unsqueeze_wide(avg: i32, res: i32, next_avg: i32, prev: i32) -> (i32, i32) {
+    let (a, b, c) = (prev as i64, avg as i64, next_avg as i64);
+    let tendency = if a >= b && b >= c {
+        let mut x = (4 * a - 3 * c - b + 6) / 12;
+        if x - (x & 1) > 2 * (a - b) {
+            x = 2 * (a - b) + 1;
+        }
+        if x + (x & 1) > 2 * (b - c) {
+            x = 2 * (b - c);
+        }
+        x
+    } else if a <= b && b <= c {
+        let mut x = (4 * a - 3 * c - b - 6) / 12;
+        if x + (x & 1) < 2 * (a - b) {
+            x = 2 * (a - b) - 1;
+        }
+        if x - (x & 1) < 2 * (b - c) {
+            x = 2 * (b - c);
+        }
+        x
+    } else {
+        0
+    };
+    let diff = res as i64 + tendency;
+    let first = avg as i64 + diff / 2;
+    (first as i32, (first - diff) as i32)
+}
+
 /// The scalar tail of `hsqueeze`/`vsqueeze`, delegating to the same
 /// [`unsqueeze_impl`] the vector body uses, instantiated at `LEN == 1`.
 ///
-/// The former separate tail widened to i64 before narrowing to i32. Low-level
-/// arithmetic controls can distinguish that calculation from the vector body:
-/// halving an overflowing value does not commute with wrapping. Sharing this
-/// kernel establishes agreement between scalar, SIMD bodies and tails.
-///
-/// Agreement does not establish the specified intermediate width. No complete
-/// conformant encoded stream reaching a distinguishing wide value has been
-/// established by the current review. That requires separate bit-depth and
-/// `modular_16bit_sufficient` constraints, legal transform/group geometry,
-/// representable entropy data and actual dispatch into this calculation.
-/// These controls must not be described as a reproduced lossless-image defect
-/// or proof that every valid encoder avoids overflow.
+/// The vector kernel keeps its fast i32 path for small values and uses the
+/// specification's wide intermediate arithmetic for large values.
 #[inline(always)]
 fn unsqueeze_scalar(avg: i32, res: i32, next_avg: i32, prev: i32) -> (i32, i32) {
     let d = jxl_simd::ScalarDescriptor::new().expect("the scalar descriptor is always available");
@@ -764,6 +811,48 @@ mod cross_tier_tests {
         }
     }
     test_all_instruction_sets!(unsqueeze_agrees_with_scalar);
+
+    #[test]
+    fn inverse_squeeze_preserves_wide_intermediate() {
+        assert_eq!(
+            unsqueeze_scalar(0, 2_000_000_000, -600_000_000, 600_000_000),
+            (1_175_000_000, -1_175_000_000)
+        );
+        assert_eq!(
+            unsqueeze_scalar(0, 0, -1_073_741_824, 1_073_741_824),
+            (313_174_698, -313_174_699)
+        );
+    }
+
+    fn inverse_squeeze_matches_wide_reference<D: SimdDescriptor>(d: D) {
+        let mut seed = 0x9180_5e11_u32;
+        for iteration in 0..4096 {
+            let mut sample = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let value = seed as i32;
+                if iteration & 1 == 0 {
+                    value >> 7
+                } else {
+                    value
+                }
+            };
+            let (avg, res, next, prev) = (sample(), sample(), sample(), sample());
+            let expected = super::unsqueeze_wide(avg, res, next, prev);
+            let (a, b) = unsqueeze_impl(
+                d,
+                D::I32Vec::splat(d, avg),
+                D::I32Vec::splat(d, res),
+                D::I32Vec::splat(d, next),
+                D::I32Vec::splat(d, prev),
+            );
+            let mut first = [0; 16];
+            let mut second = [0; 16];
+            a.store(&mut first);
+            b.store(&mut second);
+            assert_eq!((first[0], second[0]), expected);
+        }
+    }
+    test_all_instruction_sets!(inverse_squeeze_matches_wide_reference);
 }
 
 #[cfg(test)]

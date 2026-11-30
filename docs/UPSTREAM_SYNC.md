@@ -24,7 +24,7 @@ used are in [`scripts/upstream-audit/`](../scripts/upstream-audit/README.md).
 | Seek and progressive input | Live reference replay, exact target/continuation checks and upstream's end-only prefix flush schedule are retained. Self-contained reference replacements shorten the sprite-sheet replay from three decoded frames to two. | Reusing an already decoded reference remains open. |
 | Synthesized noise | Fused interpolation and channel updates reproduce all 12 sprite-sheet RGB F32 frames of the pinned libjxl AVX2 build. | Reference coverage is specific to the retained animation and native build. |
 | Metadata and JPEG reconstruction | ICC channel-model/Black consistency, gain-map cardinality with seek replay, and missing external JPEG metadata checks landed. Native timecode and solidity controls are retained. | Timecode ordering and spot-color solidity diagnostics need approval. |
-| Squeeze | Incoming shift-at-most-30 check landed; existing empty-tile compaction and partial-recovery controls remain. | Released-versus-draft default/grid policy remains open. The wide arithmetic model has no conformant-stream witness. |
+| Squeeze | Incoming shift-at-most-30 check and widened inverse intermediates landed; existing empty-tile compaction and partial-recovery controls remain. | Released-versus-draft default/grid policy remains open. The wide arithmetic repair has no conformant-stream witness. |
 | Unknown source color | API proposal retains truthful source flags and recommends opt-in unmanaged handling. Native fixed-payload controls cover each Unknown flag and their combination. | Needs a policy/signature decision. |
 | Raw/local layer output | Existing source layer geometry is available; local F32 is the proposed first output contract. | `coalescing(false)` still lacks runtime behavior; output extent/CT-state/EC semantics need agreement. |
 
@@ -401,12 +401,16 @@ compaction and the existing partial-recovery control while that remains open.
 Calling released libjxl's widened scalar `SmoothTendency` directly with
 `(2^30, 0, -2^30)` yields 626349397. A zero residual reconstructs
 `(313174698, -313174699)`. The modeled wrapping I32 calculation yields
-`(-1073741824, 1073741824)`. Zenjxl uses the I32 kernel for both scalar tails
-and SIMD bodies. Libjxl uses the widened scalar function for its scalar target
+`(-1073741824, 1073741824)`. Before this repair, Zenjxl used the I32 kernel for
+both scalar tails and SIMD bodies. Libjxl uses the widened scalar function for its scalar target
 and tails. On its non-scalar targets the horizontal fast path requires a
 residual width above 16 and a full eight-row block. The vertical fast path
 uses complete eight-column blocks. These paths use 32-bit SIMD operations for
-the tendency. [Libjxl v0.12 inverse squeeze](https://github.com/libjxl/libjxl/blob/v0.12.0/lib/jxl/modular/transform/squeeze.cc)
+the tendency. Zenjxl now takes a wide scalar lane path outside a conservatively
+bounded i32 vector range. Exact witnesses and 4,096 deterministic inputs per
+available scalar/SSE4.2/AVX2 tier agree with the specified wide model. AVX-512
+compiled but did not execute on this host.
+[Libjxl v0.12 inverse squeeze](https://github.com/libjxl/libjxl/blob/v0.12.0/lib/jxl/modular/transform/squeeze.cc)
 
 Encoded reachability is unproved. A witness needs Level 10 with
 `modular_16bit_sufficient` clear, a legal declared integer or float bit depth,
@@ -415,6 +419,10 @@ representable transform samples reaching the wide intermediates and the
 distinguishing dispatch. The pinned encoder rejects the previously proposed
 float32 source at its width check. The standalone arithmetic call establishes
 the difference at the kernel boundary.
+On 2026-11-30, pinned cjxl v0.12 encoded a 16x8 lossless float candidate with
+`-m 1 -d 0 -p -e 9`; djxl and Zenjxl recovered all 384 source float samples.
+Decoder transform tracing showed an empty transform list, so that candidate
+does not exercise inverse squeeze or close the reachability question.
 
 ## Fork PR extractions — 2026-11-05
 
