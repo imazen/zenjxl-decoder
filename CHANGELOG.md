@@ -76,7 +76,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 - Preserve baseline JPEG trailing zero runs after the final nonzero AC value,
   omit EOB at an exact block finish, and reconstruct non-interleaved scans
   using their visible component grid while retaining padded coefficient strides
-  (`f60b29fa`).
+  (`60989ad3`).
 
 - Reconstruct native empty DHT segments without replacing active Huffman tables,
   distinguish real zero-symbol table definitions, and retain optional JBRD
@@ -156,7 +156,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   Exact source regressions cover both orientations and dither modes.
 
 - Allocate initialized image storage through bytemuck's fallible zeroed allocator,
-  including with `allow-unsafe`; preserve output prefaulting, alignment and memory accounting (#18, `1cb97733`).
+  including with `allow-unsafe`; preserve output prefaulting, alignment and memory accounting (#18, `51813ea4`).
 
 - The CLI's LCMS backend returns reflectance for a CMYK destination, and converts both sides of an in-place CMYK transform. Its output and in-place paths used LCMS's ink percentages, so no ink read as the maximum amount of ink.
 
@@ -164,11 +164,11 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 - Retain the LCMS thread context alongside each transform, dropping the transform first. A real transform migrates across threads with identical float bits; the existing whole-image CMYK golden remains exact.
 
-- Charge the HF group/pass section table to the shared memory budget after the TOC is available, and omit it during header-only scans. Drain unused finite codestream-box bytes so valid trailing metadata is collected, while retaining structural-container and I/O errors (`eb144e45`).
+- Charge the HF group/pass section table to the shared memory budget after the TOC is available, and omit it during header-only scans. Drain unused finite codestream-box bytes so valid trailing metadata is collected, while retaining structural-container and I/O errors (`d7edfdaf`).
 
-- Return custom CMS callback errors through both renderers with their original context, validate initializer counts/channels, and pass the requested CMYK destination profile. Preserve reflectance inputs and the existing LCMS exact-image regression. No public signatures change (`2a05aafe`, private renderer prerequisite `20c0550a`).
+- Return custom CMS callback errors through both renderers with their original context, validate initializer counts/channels, and pass the requested CMYK destination profile. Preserve reflectance inputs and the existing LCMS exact-image regression. No public signatures change (`2f21fd27`, private renderer prerequisite `336164c3`).
 
-- Preserve the existing large-IDCT accuracy bound after fused fallback arithmetic by retaining f64 intermediates through 64–256-point factorizations. Scalar and vector paths produce identical f32 bits for all nine large shapes under four deterministic inputs. The paired 64×64 AVX2 kernel measures 9.4 µs versus 3.8 µs for the f32 baseline; whole-decoder impact is unmeasured. Measurements and the rejected scalar prototype are retained under `benchmarks/` (`310207f4`).
+- Preserve the existing large-IDCT accuracy bound after fused fallback arithmetic by retaining f64 intermediates through 64–256-point factorizations. Scalar and vector paths produce identical f32 bits for all nine large shapes under four deterministic inputs. The paired 64×64 AVX2 kernel measures 9.4 µs versus 3.8 µs for the f32 baseline; whole-decoder impact is unmeasured. Measurements and the rejected scalar prototype are retained under `benchmarks/` (`40f361a9`).
 
 - Use single-rounding fused multiply-add semantics in scalar, SSE4.2 and WASM SIMD fallbacks. The dispatch comparison now requires identical bytes for float and dithered rendering as well as integer output.
 
@@ -178,35 +178,35 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 - Include exact sRGB thresholds in the linear branch in both directions, and share forward sRGB arithmetic between separate and fused output paths.
 
-- Retain tiny-tile flush, squeeze-corner and reordered multiframe regressions; explicitly assert nonseekable reordered frames while preserving ordinary fixture seek guarantees (`6e9738e2`).
+- Retain tiny-tile flush, squeeze-corner and reordered multiframe regressions; explicitly assert nonseekable reordered frames while preserving ordinary fixture seek guarantees (`7c7b128e`).
 
-- Enforce the Level 5 minimum nonzero animation duration of 1/120 second with exact rational arithmetic and the existing limit error; preserve zero-duration compositing frames and Level 10 support (`63e35670`).
+- Enforce the Level 5 minimum nonzero animation duration of 1/120 second with exact rational arithmetic and the existing limit error; preserve zero-duration compositing frames and Level 10 support (`d0a08a4b`).
 
-- Give the inspector fixture sweep an explicit Level 10 policy, retaining a separate default-Level-5 rejection test (`7473dc8e`).
+- Give the inspector fixture sweep an explicit Level 10 policy, retaining a separate default-Level-5 rejection test (`8b69f5dc`).
 
-- Bound global and local modular transform lists to eight at Level 5 and 512 at Level 10, with boundary regressions for both entry points (`bbb31b01`).
+- Bound global and local modular transform lists to eight at Level 5 and 512 at Level 10, with boundary regressions for both entry points (`2f2c7a8b`).
 
-- Enforce the conformance-level extra-channel caps (4 at Level 5, 256 at Level 10), independently of the caller-configured cap. Correctness corpus helpers explicitly select Level 10 while dedicated tests preserve default Level 5 coverage (`29f39a3b`).
+- Enforce the conformance-level extra-channel caps (4 at Level 5, 256 at Level 10), independently of the caller-configured cap. Correctness corpus helpers explicitly select Level 10 while dedicated tests preserve default Level 5 coverage (`f74fd9e0`).
 
-- Apply extra-channel dimension shifts even when color is not upsampled, and reject effective extra-channel upsampling above 8x (`463c1673`).
+- Apply extra-channel dimension shifts even when color is not upsampled, and reject effective extra-channel upsampling above 8x (`c905851b`).
 
-- Match inverse-XYB matrix accumulation and intensity scaling to libjxl v0.12, sharing the arithmetic between fused and separate output paths. The cropped animation now matches its independent reference byte for byte (`d8d26977`).
+- Match inverse-XYB matrix accumulation and intensity scaling to libjxl v0.12, sharing the arithmetic between fused and separate output paths. The cropped animation now matches its independent reference byte for byte (`1bf91327`).
 
-- Reject deferred ICC entropy errors before appending corrupt symbols; retain exact malformed-input rejection at every input chunk size (`d4ac1df0`).
+- Reject deferred ICC entropy errors before appending corrupt symbols; retain exact malformed-input rejection at every input chunk size (`37a43a3f`).
 
-- Dequantize spline colors with base HF correlation rather than LF adjustments; add a nonzero-LF correlation regression (`f8cc9ddf`).
+- Dequantize spline colors with base HF correlation rather than LF adjustments; add a nonzero-LF correlation regression (`c4a0a465`).
 
-- Smooth subsampled LF planes on their packed channel grids, with independent channel gap decisions (`aa4ef590`).
+- Smooth subsampled LF planes on their packed channel grids, with independent channel gap decisions (`7a0fb332`).
 
-- Clamp negative indices on Zero-predictor palette lookup paths to entry zero, preserving delta-predictor behavior (`7ab41b9c`).
+- Clamp negative indices on Zero-predictor palette lookup paths to entry zero, preserving delta-predictor behavior (`33d28adb`).
 
-- Keep the native-only corpus downloader out of WASI example compilation and run the macOS CI matrix on ARM64 (`75d7420c`).
+- Keep the native-only corpus downloader out of WASI example compilation and run the macOS CI matrix on ARM64 (`a520c5cc`).
 
-- Preserve post-transform reference colors with fused u8 output and use canvas coordinates and height after extending cropped frames. The cropped animation now has identical u8 pixels across both pipelines and input chunkings (`48c14662`).
+- Preserve post-transform reference colors with fused u8 output and use canvas coordinates and height after extending cropped frames. The cropped animation now has identical u8 pixels across both pipelines and input chunkings (`c8fe9581`).
 
 ### Dependency compatibility
 
-- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions. Formatting, strict library lint and library tests pass (`4a576da1`).
+- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions. Formatting, strict library lint and library tests pass (`711b9801`).
 
 ### Added
 - **An ICC stream can no longer claim a profile far larger than it could decode to.** The profile buffer is allocated at its declared size before decoding, so a 224-byte file could make `process` allocate 190 MB (found by fuzzing the zenjxl inventory scan with a 64 MB malloc limit). The preamble now rejects a declared size above 1024x the length of the decoded ICC command/data stream (+128 for the header), the ratio the decode-time amplification check already enforces. Test `preamble_rejects_absurd_declared_output_size`.
@@ -219,27 +219,27 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 ### Changed
 
 - Accept the archmage and magetypes 0.9.31 stable release.
-- Dependencies: `brotli` 9, `num-derive` 0.5, `syn` 3 (macros); floors raised to the tested versions (2087c04).
-- **Multi-threaded lossless decoding no longer slows down from false sharing.** Each modular channel decoder's MA-tree property buffer, a few dozen bytes written for every sample, could share a cache line with another thread's data; it now has 128 bytes of unused space on each side (`IsolatedBuf`). M4 Pro, CLIC effort-7 lossless: 8 threads 52.7 -> 60.8 MP/s, 12 threads 57.6 -> 69.0 (`e404d64b`). Groups are also decoded largest section first from a shared queue (+3.5% on effort 7 at 8 threads, `8120d88c`). Output unchanged.
-- **Shorter AC coefficient dependency chain.** Whether a coefficient is nonzero now comes from its token, and the zero-density context part for the next coefficient is looked up before the symbol is read. M4 Pro, 1 thread: q90 4:4:4 JPEG transcode 91 -> 106 MP/s (djxl v0.12: ~98), cjxl d1 e7 72.8 -> 76.4 (`187ef674`). Output unchanged.
-- **Faster render stages for filtered VarDCT images.** The EPF stages check their row windows once per vector and keep their output rows in locals (`85d33a94`, `5592d393`); bordered stages pad only the newest input row at image edges (`257c82cb`); per-call stage row lists are fixed arrays instead of SmallVecs (`63370cd7`). M4 Pro, 1 thread, cjxl d3 e7: 81.6 -> 86.8 MP/s (djxl v0.12 ~85); d1 e7 77.2 -> 79.0. Output unchanged.
-- **VarDCT groups render in the decode tasks.** In a one-shot parallel decode, each group renders straight into its part of the output instead of in a separate pass after all groups. Groups whose render reads no neighbouring pixels (JPEG 4:4:4 transcodes, `--faster_decoding=4`) render right after decoding and their buffers are reused for the next group (`8c4e8175`); others (EPF, gaborish, chroma upsampling) render as soon as their 3x3 neighbourhood is decoded, with groups decoded in raster order (`a820cac9`). M4 Pro, 12 threads: faster_decoding=4 521 -> 564 MP/s, JPEG 4:4:4 399 -> 422, JPEG 4:2:0 629 -> 656, cjxl d1 e7 365 -> 373, d3 386 -> 399; peak RSS on 2.8 MP faster_decoding=4 and 4:4:4 files ~31 MiB lower. EPF2 also tests its skip condition on a scalar when a vector lies in one block (`ba143390`). Output unchanged.
-- **Faster single-leaf modular channels and EPF.** Channels whose tree is one Gradient or Zero leaf in streams without LZ77 read through a register-resident cursor (jxl-encoder fast-decode preset: 66 -> 89 MP/s single-threaded, 487 -> 603 on 12 threads, M4 Pro); EPF stage 1 no longer bounds-checks every load (cjxl d1 e7: 62.2 -> 65.9 MP/s single-threaded, `e1463a0c`). Output unchanged.
+- Dependencies: `brotli` 9, `num-derive` 0.5, `syn` 3 (macros); floors raised to the tested versions (acb8b83).
+- **Multi-threaded lossless decoding no longer slows down from false sharing.** Each modular channel decoder's MA-tree property buffer, a few dozen bytes written for every sample, could share a cache line with another thread's data; it now has 128 bytes of unused space on each side (`IsolatedBuf`). M4 Pro, CLIC effort-7 lossless: 8 threads 52.7 -> 60.8 MP/s, 12 threads 57.6 -> 69.0 (`c7af1e50`). Groups are also decoded largest section first from a shared queue (+3.5% on effort 7 at 8 threads, `5f49d4df`). Output unchanged.
+- **Shorter AC coefficient dependency chain.** Whether a coefficient is nonzero now comes from its token, and the zero-density context part for the next coefficient is looked up before the symbol is read. M4 Pro, 1 thread: q90 4:4:4 JPEG transcode 91 -> 106 MP/s (djxl v0.12: ~98), cjxl d1 e7 72.8 -> 76.4 (`24f4612c`). Output unchanged.
+- **Faster render stages for filtered VarDCT images.** The EPF stages check their row windows once per vector and keep their output rows in locals (`df307575`, `65eccce4`); bordered stages pad only the newest input row at image edges (`f6cdd277`); per-call stage row lists are fixed arrays instead of SmallVecs (`a17d797d`). M4 Pro, 1 thread, cjxl d3 e7: 81.6 -> 86.8 MP/s (djxl v0.12 ~85); d1 e7 77.2 -> 79.0. Output unchanged.
+- **VarDCT groups render in the decode tasks.** In a one-shot parallel decode, each group renders straight into its part of the output instead of in a separate pass after all groups. Groups whose render reads no neighbouring pixels (JPEG 4:4:4 transcodes, `--faster_decoding=4`) render right after decoding and their buffers are reused for the next group (`6722c024`); others (EPF, gaborish, chroma upsampling) render as soon as their 3x3 neighbourhood is decoded, with groups decoded in raster order (`afd1ed2a`). M4 Pro, 12 threads: faster_decoding=4 521 -> 564 MP/s, JPEG 4:4:4 399 -> 422, JPEG 4:2:0 629 -> 656, cjxl d1 e7 365 -> 373, d3 386 -> 399; peak RSS on 2.8 MP faster_decoding=4 and 4:4:4 files ~31 MiB lower. EPF2 also tests its skip condition on a scalar when a vector lies in one block (`1f306e14`). Output unchanged.
+- **Faster single-leaf modular channels and EPF.** Channels whose tree is one Gradient or Zero leaf in streams without LZ77 read through a register-resident cursor (jxl-encoder fast-decode preset: 66 -> 89 MP/s single-threaded, 487 -> 603 on 12 threads, M4 Pro); EPF stage 1 no longer bounds-checks every load (cjxl d1 e7: 62.2 -> 65.9 MP/s single-threaded, `49a513a0`). Output unchanged.
 - **Faster decoding of libjxl effort-1 lossless files** (upstream #797's fast-lossless path). Channels with one Gradient leaf in prefix-coded streams whose LZ77 only repeats the previous symbol now read through a register-resident cursor: 49.2 -> 74.8 MP/s single-threaded on four 2.8-3.1 MP photos (M4 Pro; upstream jxl-rs 60, djxl 57), output identical.
-- **Faster lossy (VarDCT) decoding.** The AC coefficient loop keeps its entropy state in registers (`c3d92091`); ANS buckets are read from one flat array instead of through each histogram's own allocation (`04612ee4`); VarDCT's two-row AC-metadata channel no longer takes the slow small-channel path (`082c50ed`); gradient-only modular trees with any hybrid-uint configs get a lookup-table path (`24809159`, the DC tree of jxl-encoder `--faster-decoding`). Ryzen 7900X, Linux, cjxl `-d 1 --faster_decoding=4`, 4 CLIC photos: 1 thread 122 -> 134, 12 threads 416 -> 485 MP/s; cjxl `-d 1 -e 7`: 76 -> 80 and 286 -> 304 MP/s. Output unchanged.
-- **Modular group buffers are recycled instead of allocated once per group** (upstream #812 TODO). Each group's channel buffers were freshly allocated, zero-filled and kept until the frame was rendered. Sequential modular frames without noise or border-dependent stages now render each two-group chunk right after decoding and reuse its buffers; large parallel frames (more than 16 groups per thread) decode in batches of 8 groups per thread and reuse between batches. Reused buffers are zero-filled, so output is unchanged. Ryzen 7900X, Linux, 11.2 MP lossless image: 1 thread 58.3 -> 80.9 MP/s, peak RSS 228 -> 94 MiB; 4 threads peak RSS 230 -> 128 MiB (`97f08d29`).
-- **Independent modular transform steps run in parallel.** The steps of one transform layer (for example each group's inverse RCT) ran one after another in the parallel path's sequential store phase; when no two steps share an input buffer they now run on the rayon pool. Ryzen 7900X, 48-group lossless frames, 12 threads: 377 -> 504 MP/s together with the recycling change (`e23e8697`).
-- **`WeightedPredictorState`'s per-position error storage is `Vec<[u32; NUM_PREDICTORS]>` instead of a flat `Vec<u32>`.** `get_errors_at_pos`/`get_errors_at_pos_mut` indexed a slice and converted it with `first_chunk()`/`first_chunk_mut().unwrap()` on every call in the weighted-predictor hot loop; they now index the array `Vec` directly, with no slicing or `unwrap()`. Same values, same position-major layout, no behavior change (`fa5689a`). `decode_bench`'s `modular/*` group showed no measurable difference on the two largest fixtures and a noisy 10-45% improvement on the smaller/faster ones (single run per side, not zenbench's interleaved A/B, so treat as directional rather than a precise figure).
+- **Faster lossy (VarDCT) decoding.** The AC coefficient loop keeps its entropy state in registers (`2535d44a`); ANS buckets are read from one flat array instead of through each histogram's own allocation (`615528f0`); VarDCT's two-row AC-metadata channel no longer takes the slow small-channel path (`76f1bf44`); gradient-only modular trees with any hybrid-uint configs get a lookup-table path (`043ca94a`, the DC tree of jxl-encoder `--faster-decoding`). Ryzen 7900X, Linux, cjxl `-d 1 --faster_decoding=4`, 4 CLIC photos: 1 thread 122 -> 134, 12 threads 416 -> 485 MP/s; cjxl `-d 1 -e 7`: 76 -> 80 and 286 -> 304 MP/s. Output unchanged.
+- **Modular group buffers are recycled instead of allocated once per group** (upstream #812 TODO). Each group's channel buffers were freshly allocated, zero-filled and kept until the frame was rendered. Sequential modular frames without noise or border-dependent stages now render each two-group chunk right after decoding and reuse its buffers; large parallel frames (more than 16 groups per thread) decode in batches of 8 groups per thread and reuse between batches. Reused buffers are zero-filled, so output is unchanged. Ryzen 7900X, Linux, 11.2 MP lossless image: 1 thread 58.3 -> 80.9 MP/s, peak RSS 228 -> 94 MiB; 4 threads peak RSS 230 -> 128 MiB (`ee3e693e`).
+- **Independent modular transform steps run in parallel.** The steps of one transform layer (for example each group's inverse RCT) ran one after another in the parallel path's sequential store phase; when no two steps share an input buffer they now run on the rayon pool. Ryzen 7900X, 48-group lossless frames, 12 threads: 377 -> 504 MP/s together with the recycling change (`7de8e1c3`).
+- **`WeightedPredictorState`'s per-position error storage is `Vec<[u32; NUM_PREDICTORS]>` instead of a flat `Vec<u32>`.** `get_errors_at_pos`/`get_errors_at_pos_mut` indexed a slice and converted it with `first_chunk()`/`first_chunk_mut().unwrap()` on every call in the weighted-predictor hot loop; they now index the array `Vec` directly, with no slicing or `unwrap()`. Same values, same position-major layout, no behavior change (`1d9e607`). `decode_bench`'s `modular/*` group showed no measurable difference on the two largest fixtures and a noisy 10-45% improvement on the smaller/faster ones (single run per side, not zenbench's interleaved A/B, so treat as directional rather than a precise figure).
 
 ### Fixed
 - **`reconstruct_jpeg` reports reconstruction data that cannot be written as an error** (#59). It returned `Ok(None)`, the documented answer for a JXL that carries no reconstruction data, also when a jbrd box was present but `write_jpeg` failed, so a caller could not tell "not a transcode" from "a transcode that cannot be rebuilt". It now returns `Error::InvalidJbrd`. The trigger in #59 was jxl-encoder writing jbrd counts truncated past their U32 field (progressive JPEGs with more than 65,555 EOB-run reset points in one scan); jxl-encoder now refuses those, as libjxl does. Test `failed_jpeg_rebuild_is_an_error_not_none`.
 - **No panic when a refill follows an out-of-order `jxlp` splice.** `SmallBuffer::refill` compacted the live range with a split copy that panicked when the range was longer than the gap in front of it, which a splice (buffer sized exactly to the spliced data) creates; a 93-byte fuzz input panicked `decode_with` and the header scan. It now uses `copy_within`; output is unchanged wherever it did not panic. Tests `refill_after_splice_compacts_without_panicking`, `ooo_jxlp_splice_compaction_does_not_panic`.
 - **No endless `NeedsMoreInput` after a short out-of-order `jxlp` splice.** Splicing a held-back `jxlp` payload replaced the box parser's buffer with just that payload, so when the payload was shorter than the next box header (12 bytes for `jxlp`, 20 with a 64-bit size) the buffer could never hold that header: streaming callers were asked for more input forever while nothing was consumed, and `decode` failed with `OutOfBounds`. Valid out-of-order files hit it. The buffer now keeps its previous capacity across a splice. Test `short_spliced_ooo_jxlp_followed_by_more_boxes` (1/4/11/19-byte splices followed by a `jxlp`, an `Exif` box or a 64-bit-size `jxlp`, one-shot and chunked, pixels bit-exact against the in-order file); the chunked test decoder now fails instead of hanging when the decoder stops consuming input.
-- **Raw CMYK output was multiplied by K.** Asking for CMYK (`JxlColorType::Cmyk`, or color plus the Black extra channel) still ran the K-folding fallback, so C/M/Y came back as C·K, M·K, Y·K: on `cmyk_layers.jxl` 12,424 pixels differed from libjxl's raw output by up to the full range. C, M, Y, K and alpha now match libjxl v0.12 within 6e-8. Test `test_cmyk_raw_output_matches_libjxl` (`39a1a09b`).
-- **CMYK to sRGB with the `cms` feature (moxcms) now follows libjxl's lcms2 path.** moxcms 0.9.1 encoded sRGB imprecisely after a CMYK lookup (a saturated cyan came out R 8 instead of 30) and mirrored negative out-of-gamut values instead of clipping them; the wrapper now takes linear light from moxcms and applies the sRGB curve itself. It also uses relative colorimetric intent with black-point compensation, as libjxl's lcms2 build does. `cmyk_layers.jxl` against djxl (lcms2): max error 22 on 712 values to 4 on 508. The remainder is moxcms's 4-D CLUT interpolation in near-white tints. Test `cmyk_to_srgb_matches_lcms2_relative_bpc`; moxcms 0.9.0 to 0.9.1 (`505e701c`).
+- **Raw CMYK output was multiplied by K.** Asking for CMYK (`JxlColorType::Cmyk`, or color plus the Black extra channel) still ran the K-folding fallback, so C/M/Y came back as C·K, M·K, Y·K: on `cmyk_layers.jxl` 12,424 pixels differed from libjxl's raw output by up to the full range. C, M, Y, K and alpha now match libjxl v0.12 within 6e-8. Test `test_cmyk_raw_output_matches_libjxl` (`c3db4a20`).
+- **CMYK to sRGB with the `cms` feature (moxcms) now follows libjxl's lcms2 path.** moxcms 0.9.1 encoded sRGB imprecisely after a CMYK lookup (a saturated cyan came out R 8 instead of 30) and mirrored negative out-of-gamut values instead of clipping them; the wrapper now takes linear light from moxcms and applies the sRGB curve itself. It also uses relative colorimetric intent with black-point compensation, as libjxl's lcms2 build does. `cmyk_layers.jxl` against djxl (lcms2): max error 22 on 712 values to 4 on 508. The remainder is moxcms's 4-D CLUT interpolation in near-white tints. Test `cmyk_to_srgb_matches_lcms2_relative_bpc`; moxcms 0.9.0 to 0.9.1 (`faeec6c3`).
 - **`reconstruct_jpeg` lost AC coefficients on multi-group images with default options.** The parallel HF-group path (used when the `threads` feature is on and `parallel` is set, the default) did not capture JPEG coefficients, so a 4-photo q90 set reconstructed to 56-126 KB instead of the original 290-702 KB files. Each group now captures into its own buffer, copied into the frame's arrays after the batch; reconstruction is byte-exact with and without `parallel`.
-- Clippy 1.99 lints: redundant field names from `#[nonserialized(x: x)]` attributes, and `AtomicUsize::fetch_update` (deprecated in 1.99, kept for the 1.89 MSRV) (`281c2974`).
-- The pull-request workflow's coverage job now sets `ZENJXL_ALLOW_MISSING_CORPUS` like the other workflows; the copyright check accepts Imazen LLC notices on files written for this fork (`51c3b26b`, `97160e9d`).
+- Clippy 1.99 lints: redundant field names from `#[nonserialized(x: x)]` attributes, and `AtomicUsize::fetch_update` (deprecated in 1.99, kept for the 1.89 MSRV) (`ef66b868`).
+- The pull-request workflow's coverage job now sets `ZENJXL_ALLOW_MISSING_CORPUS` like the other workflows; the copyright check accepts Imazen LLC notices on files written for this fork (`71f80e91`, `f819f3c3`).
 - The 64x128 through 256x256 inverse DCTs keep their two row buffers on the heap instead of the stack (up to 32 KB per call with AVX-512). Ported from upstream jxl-rs `cc4d214`; same arithmetic, so output is unchanged.
 - **zenjxl-decoder-simd: `F32SimdVec::as_i32` rounded on x86.** SSE4.2/AVX2/AVX-512 used `cvtps` (round to nearest), while scalar, NEON and WASM truncate like `f32 as i32`; -23277.535 gave -23278 on SSE4.2 and -23277 elsewhere. All x86 backends now truncate (`cvttps`). The decoder's only caller passes already-floored values, so decoded pixels do not change. The AVX-512 bf16 table load now zero-extends instead of leaving the upper half undefined (unread by its permute). Ported from upstream jxl-rs `75483fc` and `32d61f4`; test `test_as_i32_scalar_equivalent` passes on all four x86 backends (Zen 5) and fails on the old SSE4.2 instruction.
 - **Overlapping VarDCT blocks were accepted.** A tall block placed on an earlier row reaches into later rows; a wide block placed there afterwards overwrote its transform-map cells instead of being rejected as libjxl does. Placement now checks the block's footprint first (`InvalidVarDCTTransformMap`). Lehmer-code decoding also rejects permutations longer than 2^30, where `next_power_of_two` on `u32` overflows. Ported from upstream jxl-rs `895d743` and `0ed1c44`; neither has a dedicated test (the first needs a crafted modular HF-metadata stream, the second a 2^30-entry slice).
@@ -254,7 +254,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 - **Colour encodings that cannot produce an ICC profile are rejected at the header.** A custom white point or custom primaries whose chromatic adaptation or RGB-to-XYZ matrix is degenerate or outside ICC s15Fixed16 now fail `ColorEncoding::check`; before, `check` accepted them. The ICC tag list also no longer truncates 64-bit tag offsets and sizes to `u32` (an offset of 2^32 + 128 wrapped to 128 and passed the bounds check) or overflows computing the first tag offset from a huge tag count. Ported from upstream jxl-rs `0f41860` and `96b0be3`, using the latter's resolved white point: `0f41860` alone would validate custom primaries against an unset white. Tests `test_degenerate_primaries_cannot_create_icc`, `tag_start_above_u32_is_rejected` and `tag_count_overflow_is_rejected`.
 - The incremental ICC reader now validates the stream preamble (commands size within the stream, output size bounded and not dwarfed by the stream) as soon as its first 20 bytes are decoded, instead of only after the whole stream (up to 16 MB). This fork's existing output/input amplification cap already bounded the degenerate-histogram case; this rejects impossible preambles earlier and with upstream's errors. Ported from upstream jxl-rs `a72cbc0`.
 - ICC profile synthesis serialized the profile twice (a duplicated block, same result, wasted work); dead HLG `encoded_from_display`/`oetf` removed; `BufReader::skip` beyond `i64::MAX` now seeks to the end instead of issuing a clamped relative seek that fails with EINVAL on file descriptors. Ported from upstream jxl-rs `c1e2e3d`; its box-parser underflow fix was already covered here by saturating file-length accounting.
-- **Incremental decoding could stall at the frame header on valid files.** The TOC reader padded its `OutOfBounds` count by 2 bytes per remaining TOC entry, so the refill loop waited for bytes the TOC did not need; `truncated_squeeze_missing_avg.jxl` asked for 167 more bytes and never reached the frame body, where upstream proceeds. It now reports the exact shortfall (upstream jxl-rs `00c67ce`), together with upstream `9763730`, which defers decoding a permuted TOC's permutation until a lower bound for the whole TOC is buffered. That second change is required: a first landing without it (`fd40f84c`, reverted in `736506c8`) broke 1-byte-chunk decoding of the conformance progressive images with `AlphabetTooLargeHuff`. The incremental TOC reader also no longer records an entry or permutation before checking for a read overrun. `flush_truncated_squeeze_missing_avg` now requires a flush and fails with the old estimate. This corrects an earlier note in `docs/UPSTREAM_SYNC.md` that had attributed the stall to this fork's flush design.
+- **Incremental decoding could stall at the frame header on valid files.** The TOC reader padded its `OutOfBounds` count by 2 bytes per remaining TOC entry, so the refill loop waited for bytes the TOC did not need; `truncated_squeeze_missing_avg.jxl` asked for 167 more bytes and never reached the frame body, where upstream proceeds. It now reports the exact shortfall (upstream jxl-rs `00c67ce`), together with upstream `9763730`, which defers decoding a permuted TOC's permutation until a lower bound for the whole TOC is buffered. That second change is required: a first landing without it (`bc4892dd`, reverted in `1e915a2c`) broke 1-byte-chunk decoding of the conformance progressive images with `AlphabetTooLargeHuff`. The incremental TOC reader also no longer records an entry or permutation before checking for a read overrun. `flush_truncated_squeeze_missing_avg` now requires a flush and fails with the old estimate. This corrects an earlier note in `docs/UPSTREAM_SYNC.md` that had attributed the stall to this fork's flush design.
 - **Squeezing an empty channel could divide by zero.** `check_squeeze_params` now rejects a squeeze over a zero-width or zero-height channel (`TooManySqueezes`), and `get_grid_rect` returns the empty rect before computing `bx % lf_grid_dim`, which divided by zero for a zero-size grid. Ported from upstream jxl-rs `f809cce` (its `avg_rect` hunk has no counterpart in this fork's restructured squeeze application). Regression test `squeeze_of_empty_channel_is_rejected`.
 - **Entropy-header validation gaps.** The simple Huffman table's duplicate-symbol check used `symbols[..i]` instead of `[..=i]`, so adjacent duplicates like `[0, 0]` were accepted; the fixed-width context-map form skipped the hole check the entropy-coded form runs (`[0, 2]` was accepted); and the LZ77 special-distance multiply could overflow unchecked. Ported from upstream jxl-rs `838d865`; tests `test_simple_table_duplicate_symbols` and `simple_context_map_rejects_holes` fail on the old code.
 - **Skipping input could desynchronise the stream on short reads.** The default `JxlBitstreamInput::skip` ignored how many bytes `read` returned and counted every chunk as fully skipped; with a reader delivering 3 bytes per call, a reported 10-byte skip consumed 3. `BufReader::skip` cast the count with `as i64`, so `usize::MAX` became a one-byte seek backwards. Ported from upstream jxl-rs `f809996`; tests `default_skip_counts_short_reads` and `bufreader_skip_huge_does_not_seek_backwards` fail on the old code.
@@ -269,7 +269,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 - **Incremental decoding could panic with a slice index out of range** (`render/low_memory_pipeline/render_group.rs:278`, "range end index 1244 out of range for slice of length 1216"). The low-memory pipeline sized its input and per-stage row buffers to `chunk_size`, but one `process_row_chunk` call can see `chunk_size + 2 * border_size` columns and `BufferFiller::fill` writes `xsize + 2 * input_border`. `RowBuffer`'s padding hid this until the border outgrew it — an extra channel with 8x upsampling (border 16) does. Both buffers now include the border. Ported from upstream jxl-rs `5dfeb9e` (#960) + `744d818`; found by syncing their fixture `ec_upsampling8_multi_group.jxl`, which panicked the `compare_incremental` sweep. Also synced `narrow_edge_group.jxl` (`450fef0`) and `upsampling2_permuted_toc.jxl` (`96c5dc0`), which pass.
 
 ### Fixed
-- JPEG reconstruction retains standalone RST0–RST7 markers, including terminal restarts after the final MCU (`b0fb20db`).
+- JPEG reconstruction retains standalone RST0–RST7 markers, including terminal restarts after the final MCU (`ef1750b0`).
 
 
 ### Changed
@@ -282,7 +282,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 - **A 61-byte file could panic the decoder.** `group_size_for_channel` in `render/internal.rs` did `ty.unwrap()` on a channel's pipeline type. Channels no stage consumes have no type at all, and callers legitimately ask for their scratch buffers — VarDCT always decodes three colour channels while a grayscale pipeline only ever reads the first — so a grayscale non-XYB VarDCT frame crashed with `Option::unwrap()` on `None`. The data written to such a buffer is discarded, so any type is acceptable; the check now only fires when a type is actually present and disagrees. Ported from upstream jxl-rs. Regression test `fuzzer_vardct_grayscale_unused_channel` on `tests/testdata/vardct_grayscale_unused_channel.jxl`. Predates the 2026-09-08 out-of-order fixes.
 
 ### Fixed
-- **A 153-byte file could hang the decoder forever.** `tests/testdata/ooo_jxlp_with_trailing_bytes.jxl` — an out-of-order `jxlp` stream whose header needs more codestream than its boxes carry, followed by trailing container bytes — spun until killed, in header parsing (`--info` hung too). The non-section refill loop retried on `input.available_bytes() > 0` alone, with no progress requirement: the trailing bytes parse as a box claiming ~3 GB that the box parser never turns into codestream, so `available_bytes()` stayed positive forever and the loop never exited. The retry now requires that the round actually moved — it added codestream, drew bytes from the caller's input, or grew the buffer — and otherwise returns `OutOfBounds`, which is what upstream returns. Bytes that only become reachable after the caller's input runs dry (over-read container bytes, out-of-order `jxlp` payloads not yet spliced in) surface as `c > 0` on the round that injects them, so the same test covers them; the separate `buffered_leftover()` retry added in `ed1fa3d` is subsumed and gone. Predates the 2026-09-08 out-of-order fixes — verified against a build at `8e3edef`. Regression test `ooo_jxlp_with_trailing_bytes_does_not_hang` (upstream jxl-rs has the same fixture and test name); the module now runs in 0.02 s instead of timing out at 20 s. All ten out-of-order repro files still decode, pixel-identical to `djxl 0.12.0`.
+- **A 153-byte file could hang the decoder forever.** `tests/testdata/ooo_jxlp_with_trailing_bytes.jxl` — an out-of-order `jxlp` stream whose header needs more codestream than its boxes carry, followed by trailing container bytes — spun until killed, in header parsing (`--info` hung too). The non-section refill loop retried on `input.available_bytes() > 0` alone, with no progress requirement: the trailing bytes parse as a box claiming ~3 GB that the box parser never turns into codestream, so `available_bytes()` stayed positive forever and the loop never exited. The retry now requires that the round actually moved — it added codestream, drew bytes from the caller's input, or grew the buffer — and otherwise returns `OutOfBounds`, which is what upstream returns. Bytes that only become reachable after the caller's input runs dry (over-read container bytes, out-of-order `jxlp` payloads not yet spliced in) surface as `c > 0` on the round that injects them, so the same test covers them; the separate `buffered_leftover()` retry added in `522d173` is subsumed and gone. Predates the 2026-09-08 out-of-order fixes — verified against a build at `402c4ce`. Regression test `ooo_jxlp_with_trailing_bytes_does_not_hang` (upstream jxl-rs has the same fixture and test name); the module now runs in 0.02 s instead of timing out at 20 s. All ten out-of-order repro files still decode, pixel-identical to `djxl 0.12.0`.
 
 ### Added
 - **Synced all 18 missing upstream jxl-rs regression fixtures** and ported their tests (`src/tests/jxlrs_testdata_ports.rs`). `issue865_large_toc.jxl` and `ooo_jxlp_empty_dc_group_boxes.jxl` went into `resources/test/`, where `all_jxl_fixtures()` sweeps them automatically — both pass all six sweeps. The other 16 went into `tests/testdata/`, which is not swept, so each got a ported test asserting upstream's expectation.
@@ -299,7 +299,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   and reordering a codestream across `jxlp` boxes must not change a single
   output pixel, and a legal layout that fails to decode is a finding. 142754
   runs in 91 s, no crashes. The five out-of-order `jxlp` defects fixed in
-  `0ca74c1..fe2ab2e` were all found by hand; this is the target that would have
+  `08174de..ba36404` were all found by hand; this is the target that would have
   found them.
 
 ### Documentation
@@ -325,7 +325,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   which of the five out-of-order `jxlp` defects are fork-only.
 
 ### QUEUED BREAKING CHANGES
-- Require `JxlCms: Send` so decoder states can migrate between workers. Non-Send providers need adaptation; no `Sync` bound is added to providers (`0458ab95`, approved PR60).
+- Require `JxlCms: Send` so decoder states can migrate between workers. Non-Send providers need adaptation; no `Sync` bound is added to providers (`fb429d4f`, approved PR60).
 <!-- Breaking changes that will ship together in the next 0.x minor release.
      Add items here as you discover them. Do NOT ship these piecemeal. -->
 - Raw coalescing behavior remains under review in draft PR75 for issue 57.
@@ -340,7 +340,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ### Changed
 
-- **Third-party lockfile refreshed within the existing requirements** (`94007ef`).
+- **Third-party lockfile refreshed within the existing requirements** (`2671e44`).
   `Cargo.lock` only — no manifest requirement moved. 69 packages advanced,
   notably `lcms2` 6.1.1 → 6.2.0 and `lcms2-sys` 4.0.6 → 4.0.7 (the ICC path),
   `brotli` 8.0.3 → 8.0.4 and `brotli-decompressor` 5.0.1 → 5.0.3 (JXL
@@ -437,12 +437,12 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
     out-of-range floats (`+inf` included) to `INT_MIN` while `vcvtq_s32_f32`
     saturates to `INT_MAX`. Both are fixed by clamping in float space *before*
     the integer conversion, at the trait layer so every caller is covered
-    (5afe0d5).
+    (728e969).
   - **Exact halves rounded away from zero on the scalar tier and to even on all
     five SIMD tiers.** Ties-to-even is what the hardware rounding mode gives, so
     the scalar outlier moved. This is the tier that runs on **i686**, on wasm
     without simd128, and in the fuzzers, so the crate's "matches djxl
-    bit-for-bit" claim did not hold there (5afe0d5).
+    bit-for-bit" claim did not hold there (728e969).
   - **A lossless file decoded differently per CPU.** `hsqueeze`/`vsqueeze` split
     at `h & !(lanes - 1)`, sending leading rows through the vector body and the
     remainder through a scalar tail — two independent implementations, the body
@@ -453,7 +453,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
     point is the lane count, the output moved with the CPU. The duplicate is
     deleted: the tail now calls the same `unsqueeze_impl` at `LEN == 1`. Streams
     that do not overflow — everything a valid encoder emits — decode to exactly
-    the same bytes as before (83fb368).
+    the same bytes as before (e04d033).
 - **A 256-cluster context map panicked (debug) or silently decoded nothing
   (release).** `Histograms::decode` computed `num_histograms` as
   `*context_map.iter().max().unwrap() + 1` in **u8**, while both sibling sites
@@ -541,10 +541,10 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   worst per-byte difference 1, worst differing fraction 0.0122%. Coverage is
   bounded by the host — an aarch64 machine cannot execute the x86 tiers — so
   the test prints the permutations it actually ran, making an absent tier
-  visible in the log rather than silently green (61dac52).
+  visible in the log rather than silently green (2997306).
 
   Two follow-up corrections, both prompted by CI on platforms this host cannot
-  run (b04c2a1). Exact-set membership is now **measured with `jxlinspect`, not
+  run (15c44a9). Exact-set membership is now **measured with `jxlinspect`, not
   inferred from filenames**: the first version classified
   `squeeze_empty_residual.jxl` as lossless because of its name, and
   windows-11-arm failed with "1 of 16384 bytes differ (max 1)" while the same
@@ -663,19 +663,19 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   (upstream jxl-rs d782c19, #755). A flush before any frame data now also
   returns `false` without running the parser -- previously it silently
   derailed header staging so the next `process()` call consumed the rest of
-  the file before returning frame info. (617ee66)
+  the file before returning frame info. (8fea664)
 - The `JxlPixelFormat::rgba8/rgba16/rgba_f16/rgba_f32` constructors declare
   their `num_extra_channels` extra channels as not-requested (`None`)
   instead of requesting every extra channel plane at the color format
   (upstream c5528f6, #767). Callers that passed `num_extra_channels > 0`
   and supplied per-channel buffers now pass only the color buffer, or fill
-  the `extra_channel_format` entries explicitly. (c0c66bd)
+  the `extra_channel_format` entries explicitly. (b1beede)
 - `JxlColorType::add_alpha` returns `Option<JxlColorType>` (`None` for the
   new `Cmyk` variant, which has no alpha-carrying counterpart) (upstream
-  29a3e5e, #891). (b9c8ca5)
+  29a3e5e, #891). (8fc49cc)
 - `OwnedRawImage::prefault_parallel` (a `threads`-only helper) takes the
   decoder's `parallel` flag and no-ops when the decode is sequential or the
-  buffer is small, instead of always pre-faulting. (87f4392)
+  buffer is small, instead of always pre-faulting. (838c313)
 - The public `Error` is now wrapped as [`whereat::At<Error>`](https://docs.rs/whereat)
   via the `Result` alias, so decode errors carry a `file:line` source location for
   server-side stack traces. Match on the cause with `e.error()` (borrow) or
@@ -688,51 +688,51 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   `with_progressive_mode()` and the `JxlProgressiveMode` enum: nothing read
   the option anywhere in the decode path, so setting it silently did
   nothing (upstream 0977812, #880). The functional `reject_progressive`
-  option is unchanged. (f273a2a)
+  option is unchanged. (28ec44d)
 - `JxlBitstreamInput::unconsume` (default method and the `BufReader` impl):
   the decoder never called it. Callers that used it to find where the file
   ended use the new `file_length()` instead (upstream 1cc9ab7, #820).
-  (f8039de)
+  (1c3606c)
 
 ### Added
 - CMYK interleaved output: `JxlColorType::Cmyk` + `JxlPixelFormat::cmyk8()`
   decode C, M, Y from the color channels and K from the image's Black extra
   channel; requesting it on a non-CMYK image fails with the new
-  `Error::NotCmyk` (upstream 29a3e5e, #891). (b9c8ca5)
+  `Error::NotCmyk` (upstream 29a3e5e, #891). (8fc49cc)
 - `JxlDecoder::file_length()`: total length of the JPEG XL file once
   decoding finishes, so callers that over-fed the decoder can tell which
   trailing bytes were not part of the file (upstream 1cc9ab7, #820).
-  (f8039de)
+  (1c3606c)
 - `JxlPixelFormat::rgb8/rgb16/rgb_f16/rgb_f32` constructors (upstream
-  c5528f6, #767). (c0c66bd)
+  c5528f6, #767). (b1beede)
 - `JxlOutputBuffer::new_with_stride`: hand the decoder a sub-rectangle of a
   larger buffer, rows `byte_stride` apart; safe implementation (no
-  `MaybeUninit`, unlike upstream e883140). (b45bec6)
+  `MaybeUninit`, unlike upstream e883140). (c2a2da5)
 
 ### Fixed
 - Premultiplied RGBA output from a grayscale image stays gray: the
   premultiply stage covered only the single source color channel, leaving
-  the expanded G/B copies straight (upstream 775837f, #903). (6dc641c)
+  the expanded G/B copies straight (upstream 775837f, #903). (8d71131)
 - Blending now rejects reference frames saved before color transforms
   (new `Error::BlendingPreColorTransform`) and asserts full-image-size
   references, preventing out-of-bounds row access (upstream 2b4a36a,
-  #902). (da205ec)
+  #902). (c0ee4b8)
 - `flush_pixels` with color output ignored no longer hits a latent unwrap
   panic in the LF-preview path (`color_data_format` was unwrapped before
-  the `None` check guarding it). (617ee66)
+  the `None` check guarding it). (8fea664)
 - `tests/testdata/jxlrs-865/issue865_large_toc.jxl` (5249x5377, 462-group
   TOC) with a streamed-equals-one-shot regression test (jxl-rs #865's
-  incremental-parser stall; 64-bit only — the decode is 28 MP). (325cf98)
+  incremental-parser stall; 64-bit only — the decode is 28 MP). (55444c7)
 - Regression fixtures and tests ported from jxl-rs: `issue728_minimal.jxl`,
   `strategic_solid_blue.jxl` (#728/#734 squeeze boundaries), `issue772_blendbug.jxl`
   (#772 clipped blending), the #875 `multiple_lf_420` LF-group colour check and
   the e12b99b `squeeze_empty_residual` chunk-1..16 flush check; a
   `decode_parallel` fuzz target (threads on, chunked input, 3-thread pool).
-  (0038580) A 600x600 4:2:2 JPEG-transcoded fixture (3x3 groups) with a
-  byte-exact reconstruction test. (6051605)
+  (cf1b780) A 600x600 4:2:2 JPEG-transcoded fixture (3x3 groups) with a
+  byte-exact reconstruction test. (3b78c3e)
 - CI: the `threads` feature is tested without `allow-unsafe`, and the crate's
   tests run on `wasm32-wasip1` under wasmtime with and without `simd128`
-  (`.cargo/config.toml` carries the runner and target features). (8b58423,
+  (`.cargo/config.toml` carries the runner and target features). (bb63599,
   6051605, and the wasm job commit)
 - **Blue-noise dithering of 8-bit output, on by default** (port of libjxl
   `stage_write.cc` / jxl-rs #841). Every `U8` conversion stage (plain, fused
@@ -759,11 +759,11 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   ~130 `Error` variants. Also documented the `Error::LimitExceeded.resource`
   string values (`pixels`, `memory_bytes`, `icc_size`, `icc_amplification`,
   `extra_channels`, `reference_frames`). Additive — `ErrorClass` is
-  `#[non_exhaustive]`. (#29, 2c7a68d)
+  `#[non_exhaustive]`. (#29, 4c99045)
 - Re-exported `enough::StopReason` from `zenjxl_decoder::api` (alongside the
   existing `Stop` / `Unstoppable`) so a hand-rolled cancellation `impl Stop` needs
   no direct `enough` / `almost-enough` dependency; the README now shows that
-  dep-free `AtomicBool` pattern. (#29, 2c7a68d)
+  dep-free `AtomicBool` pattern. (#29, 4c99045)
 - `examples/heaptrack_decode.rs`: a reusable heaptrack/valgrind harness that
   decodes a JXL file from bytes via `zenjxl_decoder::decode(..)` in a loop, for
   profiling heap-allocation behaviour. Defaults to the committed
@@ -786,13 +786,13 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   applies to the first non-preview frame. Both additions are additive
   (`JxlDecoderOptions` and `Error` are `#[non_exhaustive]`); the probe
   (`JxlBasicInfo`) is unchanged — progressive is enforced during decode, not
-  surfaced on the probe. (966f9c5)
+  surfaced on the probe. (d749745)
 
 ### Changed
 - Modular decode no longer caches one rendered tile per channel per group
   for the whole frame (78 MB on a 2333x2333 lossless decode): the
   low-memory pipeline's group-sized scratch cache is capped at zero for
-  modular frames, as upstream's #812 does. (15f332f)
+  modular frames, as upstream's #812 does. (d338ee4)
 - **Multi-threaded decode is faster on modular palette images and on
   VarDCT images with many groups.** The inverse palette transform runs one
   channel per rayon thread (`delta_palette` 43.6 → 67 MP/s at 12 threads,
@@ -804,16 +804,16 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   allocates its scratch buffers while holding the buffer-pool mutex; render
   contexts are pooled across rayon leaves instead of created per leaf. The
   per-row input-copy plan of the low-memory pipeline is computed once per
-  rendered rectangle (jxl-rs f94cc26). Output is pixel-identical. (728fc6e,
-  d588318, 9b1998f)
+  rendered rectangle (jxl-rs f94cc26). Output is pixel-identical. (7c2d6a8,
+  d588318, 95266e9)
 - Single-threaded VarDCT decode is 4–12 % faster from the single-symbol
   entropy fast path (jxl-rs #787/#817), a config-420 reader specialisation and
   allocation-free, vectorised, in-place blending (jxl-rs #709/#818/#821);
   against upstream jxl-rs 0.6 every fixture of the audit set is within 8 % at
-  12 threads and all but `multiple_lf_420` (1.09×) at 1 thread. (cddf926)
+  12 threads and all but `multiple_lf_420` (1.09×) at 1 thread. (9b66aa9)
 - The parallel-vs-sequential decode path is chosen per frame (more than one
   group) instead of per `process` call, so a streamed decode no longer
-  switches paths mid-frame. (0038580)
+  switches paths mid-frame. (cf1b780)
 - VarDCT decode no longer makes per-block / per-pass scratch heap allocations on
   the `frame::group::dequant_and_transform_to_pixels` hot path. The AFV transform
   arms allocated three transient `Vec<f32>`s per AFV block (a 64-element input
@@ -850,7 +850,7 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   (`tirr_photo.jxl` in 30000-byte chunks); buffers without data are skipped.
   Every fixture now also decodes pixel-identically to one-shot in 4096- and
   30000-byte chunks with flushes, and in parallel with 777/4096/30000-byte
-  chunks and with 1/2/3/5/8-thread pools. (0038580)
+  chunks and with 1/2/3/5/8-thread pools. (cf1b780)
 - Decoding a malformed Squeeze transform whose output tile has both dimensions 0
   no longer panics (`called Option::unwrap() on a None value` at
   `frame/modular/transforms/squeeze.rs:663`). `with_buffers` legitimately skips a
@@ -921,7 +921,7 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   `JxlBasicInfo::size` and `JxlBasicInfo::orientation` now describe the *emitted*
   pixels (display dims + `Identity` in Correct mode; coded dims + the stored
   orientation in Preserve mode). All four are additive (`JxlBasicInfo` is
-  `#[non_exhaustive]`). (cf97249)
+  `#[non_exhaustive]`). (63a0163)
 - Versioned public-API surface snapshots at `docs/public-api/<crate>.txt` (zenjxl-decoder, zenjxl-decoder-macros, zenjxl-decoder-simd), regenerated by `zenjxl-decoder/tests/public_api_doc.rs` on every `cargo test` (`ZEN_API_DOC=check` verifies in CI, `=off` skips); justfile `api-doc` / `api-doc-check` recipes.
 
 ### Fixed
@@ -952,26 +952,26 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
   VarDCT frame's quantizer from a decoded JXL, so callers can estimate the lossy
   encode quality without re-parsing the bitstream. Captured when the first
   regular frame's `LfGlobal` is decoded; `None` for Modular (lossless) images
-  and LF/preview helper frames (d218116).
+  and LF/preview helper frames (7abce76).
 - `reconstruct_jpeg` / `reconstruct_jpeg_with` (`jpeg` feature): one-shot
   pure-Rust reconstruction of the original JPEG bytes from a JXL with a JBRD
-  box — the in-crate equivalent of `djxl --reconstruct_jpeg` (e3011867).
+  box — the in-crate equivalent of `djxl --reconstruct_jpeg` (f9ce869d).
 
 ### Fixed
 - **JPEG (JBRD) reconstruction byte-exactness**, found via a cross-crate
   round-trip conformance gate:
   - Progressive (SOF2) JPEGs now reconstruct byte-for-byte (spectral selection,
     successive approximation, EOB-run coding, reset_points/extra_zero_runs);
-    previously a baseline stream was written for progressive scans (e17a482e).
+    previously a baseline stream was written for progressive scans (9409e96f).
   - Grayscale reconstructed an all-zero (truncated) image — the lone luma
-    component was read from JXL channel 0 instead of the Y channel (1) (e3011867).
+    component was read from JXL channel 0 instead of the Y channel (1) (f9ce869d).
   - SOF1 (extended-sequential) and SOF2 SOF markers were silently dropped from
-    the marker stream; now emitted (e3011867).
+    the marker stream; now emitted (f9ce869d).
   - Restart (DRI) markers were never emitted (driven by the progressive-only
-    reset_points list); now interval-driven in the baseline writer (e3011867).
+    reset_points list); now interval-driven in the baseline writer (f9ce869d).
   - Progressive Huffman tables are now tracked through marker order (a
-    progressive JPEG redefines table slots per scan) (e17a482e).
-  - EXIF / XMP / ICC metadata round-trips byte-exact (1d1ea27e, closes #19):
+    progressive JPEG redefines table slots per scan) (9409e96f).
+  - EXIF / XMP / ICC metadata round-trips byte-exact (6427818f, closes #19):
     `brob` (brotli-compressed) `Exif`/`xml ` boxes are decompressed and
     re-stitched into their APPn markers, and the chunked ICC profile is
     recovered from the codestream color encoding and re-split into
@@ -1007,23 +1007,23 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
 
 ### Added
 
-- **`basic_info()` embedded-profile guard** -- Ported from jxl-rs #745; hides `basic_info()` until the embedded ICC/color-profile box is parsed, preventing callers from observing partial image-info state. Adds integration tests using `cmyk_layers.jxl` and `basic.jxl` (fa4400f, 470a6f4).
-- **Shared `apply_decoder_options()` helper** -- Routes both the primary `DecoderState` creation and the preview-recovery recreation through one helper so the two sites cannot drift (5bb4632).
-- **Chunked drip-decode animation stress test** -- Feeds `animation_newtons_cradle.jxl` through `JxlDecoderInner::process` in 1 KiB chunks and asserts no error or panic at any boundary, mirroring the Chrome integration repro from jxl-rs #743 (5bb4632).
-- **EC-upsampling-after-dim_shift regression tests** -- Ports the test harness from jxl-rs #741 (negative, positive, and real-file cases) so future refactors cannot silently regress the existing `check()` validation (4c7cbcc, e96e434).
+- **`basic_info()` embedded-profile guard** -- Ported from jxl-rs #745; hides `basic_info()` until the embedded ICC/color-profile box is parsed, preventing callers from observing partial image-info state. Adds integration tests using `cmyk_layers.jxl` and `basic.jxl` (10bac90, d2f2755).
+- **Shared `apply_decoder_options()` helper** -- Routes both the primary `DecoderState` creation and the preview-recovery recreation through one helper so the two sites cannot drift (c6ec77c).
+- **Chunked drip-decode animation stress test** -- Feeds `animation_newtons_cradle.jxl` through `JxlDecoderInner::process` in 1 KiB chunks and asserts no error or panic at any boundary, mirroring the Chrome integration repro from jxl-rs #743 (c6ec77c).
+- **EC-upsampling-after-dim_shift regression tests** -- Ports the test harness from jxl-rs #741 (negative, positive, and real-file cases) so future refactors cannot silently regress the existing `check()` validation (7497d5b, 0bba6ea).
 
 ### Changed
 
-- **Decoder options preserved across preview-frame recovery** -- When a JXL file contains a preview frame, `sections::handle_frame_finalized` previously recreated `DecoderState` for the main frame while copying only four of nine fields. `high_precision`, `premultiply_output`, `parallel`, `memory_tracker`, and `embedded_color_profile` silently reverted to defaults. Ported as the independent subset of upstream jxl-rs #743 that does not depend on the animation seek API in #678 (5bb4632, 3e369a1).
-- **Blanket `#![allow(dead_code, unused_imports)]` removed from `lib.rs`** -- Dead code is now surfaced and handled individually instead of suppressed crate-wide; removed 9 unused imports and added targeted `#[cfg(test)]` / `#[allow(dead_code)]` with comments where items are intentionally kept (c84147f, b83639d, PR #13).
-- **Clippy passes under `-D warnings` for both `--all-features` and `--no-default-features`** -- Added `#[cfg(feature = ...)]` gates and targeted `#[allow(dead_code)]` on thread-only and jpeg-only items; removed unused imports; suppressed `field_reassign_with_default` where the `#[non_exhaustive]` struct-literal rewrite is not available to external callers (265dc07, b1b8e39, a385d59, cd6d5fa).
+- **Decoder options preserved across preview-frame recovery** -- When a JXL file contains a preview frame, `sections::handle_frame_finalized` previously recreated `DecoderState` for the main frame while copying only four of nine fields. `high_precision`, `premultiply_output`, `parallel`, `memory_tracker`, and `embedded_color_profile` silently reverted to defaults. Ported as the independent subset of upstream jxl-rs #743 that does not depend on the animation seek API in #678 (c6ec77c, 7181827).
+- **Blanket `#![allow(dead_code, unused_imports)]` removed from `lib.rs`** -- Dead code is now surfaced and handled individually instead of suppressed crate-wide; removed 9 unused imports and added targeted `#[cfg(test)]` / `#[allow(dead_code)]` with comments where items are intentionally kept (9eef381, b83639d, PR #13).
+- **Clippy passes under `-D warnings` for both `--all-features` and `--no-default-features`** -- Added `#[cfg(feature = ...)]` gates and targeted `#[allow(dead_code)]` on thread-only and jpeg-only items; removed unused imports; suppressed `field_reassign_with_default` where the `#[non_exhaustive]` struct-literal rewrite is not available to external callers (cf66668, b1b8e39, a385d59, 0020ef2).
 
 ### Fixed
 
-- **Memory budget bypass on preview-bearing files** -- A caller asking for a restrictive `max_memory_bytes` saw the budget enforced on the preview frame but silently dropped to unlimited for the main frame; `parallel=false` was flipped back on; CMYK ICC detection misfired (5bb4632).
-- **ClusterFuzzLite build paths** -- `build.sh` referenced the upstream `jxl-rs/jxl/` subdirectory layout; corrected to the fork's root workspace and `zenjxl-decoder/resources/test/` location (1a49043).
-- **Benchmark test image paths** -- Updated from the upstream `jxl/resources/test/` prefix to `zenjxl-decoder/resources/test/` (3f18f86).
-- **Missing copyright headers** -- Added headers to fuzz targets, the nightly fuzz workflow, and the fuzz script, caught by the `source_checks` CI job (e91149d).
+- **Memory budget bypass on preview-bearing files** -- A caller asking for a restrictive `max_memory_bytes` saw the budget enforced on the preview frame but silently dropped to unlimited for the main frame; `parallel=false` was flipped back on; CMYK ICC detection misfired (c6ec77c).
+- **ClusterFuzzLite build paths** -- `build.sh` referenced the upstream `jxl-rs/jxl/` subdirectory layout; corrected to the fork's root workspace and `zenjxl-decoder/resources/test/` location (ad3c929).
+- **Benchmark test image paths** -- Updated from the upstream `jxl/resources/test/` prefix to `zenjxl-decoder/resources/test/` (bd7c3e4).
+- **Missing copyright headers** -- Added headers to fuzz targets, the nightly fuzz workflow, and the fuzz script, caught by the `source_checks` CI job (affe469).
 
 ### Dependencies
 
@@ -1031,38 +1031,38 @@ The next release is **0.4.0**: the entries under "Changed (BREAKING)" and
 
 ### Docs
 
-- README now lists `wasm128` under the all-SIMD row and per-ISA row (already wired in `Cargo.toml` and the `-simd` crate) (5055dae).
-- Added crate-level rustdoc to `zenjxl-decoder/src/lib.rs` describing the fork, entry points, SIMD dispatch, safety posture, and feature flags, with credit to upstream libjxl/jxl-rs and libjxl under BSD-3-Clause (5055dae).
-- Backfilled `[0.3.6]` and `[0.3.7]` CHANGELOG sections from git log (5055dae).
+- README now lists `wasm128` under the all-SIMD row and per-ISA row (already wired in `Cargo.toml` and the `-simd` crate) (13dac16).
+- Added crate-level rustdoc to `zenjxl-decoder/src/lib.rs` describing the fork, entry points, SIMD dispatch, safety posture, and feature flags, with credit to upstream libjxl/jxl-rs and libjxl under BSD-3-Clause (13dac16).
+- Backfilled `[0.3.6]` and `[0.3.7]` CHANGELOG sections from git log (13dac16).
 
 ## [0.3.7] - 2026-04-10
 
 ### Fixed
 
-- **i686 address space exhaustion in test suite** -- Test suite ran out of 32-bit virtual address space under parallel execution (d4b1167).
-- **32-bit memory limit** -- Raised the default 32-bit memory limit to 2 GB so correctness tests fit on i686 (ce5b5e0).
-- **Large-image tests gated on 64-bit** -- Tests that require >2 GB address space are now excluded from 32-bit targets (ee65a6f).
-- **slow_probe_regression timing** -- Raised threshold from 5 ms to 10 ms to stabilise CI against loaded runners (4ea9ba5).
-- **Memory limit disabled in correctness tests** -- Correctness tests no longer trip the default cap on large conformance images (727f00c).
+- **i686 address space exhaustion in test suite** -- Test suite ran out of 32-bit virtual address space under parallel execution (6835be4).
+- **32-bit memory limit** -- Raised the default 32-bit memory limit to 2 GB so correctness tests fit on i686 (ffe73f0).
+- **Large-image tests gated on 64-bit** -- Tests that require >2 GB address space are now excluded from 32-bit targets (a46b40f).
+- **slow_probe_regression timing** -- Raised threshold from 5 ms to 10 ms to stabilise CI against loaded runners (d4b6183).
+- **Memory limit disabled in correctness tests** -- Correctness tests no longer trip the default cap on large conformance images (028ee0d).
 
 ## [0.3.6] - 2026-04-10
 
 ### Added
 
-- **cargo-fuzz infrastructure** -- Three fuzz targets and a JXL format dictionary for continuous fuzzing (d9cfa74).
-- **Nightly fuzz workflow** -- 60-second fuzz run on every push, 5-minute run nightly (8086be0).
-- **BitReader panic regression seeds** -- Captured regression seeds for the `BitReader::new_padded` panic fixed in 0.3.5 (c5460e2).
-- **Minimized OOM regression seed** -- 781-byte seed reproducing the crafted-header OOM fixed in 0.3.1 (91cc64d).
+- **cargo-fuzz infrastructure** -- Three fuzz targets and a JXL format dictionary for continuous fuzzing (cf0ff79).
+- **Nightly fuzz workflow** -- 60-second fuzz run on every push, 5-minute run nightly (7e5a529).
+- **BitReader panic regression seeds** -- Captured regression seeds for the `BitReader::new_padded` panic fixed in 0.3.5 (afa6cb8).
+- **Minimized OOM regression seed** -- 781-byte seed reproducing the crafted-header OOM fixed in 0.3.1 (358dc2d).
 
 ### Changed
 
-- **Default `max_memory_bytes` lowered to 4 GB** -- Prevents OOM from crafted inputs in default configuration; raise explicitly via `JxlDecoderLimits` for large images (b1693bf).
-- **Clippy runs once on Ubuntu** -- Removed redundant per-platform clippy jobs from CI; other platforms still run tests (c2026cd).
+- **Default `max_memory_bytes` lowered to 4 GB** -- Prevents OOM from crafted inputs in default configuration; raise explicitly via `JxlDecoderLimits` for large images (3109926).
+- **Clippy runs once on Ubuntu** -- Removed redundant per-platform clippy jobs from CI; other platforms still run tests (eebe8ae).
 
 ### Fixed
 
-- **MemoryGuard::forget() leak** -- `MemoryGuard::forget()` leaked 32 bytes per tracked image allocation; the guard now releases its accounting slot on drop as well as on explicit forget (14e7739).
-- **OOM-test clippy lint** -- Resolved `field_reassign_with_default` on the non-exhaustive options struct in the OOM regression test (8686bea).
+- **MemoryGuard::forget() leak** -- `MemoryGuard::forget()` leaked 32 bytes per tracked image allocation; the guard now releases its accounting slot on drop as well as on explicit forget (6706081).
+- **OOM-test clippy lint** -- Resolved `field_reassign_with_default` on the non-exhaustive options struct in the OOM regression test (fe779b9).
 
 ## [0.3.5] - 2026-04-01
 
