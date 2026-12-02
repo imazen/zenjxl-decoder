@@ -8,7 +8,7 @@ use crate::error::Error;
 
 use crate::util::CeilLog2;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct HybridUint {
     split_token: u32,
     split_exponent: u32,
@@ -118,8 +118,33 @@ impl HybridUint {
         (hi << nbits) | bits
     }
 
+    /// Returns true if this config matches `(split_exponent, 0, 0)`.
+    #[inline(always)]
+    pub fn is_config_n00(&self, split_exponent: u32) -> bool {
+        self.split_exponent == split_exponent && self.msb_in_token == 0 && self.lsb_in_token == 0
+    }
+
+    /// Specialized fast path for `(SPLIT_EXP, 0, 0)` configs on `FastBits`.
+    #[inline(always)]
+    pub fn read_config_n00_fast<const SPLIT_EXP: u32>(
+        symbol: u32,
+        fb: &mut FastBits<'_>,
+        nbits_acc: &mut u32,
+    ) -> u32 {
+        let split_token = 1u32 << SPLIT_EXP;
+        if symbol < split_token {
+            return symbol;
+        }
+        let nbits_raw = symbol - (split_token - SPLIT_EXP);
+        *nbits_acc |= nbits_raw;
+        let nbits = nbits_raw & 31;
+        let bits = fb.peek_buffered(nbits as usize) as u32;
+        fb.consume_optimistic(nbits as usize);
+        (1 << nbits) | bits
+    }
+
     /// [`Self::read_config_420`] on a register-resident cursor; requires at
-    /// least 31 buffered bits.
+    /// least 31 buffered bits (or `FastBits::refill_optimistic`).
     #[inline(always)]
     pub fn read_config_420_fast(symbol: u32, fb: &mut FastBits<'_>, nbits_acc: &mut u32) -> u32 {
         if symbol < 16 {
@@ -129,13 +154,13 @@ impl HybridUint {
         *nbits_acc |= nbits_raw;
         let nbits = nbits_raw & 31;
         let bits = fb.peek_buffered(nbits as usize) as u32;
-        fb.consume_buffered(nbits as usize);
+        fb.consume_optimistic(nbits as usize);
         let hi = (symbol & 3) | 4;
         (hi << nbits) | bits
     }
 
     /// [`Self::read`] on a register-resident cursor; requires at least 31
-    /// buffered bits.
+    /// buffered bits (or `FastBits::refill_optimistic`).
     #[inline(always)]
     pub fn read_fast(&self, symbol: u32, fb: &mut FastBits<'_>, nbits_acc: &mut u32) -> u32 {
         if symbol < self.split_token {
@@ -146,7 +171,7 @@ impl HybridUint {
             *nbits_acc |= nbits_raw;
             let nbits = nbits_raw & 31;
             let bits = fb.peek_buffered(nbits as usize) as u32;
-            fb.consume_buffered(nbits as usize);
+            fb.consume_optimistic(nbits as usize);
             return (1 << nbits) | bits;
         }
         let bits_in_token = self.lsb_in_token + self.msb_in_token;
@@ -157,7 +182,7 @@ impl HybridUint {
         let low = symbol & ((1 << self.lsb_in_token) - 1);
         let symbol_nolow = symbol >> self.lsb_in_token;
         let bits = fb.peek_buffered(nbits as usize) as u32;
-        fb.consume_buffered(nbits as usize);
+        fb.consume_optimistic(nbits as usize);
         let hi = (symbol_nolow & ((1 << self.msb_in_token) - 1)) | (1 << self.msb_in_token);
         (((hi << nbits) | bits) << self.lsb_in_token) | low
     }

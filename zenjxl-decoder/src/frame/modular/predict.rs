@@ -7,7 +7,7 @@ use crate::{
     error::{Error, Result},
     headers::modular::WeightedHeader,
     image::Image,
-    util::{TryVecExt, floor_log2_nonzero},
+    util::TryVecExt,
 };
 use num_derive::FromPrimitive;
 use num_traits::FromPrimitive;
@@ -64,6 +64,24 @@ pub struct PredictionData {
 }
 
 impl PredictionData {
+    #[inline(always)]
+    pub fn update_for_interior_row_fast(
+        self,
+        cur: i32,
+        toprightright: i32,
+        toptop: i32,
+    ) -> PredictionData {
+        Self {
+            left: cur,
+            top: self.topright,
+            toptop,
+            topleft: self.top,
+            topright: self.toprightright,
+            leftleft: self.left,
+            toprightright,
+        }
+    }
+
     #[inline(always)]
     pub fn update_for_interior_row(
         self,
@@ -377,166 +395,259 @@ const DIVLOOKUP: [u32; 64] = [
     289262, 284359, 279620, 275036, 270600, 266305, 262144,
 ];
 
+// 1-based lookup table for dividing by `weight_sum` (which is in 1..=31):
+// `WEIGHT_SUM_DIVLOOKUP[i] = (1 << 24) / i` for i in 1..32, with 0 at index 0.
+const WEIGHT_SUM_DIVLOOKUP: [u32; 32] = [
+    0, 16777216, 8388608, 5592405, 4194304, 3355443, 2796202, 2396745, 2097152, 1864135, 1677721,
+    1525201, 1398101, 1290555, 1198372, 1118481, 1048576, 986895, 932067, 883011, 838860, 798915,
+    762600, 729444, 699050, 671088, 645277, 621378, 599186, 578524, 559240, 541200,
+];
+
 #[inline(always)]
 fn add_bits(x: i32) -> i64 {
     (x as i64) << PRED_EXTRA_BITS
 }
 
 #[inline(always)]
-fn error_weight(x: u32, maxweight: u32) -> u32 {
-    let shift = floor_log2_nonzero(x as u64 + 1) as i32 - 5;
-    if shift < 0 {
-        4u32 + maxweight * DIVLOOKUP[x as usize & 63]
-    } else {
-        4u32 + ((maxweight * DIVLOOKUP[(x as usize >> shift) & 63]) >> shift)
-    }
+fn ilog2_shifted_err(err: u32) -> u32 {
+    // Equivalent to `(floor_log2(err as u64 + 1) as i32 - 5).max(0) as u32`.
+    // `(err as u64 + 1) >> 5` is at most 0x0800_0000, so it always fits in u32.
+    ((((err as u64 + 1) >> 5) as u32) | 1).ilog2()
 }
 
 #[inline(always)]
-fn weighted_average(pixels: &[i64; NUM_PREDICTORS], weights: &mut [u32; NUM_PREDICTORS]) -> i64 {
-    let log_weight = floor_log2_nonzero(weights.iter().fold(0u64, |sum, el| sum + *el as u64));
-    let weight_sum = weights.iter_mut().fold(0, |sum, el| {
-        *el >>= log_weight - 4;
-        sum + *el
-    });
-    let sum = weights
-        .iter()
-        .enumerate()
-        .fold(((weight_sum >> 1) - 1) as i64, |sum, (i, weight)| {
-            sum + pixels[i] * *weight as i64
-        });
-    (sum * DIVLOOKUP[(weight_sum - 1) as usize] as i64) >> 24
+fn ilog2_shifted_4(x: u32) -> u32 {
+    ((x >> 4) | 1).ilog2()
+}
+
+#[derive(Debug, Default)]
+pub struct WeightedPredictorScratch {
+    pred_errors: Vec<[u32; NUM_PREDICTORS]>,
+    errors: Vec<i32>,
 }
 
 #[derive(Debug)]
 pub struct WeightedPredictorState {
     prediction: [i64; NUM_PREDICTORS],
     pred: i64,
-    // Position-major layout: errors for same position are contiguous
-    // Layout: [pos0: p0,p1,p2,p3] [pos1: p0,p1,p2,p3] ...
-    pred_errors_buffer: Vec<[u32; NUM_PREDICTORS]>,
-    error: Vec<i32>,
-    wp_header: WeightedHeader,
-    /// Position `(x + 1, y)` after `update_errors(.., (x, y), ..)`: the
-    /// next `predict_and_property` at that position takes the values below
-    /// from here instead of reloading them right after they were stored.
-    carry_pos: (usize, usize),
-    /// `error` of the previous sample (`te_w`).
-    carry_te_w: i32,
-    /// `pred_errors_buffer` at the next sample's N and NW positions.
-    carry_n: [u32; NUM_PREDICTORS],
-    carry_nw: [u32; NUM_PREDICTORS],
+    row_len: usize,
+    /// Two contiguous rows of predictor error 4-tuples: row `r` is at
+    /// `r * row_len .. (r + 1) * row_len` (`16` bytes per column, no padding).
+    pred_errors: Vec<[u32; NUM_PREDICTORS]>,
+    /// Two contiguous rows of signed prediction errors: row `r` is at
+    /// `r * row_len .. (r + 1) * row_len`, with slot `x + 1` holding column `x`
+    /// and slot `0` always 0 (representing `x = -1`).
+    errors: Vec<i32>,
+    w: [u8; 4],
+    p1c: u8,
+    p2c: u8,
+    p3c: [u8; 5],
+    is_default: bool,
 }
 
 impl WeightedPredictorState {
     pub fn new(wp_header: &WeightedHeader, xsize: usize) -> Result<WeightedPredictorState> {
-        let num_errors = (xsize + 2) * 2;
-        Ok(WeightedPredictorState {
+        let row_len = xsize.checked_add(2).unwrap();
+        let total = row_len.checked_mul(2).unwrap();
+        let pred_errors =
+            Vec::try_from_elem([0u32; NUM_PREDICTORS], total).map_err(|e| at!(Error::from(e)))?;
+        let errors = Vec::try_from_elem(0i32, total).map_err(|e| at!(Error::from(e)))?;
+        Ok(Self::from_parts(wp_header, row_len, pred_errors, errors))
+    }
+
+    pub fn take_from_scratch(
+        wp_header: &WeightedHeader,
+        xsize: usize,
+        scratch: &mut WeightedPredictorScratch,
+    ) -> Result<WeightedPredictorState> {
+        let row_len = xsize.checked_add(2).unwrap();
+        let total = row_len.checked_mul(2).unwrap();
+        let mut pred_errors = std::mem::take(&mut scratch.pred_errors);
+        pred_errors.clear();
+        if pred_errors.capacity() < total {
+            pred_errors
+                .try_reserve(total - pred_errors.capacity())
+                .map_err(|e| at!(Error::from(e)))?;
+        }
+        pred_errors.resize(total, [0u32; NUM_PREDICTORS]);
+
+        let mut errors = std::mem::take(&mut scratch.errors);
+        errors.clear();
+        if errors.capacity() < total {
+            errors
+                .try_reserve(total - errors.capacity())
+                .map_err(|e| at!(Error::from(e)))?;
+        }
+        errors.resize(total, 0i32);
+
+        Ok(Self::from_parts(wp_header, row_len, pred_errors, errors))
+    }
+
+    pub fn return_to_scratch(self, scratch: &mut WeightedPredictorScratch) {
+        scratch.pred_errors = self.pred_errors;
+        scratch.errors = self.errors;
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_default(&self) -> bool {
+        self.is_default
+    }
+
+    fn from_parts(
+        wp_header: &WeightedHeader,
+        row_len: usize,
+        pred_errors: Vec<[u32; NUM_PREDICTORS]>,
+        errors: Vec<i32>,
+    ) -> WeightedPredictorState {
+        let is_default = wp_header.p1c == 16
+            && wp_header.p2c == 10
+            && wp_header.p3ca == 7
+            && wp_header.p3cb == 7
+            && wp_header.p3cc == 7
+            && wp_header.p3cd == 0
+            && wp_header.p3ce == 0
+            && wp_header.w0 == 13
+            && wp_header.w1 == 12
+            && wp_header.w2 == 12
+            && wp_header.w3 == 12;
+        WeightedPredictorState {
             prediction: [0; NUM_PREDICTORS],
             pred: 0,
-            // Position-major layout: errors for same position are contiguous
-            // Layout: [pos0: p0,p1,p2,p3] [pos1: p0,p1,p2,p3] ...
-            // This gives better cache locality when accessing all predictors for a position
-            pred_errors_buffer: Vec::try_from_elem([0u32; NUM_PREDICTORS], num_errors)
-                .map_err(|e| at!(Error::from(e)))?,
-            error: Vec::try_from_elem(0i32, num_errors).map_err(|e| at!(Error::from(e)))?,
-            wp_header: wp_header.clone(),
-            carry_pos: (usize::MAX, usize::MAX),
-            carry_te_w: 0,
-            carry_n: [0; NUM_PREDICTORS],
-            carry_nw: [0; NUM_PREDICTORS],
-        })
-    }
-
-    /// Get all predictor errors for a given position (contiguous in memory)
-    #[inline(always)]
-    fn get_errors_at_pos(&self, pos: usize) -> &[u32; NUM_PREDICTORS] {
-        &self.pred_errors_buffer[pos]
-    }
-
-    /// Get mutable reference to all predictor errors for a given position
-    #[inline(always)]
-    fn get_errors_at_pos_mut(&mut self, pos: usize) -> &mut [u32; NUM_PREDICTORS] {
-        &mut self.pred_errors_buffer[pos]
+            row_len,
+            pred_errors,
+            errors,
+            w: [
+                wp_header.w0 as u8,
+                wp_header.w1 as u8,
+                wp_header.w2 as u8,
+                wp_header.w3 as u8,
+            ],
+            p1c: wp_header.p1c as u8,
+            p2c: wp_header.p2c as u8,
+            p3c: [
+                wp_header.p3ca as u8,
+                wp_header.p3cb as u8,
+                wp_header.p3cc as u8,
+                wp_header.p3cd as u8,
+                wp_header.p3ce as u8,
+            ],
+            is_default,
+        }
     }
 
     /// Persist the state needed to continue prediction on the next group
     /// row. The next group row starts at `y == 0` (even parity), which reads
-    /// its "previous row" from slot 0 of both `error` and
-    /// `pred_errors_buffer`; group rows have an even number of rows (the
-    /// group dimension), so the last row processed here was odd and wrote
-    /// exactly that slot. `wp_image` is `(xsize + 2) x (1 + NUM_PREDICTORS)`:
-    /// row 0 holds `error`, rows 1.. hold one predictor's errors each
-    /// (transposed out of the position-major buffer).
-    ///
-    /// Before jxl-rs #791 this saved the *other* error slot and none of the
-    /// predictor errors, so every delta pixel in a later group row was
-    /// predicted from garbage.
+    /// its "previous row" from slot 0 (`prev_row = 0`); group rows have an
+    /// even number of rows, so the last row processed here was odd and wrote
+    /// slot 0. `wp_image` is `(xsize + 2) x (1 + NUM_PREDICTORS)`:
+    /// row 0 holds `error`, rows 1.. hold one predictor's errors each.
     pub fn save_state(&self, wp_image: &mut Image<i32>, xsize: usize) {
         let row_stride = xsize + 2;
         assert_eq!(wp_image.size(), (row_stride, 1 + NUM_PREDICTORS));
-        wp_image
-            .row_mut(0)
-            .copy_from_slice(&self.error[0..row_stride]);
+        let dst_err = wp_image.row_mut(0);
+        dst_err.copy_from_slice(&self.errors[..row_stride]);
         for p in 0..NUM_PREDICTORS {
             let dst = wp_image.row_mut(1 + p);
-            for (x, d) in dst.iter_mut().enumerate() {
-                *d = self.get_errors_at_pos(x)[p] as i32;
+            for (d, s) in dst.iter_mut().zip(&self.pred_errors[..row_stride]) {
+                *d = s[p] as i32;
             }
         }
     }
 
     pub fn restore_state(&mut self, wp_image: &Image<i32>, xsize: usize) {
-        self.carry_pos = (usize::MAX, usize::MAX);
         let row_stride = xsize + 2;
         assert_eq!(wp_image.size(), (row_stride, 1 + NUM_PREDICTORS));
-        self.error[0..row_stride].copy_from_slice(wp_image.row(0));
+        let src_err = wp_image.row(0);
+        self.errors[..row_stride].copy_from_slice(src_err);
         for p in 0..NUM_PREDICTORS {
             let src = wp_image.row(1 + p);
-            for (x, &s) in src.iter().enumerate() {
-                self.get_errors_at_pos_mut(x)[p] = s as u32;
+            for (d, &s) in self.pred_errors[..row_stride].iter_mut().zip(src) {
+                d[p] = s as u32;
             }
         }
     }
 
     #[inline(always)]
-    pub fn update_errors(&mut self, correct_val: i32, pos: (usize, usize), xsize: usize) {
-        let (cur_row, prev_row) = if pos.1 & 1 != 0 {
-            (0, xsize + 2)
-        } else {
-            (xsize + 2, 0)
-        };
+    pub fn update_errors(&mut self, correct_val: i32, pos: (usize, usize), _xsize: usize) {
+        let x = pos.0 & (isize::MAX as usize);
+        assert!(x + 1 < self.row_len);
+
+        let cur_off = ((pos.1 & 1) ^ 1) * self.row_len;
+        let prev_off = (pos.1 & 1) * self.row_len;
+
         let val = add_bits(correct_val);
-        self.error[cur_row + pos.0] = (self.pred - val) as i32;
+        self.errors[cur_off + x + 1] = (self.pred - val) as i32;
 
-        // Compute errors for all predictors
-        let mut errs = [0u32; NUM_PREDICTORS];
-        for (err, &pred) in errs.iter_mut().zip(self.prediction.iter()) {
-            *err = (((pred - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+        let err0 =
+            (((self.prediction[0] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+        let err1 =
+            (((self.prediction[1] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+        let err2 =
+            (((self.prediction[2] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+        let err3 =
+            (((self.prediction[3] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+
+        self.pred_errors[cur_off + x] = [err0, err1, err2, err3];
+
+        let prev_errors = &mut self.pred_errors[prev_off + x + 1];
+        prev_errors[0] = prev_errors[0].wrapping_add(err0);
+        prev_errors[1] = prev_errors[1].wrapping_add(err1);
+        prev_errors[2] = prev_errors[2].wrapping_add(err2);
+        prev_errors[3] = prev_errors[3].wrapping_add(err3);
+    }
+
+    /// Creates a row cursor that keeps `te_w`, `te_n`, `te_nw`, `carry_n`, and
+    /// `carry_nw` in registers across sequential `x = 0..xsize` samples.
+    /// `prev_pred` is read-only for the entire row, avoiding both store-to-load
+    /// forwarding stalls and unnecessary stores to the previous row's errors.
+    #[inline(always)]
+    pub(crate) fn row_cursor(&mut self, y: usize, xsize: usize) -> WpRowCursor<'_> {
+        debug_assert!(xsize + 1 < self.row_len);
+        let row_len = self.row_len;
+        let (pe0, pe1) = self.pred_errors.split_at_mut(row_len);
+        let (e0, e1) = self.errors.split_at_mut(row_len);
+        let (prev_pred, cur_pred, prev_err, cur_err) = if y & 1 == 0 {
+            (
+                &pe0[..xsize],
+                &mut pe1[..xsize],
+                &e0[..xsize + 2],
+                &mut e1[..xsize + 2],
+            )
+        } else {
+            (
+                &pe1[..xsize],
+                &mut pe0[..xsize],
+                &e1[..xsize + 2],
+                &mut e0[..xsize + 2],
+            )
+        };
+        let init_n = prev_pred[0];
+        let init_te = prev_err[1] as i64;
+        WpRowCursor {
+            prev_pred,
+            cur_pred,
+            prev_err,
+            cur_err,
+            xsize,
+            w: self.w,
+            p1c: self.p1c,
+            p2c: self.p2c,
+            p3c: self.p3c,
+            te_w: 0,
+            carry_te_nw: init_te,
+            carry_te_n: init_te,
+            carry_n: init_n,
+            carry_nw: init_n,
+            prediction: [0; NUM_PREDICTORS],
+            pred: 0,
+            last_errors_ne: init_n,
         }
-
-        // Write to current position (contiguous access)
-        *self.get_errors_at_pos_mut(cur_row + pos.0) = errs;
-
-        // Update previous row position (contiguous access)
-        let carry_nw = *self.get_errors_at_pos(prev_row + pos.0);
-        let prev_errors = self.get_errors_at_pos_mut(prev_row + pos.0 + 1);
-        for i in 0..NUM_PREDICTORS {
-            prev_errors[i] = prev_errors[i].wrapping_add(errs[i]);
-        }
-        self.carry_n = *prev_errors;
-        self.carry_nw = carry_nw;
-        self.carry_te_w = self.error[cur_row + pos.0];
-        self.carry_pos = (pos.0 + 1, pos.1);
     }
 
     /// Decodes row `y` of a channel whose tree is the weighted predictor
     /// alone: for each sample, `read(property)` returns the decoded
     /// residual for WP property `property`, which is added to the WP
-    /// prediction. Same arithmetic as [`Self::predict_and_property`] and
-    /// [`Self::update_errors`] per sample, but the two error rows are split
-    /// once per row, so indexing needs no row-parity select and no per-access
-    /// bounds checks beyond the slices' own.
+    /// prediction.
     #[inline(always)]
     pub fn decode_row(
         &mut self,
@@ -547,117 +658,25 @@ impl WeightedPredictorState {
         mut read: impl FnMut(i32) -> i32,
     ) {
         let xsize = row.len();
-        let stride = xsize + 2;
-        let (e0, e1) = self.error.split_at_mut(stride);
-        let (pe0, pe1) = self.pred_errors_buffer.split_at_mut(stride);
-        // Odd rows write slot 0 and read slot 1 (`update_errors`).
-        let (cur_e, prev_e, cur_pe, prev_pe) = if y & 1 != 0 {
-            (e0, e1, pe0, pe1)
+        let is_default = self.is_default;
+        let mut cursor = self.row_cursor(y, xsize);
+        if is_default {
+            for x in 0..xsize {
+                let data = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+                let (wp_pred, prop) = cursor.predict_and_property::<true>(x, &data);
+                let val = read(prop).wrapping_add(wp_pred as i32);
+                row[x] = val;
+                cursor.update_errors(x, val);
+            }
         } else {
-            (e1, e0, pe1, pe0)
-        };
-        let cur_e = &mut cur_e[..stride];
-        let prev_e = &prev_e[..stride];
-        let cur_pe = &mut cur_pe[..stride];
-        let prev_pe = &mut prev_pe[..stride];
-        let max_weight = [
-            self.wp_header.w0,
-            self.wp_header.w1,
-            self.wp_header.w2,
-            self.wp_header.w3,
-        ];
-        let h = &self.wp_header;
-        // The previous sample's error and the N/NW error sums it just
-        // updated are carried in registers: reloading them right after
-        // the store put a store-to-load forward on the per-sample chain.
-        let mut te_w: i64 = 0;
-        let mut carry_n = prev_pe[0];
-        let mut carry_nw = prev_pe[0];
-        for x in 0..xsize {
-            let data = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let pos_ne = if x + 1 < xsize { x + 1 } else { x };
-            let pos_nw = if x > 0 { x - 1 } else { x };
-            // At x = 0 both are prev_pe[0]; afterwards prev_pe[x] and
-            // prev_pe[x - 1] as updated by the two previous samples.
-            let errors_n = carry_n;
-            let errors_nw = carry_nw;
-            let errors_ne = prev_pe[pos_ne];
-            let mut weights = [0u32; NUM_PREDICTORS];
-            for i in 0..NUM_PREDICTORS {
-                weights[i] = error_weight(
-                    errors_n[i]
-                        .wrapping_add(errors_ne[i])
-                        .wrapping_add(errors_nw[i]),
-                    max_weight[i],
-                );
+            for x in 0..xsize {
+                let data = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+                let (wp_pred, prop) = cursor.predict_and_property::<false>(x, &data);
+                let val = read(prop).wrapping_add(wp_pred as i32);
+                row[x] = val;
+                cursor.update_errors(x, val);
             }
-            let n = add_bits(data.top);
-            let w = add_bits(data.left);
-            let ne = add_bits(data.topright);
-            let nw = add_bits(data.topleft);
-            let nn = add_bits(data.toptop);
-
-            let te_n = prev_e[x] as i64;
-            let te_nw = prev_e[pos_nw] as i64;
-            let sum_wn = te_n + te_w;
-            let te_ne = prev_e[pos_ne] as i64;
-
-            let mut p = te_w;
-            if te_n.abs() > p.abs() {
-                p = te_n;
-            }
-            if te_nw.abs() > p.abs() {
-                p = te_nw;
-            }
-            if te_ne.abs() > p.abs() {
-                p = te_ne;
-            }
-
-            let prediction = [
-                w + ne - n,
-                n - (((sum_wn + te_ne) * h.p1c as i64) >> 5),
-                w - (((sum_wn + te_nw) * h.p2c as i64) >> 5),
-                n - ((te_nw * (h.p3ca as i64)
-                    + (te_n * (h.p3cb as i64))
-                    + (te_ne * (h.p3cc as i64))
-                    + ((nn - n) * (h.p3cd as i64))
-                    + ((nw - w) * (h.p3ce as i64)))
-                    >> 5),
-            ];
-            let mut pred = weighted_average(&prediction, &mut weights);
-            if ((te_n ^ te_w) | (te_n ^ te_nw)) <= 0 {
-                let mx = w.max(ne.max(n));
-                let mn = w.min(ne.min(n));
-                pred = mn.max(mx.min(pred));
-            }
-            let wp_pred = (pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS;
-            let val = read(p as i32).wrapping_add(wp_pred as i32);
-            row[x] = val;
-
-            let v = add_bits(val);
-            let e = (pred - v) as i32;
-            cur_e[x] = e;
-            te_w = e as i64;
-            let mut errs = [0u32; NUM_PREDICTORS];
-            for (err, &pr) in errs.iter_mut().zip(prediction.iter()) {
-                *err = (((pr - v).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
-            }
-            cur_pe[x] = errs;
-            // prev_pe[x + 1] is errors_ne unless x is the last sample.
-            let base = if x + 1 < xsize {
-                errors_ne
-            } else {
-                prev_pe[x + 1]
-            };
-            let mut updated = [0u32; NUM_PREDICTORS];
-            for i in 0..NUM_PREDICTORS {
-                updated[i] = base[i].wrapping_add(errs[i]);
-            }
-            prev_pe[x + 1] = updated;
-            carry_nw = errors_n;
-            carry_n = updated;
         }
-        self.carry_pos = (usize::MAX, usize::MAX);
     }
 
     #[inline(always)]
@@ -667,85 +686,259 @@ impl WeightedPredictorState {
         xsize: usize,
         data: &PredictionData,
     ) -> (i64, i32) {
-        let (cur_row, prev_row) = if pos.1 & 1 != 0 {
-            (0, xsize + 2)
-        } else {
-            (xsize + 2, 0)
-        };
-        let pos_n = prev_row + pos.0;
-        let pos_ne = if pos.0 < xsize - 1 { pos_n + 1 } else { pos_n };
-        let pos_nw = if pos.0 > 0 { pos_n - 1 } else { pos_n };
-        // Get errors at the 3 neighboring positions (contiguous access per position)
-        let carried = self.carry_pos == pos;
-        let errors_n = if carried {
-            self.carry_n
-        } else {
-            *self.get_errors_at_pos(pos_n)
-        };
-        let errors_ne = *self.get_errors_at_pos(pos_ne);
-        let errors_nw = if carried {
-            self.carry_nw
-        } else {
-            *self.get_errors_at_pos(pos_nw)
-        };
+        let x = pos.0 & (isize::MAX as usize);
+        assert!(x + 1 < self.row_len);
 
-        let mut weights = [0u32; NUM_PREDICTORS];
-        for i in 0..NUM_PREDICTORS {
-            weights[i] = error_weight(
-                errors_n[i]
-                    .wrapping_add(errors_ne[i])
-                    .wrapping_add(errors_nw[i]),
-                self.wp_header.w(i).unwrap(),
-            );
-        }
-        let n = add_bits(data.top);
-        let w = add_bits(data.left);
-        let ne = add_bits(data.topright);
+        let cur_off = ((pos.1 & 1) ^ 1) * self.row_len;
+        let prev_off = (pos.1 & 1) * self.row_len;
+
+        let pos_ne = (x + 1).min(xsize - 1);
+        let pos_nw = x.saturating_sub(1);
+
+        let err_n = self.pred_errors[prev_off + x];
+        let err_ne = self.pred_errors[prev_off + pos_ne];
+        let err_nw = self.pred_errors[prev_off + pos_nw];
+
+        let te_w = self.errors[cur_off + x] as i64;
+        let te_n = self.errors[prev_off + x + 1] as i64;
+        let te_nw = self.errors[prev_off + pos_nw + 1] as i64;
+        let te_ne = self.errors[prev_off + pos_ne + 1] as i64;
+
+        let (prediction, pred, prop) = if self.is_default {
+            compute_wp_core::<true>(
+                &self.w, self.p1c, self.p2c, &self.p3c, err_n, err_ne, err_nw, te_w, te_n, te_nw,
+                te_ne, data,
+            )
+        } else {
+            compute_wp_core::<false>(
+                &self.w, self.p1c, self.p2c, &self.p3c, err_n, err_ne, err_nw, te_w, te_n, te_nw,
+                te_ne, data,
+            )
+        };
+        self.prediction = prediction;
+        self.pred = pred;
+        ((pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, prop)
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn compute_wp_core<const DEFAULT_WP: bool>(
+    w_cfg: &[u8; 4],
+    p1c: u8,
+    p2c: u8,
+    p3c: &[u8; 5],
+    err_n: [u32; NUM_PREDICTORS],
+    err_ne: [u32; NUM_PREDICTORS],
+    err_nw: [u32; NUM_PREDICTORS],
+    te_w: i64,
+    te_n: i64,
+    te_nw: i64,
+    te_ne: i64,
+    data: &PredictionData,
+) -> ([i64; NUM_PREDICTORS], i64, i32) {
+    let err0 = err_n[0].wrapping_add(err_ne[0]).wrapping_add(err_nw[0]);
+    let err1 = err_n[1].wrapping_add(err_ne[1]).wrapping_add(err_nw[1]);
+    let err2 = err_n[2].wrapping_add(err_ne[2]).wrapping_add(err_nw[2]);
+    let err3 = err_n[3].wrapping_add(err_ne[3]).wrapping_add(err_nw[3]);
+
+    let shift0 = ilog2_shifted_err(err0);
+    let shift1 = ilog2_shifted_err(err1);
+    let shift2 = ilog2_shifted_err(err2);
+    let shift3 = ilog2_shifted_err(err3);
+
+    let div0 = DIVLOOKUP[((err0 >> shift0) & 63) as usize];
+    let div1 = DIVLOOKUP[((err1 >> shift1) & 63) as usize];
+    let div2 = DIVLOOKUP[((err2 >> shift2) & 63) as usize];
+    let div3 = DIVLOOKUP[((err3 >> shift3) & 63) as usize];
+
+    // Each `w_i <= 4 + 15 * 2^24 = 251_658_244`, so `w0 + w1 + w2 + w3 < 2^30`
+    // always fits in `u32` without overflow.
+    let (w0, w1, w2, w3) = if DEFAULT_WP {
+        (
+            4 + ((13 * div0) >> shift0),
+            4 + ((12 * div1) >> shift1),
+            4 + ((12 * div2) >> shift2),
+            4 + ((12 * div3) >> shift3),
+        )
+    } else {
+        (
+            4 + ((w_cfg[0] as u32 * div0) >> shift0),
+            4 + ((w_cfg[1] as u32 * div1) >> shift1),
+            4 + ((w_cfg[2] as u32 * div2) >> shift2),
+            4 + ((w_cfg[3] as u32 * div3) >> shift3),
+        )
+    };
+
+    let sum_wn = te_n + te_w;
+
+    let mut p = te_w;
+    if te_n.abs() > p.abs() {
+        p = te_n;
+    }
+    if te_nw.abs() > p.abs() {
+        p = te_nw;
+    }
+    if te_ne.abs() > p.abs() {
+        p = te_ne;
+    }
+
+    let n = add_bits(data.top);
+    let w = add_bits(data.left);
+    let ne = add_bits(data.topright);
+
+    let p0 = w + ne - n;
+    let (p1, p2, p3) = if DEFAULT_WP {
+        (
+            n - ((sum_wn + te_ne) >> 1),
+            w - (((sum_wn + te_nw) * 10) >> 5),
+            n - (((te_nw + te_n + te_ne) * 7) >> 5),
+        )
+    } else {
         let nw = add_bits(data.topleft);
         let nn = add_bits(data.toptop);
+        (
+            n - (((sum_wn + te_ne) * p1c as i64) >> 5),
+            w - (((sum_wn + te_nw) * p2c as i64) >> 5),
+            n - ((te_nw * (p3c[0] as i64)
+                + (te_n * (p3c[1] as i64))
+                + (te_ne * (p3c[2] as i64))
+                + ((nn - n) * (p3c[3] as i64))
+                + ((nw - w) * (p3c[4] as i64)))
+                >> 5),
+        )
+    };
 
-        let te_w = if pos.0 == 0 {
-            0
-        } else if carried {
-            self.carry_te_w as i64
+    let log_weight_m4 = ilog2_shifted_4(w0 + w1 + w2 + w3);
+
+    let w0s = (w0 >> log_weight_m4) as i64;
+    let w1s = (w1 >> log_weight_m4) as i64;
+    let w2s = (w2 >> log_weight_m4) as i64;
+    let w3s = (w3 >> log_weight_m4) as i64;
+
+    let weight_sum = w0s + w1s + w2s + w3s;
+
+    let sum = (weight_sum >> 1) - 1 + w0s * p0 + w1s * p1 + w2s * p2 + w3s * p3;
+
+    let div_sum = WEIGHT_SUM_DIVLOOKUP[(weight_sum as usize) & 31] as i64;
+    let mut pred = (sum * div_sum) >> 24;
+
+    if ((te_n ^ te_w) | (te_n ^ te_nw)) <= 0 {
+        let mx = w.max(ne.max(n));
+        let mn = w.min(ne.min(n));
+        pred = mn.max(mx.min(pred));
+    }
+
+    ([p0, p1, p2, p3], pred, p as i32)
+}
+
+/// Register-carried row cursor for sequential `x = 0..xsize` WP decoding.
+pub(crate) struct WpRowCursor<'a> {
+    prev_pred: &'a [[u32; NUM_PREDICTORS]],
+    cur_pred: &'a mut [[u32; NUM_PREDICTORS]],
+    prev_err: &'a [i32],
+    cur_err: &'a mut [i32],
+    xsize: usize,
+    w: [u8; 4],
+    p1c: u8,
+    p2c: u8,
+    p3c: [u8; 5],
+    te_w: i64,
+    carry_te_nw: i64,
+    carry_te_n: i64,
+    carry_n: [u32; NUM_PREDICTORS],
+    carry_nw: [u32; NUM_PREDICTORS],
+    prediction: [i64; NUM_PREDICTORS],
+    pred: i64,
+    last_errors_ne: [u32; NUM_PREDICTORS],
+}
+
+impl WpRowCursor<'_> {
+    #[inline(always)]
+    pub(crate) fn predict_and_property<const DEFAULT_WP: bool>(
+        &mut self,
+        x: usize,
+        data: &PredictionData,
+    ) -> (i64, i32) {
+        let err_n = self.carry_n;
+        let err_nw = self.carry_nw;
+        let (err_ne, te_ne) = if x + 1 < self.xsize {
+            (self.prev_pred[x + 1], self.prev_err[x + 2] as i64)
         } else {
-            self.error[cur_row + pos.0 - 1] as i64
+            (err_n, self.carry_te_n)
         };
-        let te_n = self.error[pos_n] as i64;
-        let te_nw = self.error[pos_nw] as i64;
-        let sum_wn = te_n + te_w;
-        let te_ne = self.error[pos_ne] as i64;
 
-        let mut p = te_w;
-        if te_n.abs() > p.abs() {
-            p = te_n;
-        }
-        if te_nw.abs() > p.abs() {
-            p = te_nw;
-        }
-        if te_ne.abs() > p.abs() {
-            p = te_ne;
-        }
+        let te_nw = self.carry_te_nw;
+        let te_n = self.carry_te_n;
+        self.carry_te_nw = te_n;
+        self.carry_te_n = te_ne;
 
-        self.prediction[0] = w + ne - n;
-        self.prediction[1] = n - (((sum_wn + te_ne) * self.wp_header.p1c as i64) >> 5);
-        self.prediction[2] = w - (((sum_wn + te_nw) * self.wp_header.p2c as i64) >> 5);
-        self.prediction[3] = n
-            - ((te_nw * (self.wp_header.p3ca as i64)
-                + (te_n * (self.wp_header.p3cb as i64))
-                + (te_ne * (self.wp_header.p3cc as i64))
-                + ((nn - n) * (self.wp_header.p3cd as i64))
-                + ((nw - w) * (self.wp_header.p3ce as i64)))
-                >> 5);
+        let (prediction, pred, prop) = compute_wp_core::<DEFAULT_WP>(
+            &self.w, self.p1c, self.p2c, &self.p3c, err_n, err_ne, err_nw, self.te_w, te_n, te_nw,
+            te_ne, data,
+        );
+        self.prediction = prediction;
+        self.pred = pred;
+        self.last_errors_ne = err_ne;
+        ((pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, prop)
+    }
 
-        self.pred = weighted_average(&self.prediction, &mut weights);
+    /// Interior variant (`2 <= x < xsize - 2`): avoids edge checks on `x + 1`.
+    #[inline(always)]
+    pub(crate) fn predict_and_property_interior<const DEFAULT_WP: bool>(
+        &mut self,
+        x: usize,
+        data: &PredictionData,
+    ) -> (i64, i32) {
+        debug_assert!(x >= 1 && x + 1 < self.xsize);
+        let err_n = self.carry_n;
+        let err_nw = self.carry_nw;
+        let err_ne = self.prev_pred[x + 1];
 
-        if ((te_n ^ te_w) | (te_n ^ te_nw)) <= 0 {
-            let mx = w.max(ne.max(n));
-            let mn = w.min(ne.min(n));
-            self.pred = mn.max(mx.min(self.pred));
-        }
-        ((self.pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, p as i32)
+        let te_nw = self.carry_te_nw;
+        let te_n = self.carry_te_n;
+        let te_ne = self.prev_err[x + 2] as i64;
+        self.carry_te_nw = te_n;
+        self.carry_te_n = te_ne;
+
+        let (prediction, pred, prop) = compute_wp_core::<DEFAULT_WP>(
+            &self.w, self.p1c, self.p2c, &self.p3c, err_n, err_ne, err_nw, self.te_w, te_n, te_nw,
+            te_ne, data,
+        );
+        self.prediction = prediction;
+        self.pred = pred;
+        self.last_errors_ne = err_ne;
+        ((pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS, prop)
+    }
+
+    #[inline(always)]
+    pub(crate) fn update_errors(&mut self, x: usize, correct_val: i32) {
+        let val = add_bits(correct_val);
+        let e = (self.pred - val) as i32;
+        self.cur_err[x + 1] = e;
+        self.te_w = e as i64;
+
+        let err0 =
+            (((self.prediction[0] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+        let err1 =
+            (((self.prediction[1] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+        let err2 =
+            (((self.prediction[2] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+        let err3 =
+            (((self.prediction[3] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32;
+
+        self.cur_pred[x] = [err0, err1, err2, err3];
+
+        // Carry updated `prev_pred[x + 1]` in registers without writing back to
+        // `prev_pred` (row `y + 1` overwrites `prev_pred` as its `cur_pred`).
+        let base = self.last_errors_ne;
+        self.carry_nw = self.carry_n;
+        self.carry_n = [
+            base[0].wrapping_add(err0),
+            base[1].wrapping_add(err1),
+            base[2].wrapping_add(err2),
+            base[3].wrapping_add(err3),
+        ];
     }
 }
 

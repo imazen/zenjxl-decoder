@@ -5,9 +5,7 @@
 
 use std::ops::Range;
 
-use jxl_simd::{
-    F32SimdVec, I32SimdVec, SimdDescriptor, SimdMask, U8SimdVec, U16SimdVec, simd_function,
-};
+use jxl_simd::{F32SimdVec, SimdDescriptor, U8SimdVec, U16SimdVec, simd_function};
 
 use crate::{
     api::{Endianness, JxlDataFormat, JxlOutputBuffer},
@@ -168,29 +166,20 @@ simd_function!(
     ) {
         let width = inputs[0].len();
         let block = D::U8Vec::LEN;
-        let lanes = D::I32Vec::LEN;
-        const { assert!(D::U8Vec::LEN <= 64 && D::U8Vec::LEN.is_multiple_of(D::I32Vec::LEN)) };
-        let zero = D::I32Vec::splat(d, 0);
-        let max = D::I32Vec::splat(d, 255);
         let mut output_blocks = output[..width * 3].chunks_exact_mut(block * 3);
         let mut x = 0;
         for dst in &mut output_blocks {
-            let [r, g, b] = inputs.map(|src| {
-                let mut bytes = [0u8; 64];
-                for (input, narrow) in src[x..x + block]
-                    .chunks_exact(lanes)
-                    .zip(bytes[..block].chunks_exact_mut(lanes))
-                {
-                    let value = D::I32Vec::load(d, input);
-                    let low = value.lt_zero().if_then_else_i32(zero, value);
-                    value.gt(max).if_then_else_i32(max, low).store_u8(narrow);
-                }
-                D::U8Vec::load(d, &bytes[..block])
-            });
+            let r = D::U8Vec::load_i32_clamped(d, &inputs[0][x..]);
+            let g = D::U8Vec::load_i32_clamped(d, &inputs[1][x..]);
+            let b = D::U8Vec::load_i32_clamped(d, &inputs[2][x..]);
             D::U8Vec::store_interleaved_3(r, g, b, dst);
             x += block;
         }
-        for (pixel, x) in output_blocks.into_remainder().chunks_exact_mut(3).zip(x..width) {
+        for (pixel, x) in output_blocks
+            .into_remainder()
+            .chunks_exact_mut(3)
+            .zip(x..width)
+        {
             for (dst, src) in pixel.iter_mut().zip(inputs) {
                 *dst = src[x].clamp(0, 255) as u8;
             }

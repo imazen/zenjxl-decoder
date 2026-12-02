@@ -1235,6 +1235,25 @@ impl U8SimdVec for U8VecAvx512 {
     }
 
     #[inline(always)]
+    fn load_i32_clamped(d: Self::Descriptor, src: &[i32]) -> Self {
+        #[arcane]
+        #[inline(always)]
+        fn impl_(_: archmage::X64V4Token, src: &[i32]) -> __m512i {
+            let chunk = src.first_chunk::<64>().unwrap();
+            let v0 = _mm512_loadu_epi32(chunk[0..16].first_chunk::<16>().unwrap());
+            let v1 = _mm512_loadu_epi32(chunk[16..32].first_chunk::<16>().unwrap());
+            let v2 = _mm512_loadu_epi32(chunk[32..48].first_chunk::<16>().unwrap());
+            let v3 = _mm512_loadu_epi32(chunk[48..64].first_chunk::<16>().unwrap());
+            let p0 = _mm512_packs_epi32(v0, v1);
+            let p1 = _mm512_packs_epi32(v2, v3);
+            let packed = _mm512_packus_epi16(p0, p1);
+            let perm = _mm512_setr_epi32(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+            _mm512_permutexvar_epi32(perm, packed)
+        }
+        Self(impl_(d.token(), src), d)
+    }
+
+    #[inline(always)]
     fn store_interleaved_2(a: Self, b: Self, dest: &mut [u8]) {
         #[arcane]
         #[inline(always)]

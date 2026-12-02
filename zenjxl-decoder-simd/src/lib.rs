@@ -396,6 +396,18 @@ pub trait U8SimdVec: Sized + Copy + Debug + Send + Sync {
     fn splat(d: Self::Descriptor, v: u8) -> Self;
     fn store(&self, mem: &mut [u8]);
 
+    /// Loads `Self::LEN` signed `i32` samples from `src`, clamps each to
+    /// `[0, 255]`, and packs them into a `U8SimdVec`.
+    /// Requires `src.len() >= Self::LEN` or it will panic.
+    #[inline(always)]
+    fn load_i32_clamped(d: Self::Descriptor, src: &[i32]) -> Self {
+        let mut bytes = [0u8; 64];
+        for (dst, &v) in bytes[..Self::LEN].iter_mut().zip(&src[..Self::LEN]) {
+            *dst = v.clamp(0, 255) as u8;
+        }
+        Self::load(d, &bytes[..Self::LEN])
+    }
+
     /// Stores two vectors interleaved: [a0, b0, a1, b1, a2, b2, ...].
     /// Requires `dest.len() >= 2 * Self::LEN` or it will panic.
     fn store_interleaved_2(a: Self, b: Self, dest: &mut [u8]);
@@ -1825,6 +1837,48 @@ mod soundness_tests {
         }
     }
     test_all_instruction_sets!(round_store_u16_contract);
+
+    fn load_i32_clamped_contract<D: SimdDescriptor>(d: D) {
+        let mut inputs = [0i32; 64];
+        for (i, slot) in inputs.iter_mut().enumerate() {
+            *slot = match i {
+                0 => i32::MIN,
+                1 => -100_000,
+                2 => -32_769,
+                3 => -32_768,
+                4 => -256,
+                5 => -1,
+                6 => 0,
+                7 => 1,
+                8 => 127,
+                9 => 128,
+                10 => 254,
+                11 => 255,
+                12 => 256,
+                13 => 32_767,
+                14 => 32_768,
+                15 => 100_000,
+                16 => i32::MAX,
+                _ => ((i as i32 * 37) % 300) - 20,
+            };
+        }
+        let len = D::U8Vec::LEN;
+        for start in (0..inputs.len()).step_by(len) {
+            let v = D::U8Vec::load_i32_clamped(d, &inputs[start..]);
+            let mut got = [0u8; 64];
+            v.store(&mut got[..len]);
+            for i in 0..len {
+                let expected = inputs[start + i].clamp(0, 255) as u8;
+                assert_eq!(
+                    got[i],
+                    expected,
+                    "load_i32_clamped({}) diverged at lane {i} of LEN={len}",
+                    inputs[start + i]
+                );
+            }
+        }
+    }
+    test_all_instruction_sets!(load_i32_clamped_contract);
 }
 
 #[cfg(test)]

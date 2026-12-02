@@ -6,7 +6,7 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use apply::TransformStep;
+pub(super) use apply::TransformStep;
 pub use apply::TransformStepChunk;
 use num_derive::FromPrimitive;
 use whereat::at;
@@ -21,8 +21,8 @@ use crate::util::tracing_wrappers::*;
 use super::{ModularBufferInfo, ModularGridKind, Predictor};
 
 pub(super) mod apply;
-mod palette;
-mod rct;
+pub(super) mod palette;
+pub(super) mod rct;
 mod squeeze;
 
 #[derive(Debug, FromPrimitive, PartialEq, Clone, Copy)]

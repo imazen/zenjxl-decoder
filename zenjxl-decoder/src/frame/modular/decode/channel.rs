@@ -3,20 +3,30 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+use super::ModularScratch;
 use super::common::precompute_references;
 use crate::{
     bit_reader::BitReader,
-    entropy_coding::decode::{Histograms, PlainCursor, SymbolReader, unpack_signed},
-    entropy_coding::fused_prefix::FusedPrefixLut,
+    entropy_coding::{
+        ans::{AnsCodes, Bucket},
+        decode::{Histograms, Lz77State, PlainCursor, SymbolReader, unpack_signed},
+        fused_prefix::FusedPrefixLut,
+        hybrid_uint::HybridUint,
+    },
     error::Result,
     frame::modular::{
         GlobalTree, IMAGE_OFFSET, IMAGE_PADDING, ModularChannel, Tree,
         decode::{
             common::make_pixel,
-            specialized_trees::{TreeSpecialCase, specialize_tree},
+            specialized_trees::{
+                BitsetPlan, TreeSpecialCase, fallback_general_tree, specialize_tree,
+            },
         },
         predict::{PredictionData, WeightedPredictorState, clamped_gradient},
-        tree::{NUM_NONREF_PROPERTIES, PROPERTIES_PER_PREVCHAN, predict},
+        tree::{
+            BitsetTreeView, NUM_NONREF_PROPERTIES, PROPERTIES_PER_PREVCHAN,
+            compute_properties_with_wp_cursor, predict,
+        },
     },
     headers::modular::GroupHeader,
     image::Image,
@@ -227,6 +237,1002 @@ fn decode_fused_prefix<'r, 'b, 'a>(
     source.source
 }
 
+#[inline(always)]
+fn next_signed_buckets<const LOG_ALPHA: usize, const N: usize, const UINT_KIND: u8>(
+    buckets: &[Bucket; N],
+    uint: HybridUint,
+    fb: &mut crate::bit_reader::FastBits<'_>,
+    ans_state: &mut u32,
+    nbits_acc: &mut u32,
+) -> i32 {
+    fb.refill_optimistic();
+    let token = AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(buckets, fb, ans_state);
+    let raw = match UINT_KIND {
+        1 => HybridUint::read_config_420_fast(token, fb, nbits_acc),
+        2 => HybridUint::read_config_n00_fast::<0>(token, fb, nbits_acc),
+        _ => uint.read_fast(token, fb, nbits_acc),
+    };
+    unpack_signed(raw)
+}
+
+/// Dedicated tight row loop for a single-Gradient leaf decoded with ANS and no
+/// LZ77 (the exact shape produced by `cjxl --faster_decoding=4`). Keeps the
+/// ANS state, bit buffer, and cluster bucket slice in registers without
+/// `PredictionData`, `Codes` dispatch, or per-pixel bounds checks.
+#[archmage::attune(_v3, dispatch)]
+fn decode_single_gradient_ans_inner<
+    'a,
+    const LOG_ALPHA: usize,
+    const N: usize,
+    const UINT_KIND: u8,
+>(
+    channel: &mut ModularChannel,
+    buckets: &[Bucket; N],
+    uint: HybridUint,
+    cursor: PlainCursor<'a>,
+) -> PlainCursor<'a> {
+    let mut fb = cursor.fb;
+    let mut ans_state = cursor.ans;
+    let mut nbits_acc = cursor.nbits_acc;
+    let (width, height) = channel.data.size();
+
+    for y in 0..height {
+        let [row, top] = channel.data.distinct_full_rows_mut([y + 2, y + 1]);
+        let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        if y == 0 {
+            let mut left = 0i32;
+            for pixel in row {
+                let res = next_signed_buckets::<LOG_ALPHA, N, UINT_KIND>(
+                    buckets,
+                    uint,
+                    &mut fb,
+                    &mut ans_state,
+                    &mut nbits_acc,
+                );
+                left = left.wrapping_add(res);
+                *pixel = left;
+            }
+            continue;
+        }
+        let top = &top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        let mut left = top[0];
+        let mut top_left = top[0];
+        for (pixel, &above) in row.iter_mut().zip(top) {
+            let res = next_signed_buckets::<LOG_ALPHA, N, UINT_KIND>(
+                buckets,
+                uint,
+                &mut fb,
+                &mut ans_state,
+                &mut nbits_acc,
+            );
+            let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+            left = guess.wrapping_add(res);
+            *pixel = left;
+            top_left = above;
+        }
+    }
+
+    PlainCursor {
+        fb,
+        ans: ans_state,
+        nbits_acc,
+    }
+}
+
+fn try_decode_single_gradient_ans(
+    channel: &mut ModularChannel,
+    cluster: usize,
+    single_value: Option<i32>,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+    histograms: &Histograms,
+) -> bool {
+    if let Some(sv) = single_value {
+        let (width, height) = channel.data.size();
+        if sv == 0 {
+            for y in 0..height {
+                channel.data.row_mut(y).fill(0);
+            }
+        } else {
+            for y in 0..height {
+                let [row, top] = channel.data.distinct_full_rows_mut([y + 2, y + 1]);
+                let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+                if y == 0 {
+                    let mut left = 0i32;
+                    for pixel in row {
+                        left = left.wrapping_add(sv);
+                        *pixel = left;
+                    }
+                    continue;
+                }
+                let top = &top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+                let mut left = top[0];
+                let mut top_left = top[0];
+                for (pixel, &above) in row.iter_mut().zip(top) {
+                    let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                    left = guess.wrapping_add(sv);
+                    *pixel = left;
+                    top_left = above;
+                }
+            }
+        }
+        return true;
+    }
+
+    #[cfg(test)]
+    if tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let Some(ans) = histograms.ans_codes() else {
+        return false;
+    };
+    let Some(cursor) = reader.plain_cursor(br) else {
+        return false;
+    };
+    let buckets = ans.cluster_buckets(cluster);
+    let uint = *histograms.uint_config(cluster);
+    let uint_kind: u8 = if uint.is_config_420() {
+        1
+    } else if uint.is_config_n00(0) {
+        2
+    } else {
+        0
+    };
+
+    macro_rules! dispatch_uint {
+        ($log_alpha:expr, $n:expr) => {{
+            let arr: &[Bucket; $n] = buckets.try_into().unwrap();
+            match uint_kind {
+                1 => decode_single_gradient_ans_inner::<$log_alpha, $n, 1>(
+                    channel, arr, uint, cursor,
+                ),
+                2 => decode_single_gradient_ans_inner::<$log_alpha, $n, 2>(
+                    channel, arr, uint, cursor,
+                ),
+                _ => decode_single_gradient_ans_inner::<$log_alpha, $n, 0>(
+                    channel, arr, uint, cursor,
+                ),
+            }
+        }};
+    }
+
+    let cursor = match ans.log_alpha_size() {
+        5 => dispatch_uint!(5, 32),
+        6 => dispatch_uint!(6, 64),
+        7 => dispatch_uint!(7, 128),
+        8 => dispatch_uint!(8, 256),
+        _ => return false,
+    };
+    #[cfg(test)]
+    tests::CURSOR_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    reader.finish_plain_cursor(cursor, br);
+    true
+}
+
+/// Dedicated tight row loop for a single-Gradient leaf decoded with ANS and
+/// non-RLE LZ77 (common in `cjxl --faster_decoding=4` on maps/screenshots).
+#[archmage::attune(_v3, dispatch)]
+#[allow(clippy::too_many_arguments)]
+fn decode_single_gradient_ans_lz77_inner<
+    const LOG_ALPHA: usize,
+    const N: usize,
+    const UINT_KIND: u8,
+>(
+    channel: &mut ModularChannel,
+    buckets: &[Bucket; N],
+    dist_buckets: &[Bucket; N],
+    uint: HybridUint,
+    len_uint: HybridUint,
+    dist_uint: HybridUint,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+) {
+    let mut fb = br.take_fast();
+    let (lz, mut ans_state, lz77_repeat, arithmetic_overflow, err_nbits_acc) =
+        reader.as_lz77_ans_parts().unwrap();
+    let min_symbol = lz.min_symbol();
+    let min_length = lz.min_length();
+    let mut copy_pos = lz.copy_pos();
+    let mut num_to_copy = lz.num_to_copy();
+    let mut num_decoded = lz.num_decoded();
+    let mut nbits_acc = 0u32;
+
+    let (width, height) = channel.data.size();
+
+    macro_rules! decode_lit {
+        ($tok:expr) => {{
+            match UINT_KIND {
+                1 => HybridUint::read_config_420_fast($tok, &mut fb, &mut nbits_acc),
+                2 => HybridUint::read_config_n00_fast::<0>($tok, &mut fb, &mut nbits_acc),
+                _ => uint.read_fast($tok, &mut fb, &mut nbits_acc),
+            }
+        }};
+    }
+
+    for y in 0..height {
+        let [row, top] = channel.data.distinct_full_rows_mut([y + 2, y + 1]);
+        let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        if y == 0 {
+            let mut left = 0i32;
+            let mut x = 0usize;
+            while x < width {
+                if num_to_copy > 0 {
+                    let run = (num_to_copy as usize).min(width - x);
+                    let window = lz.window_mut();
+                    for p in &mut row[x..x + run] {
+                        let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
+                        copy_pos += 1;
+                        window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                        num_decoded += 1;
+                        left = left.wrapping_add(unpack_signed(sym));
+                        *p = left;
+                    }
+                    num_to_copy -= run as u32;
+                    x += run;
+                    continue;
+                }
+                fb.refill_optimistic();
+                let token =
+                    AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(buckets, &mut fb, &mut ans_state);
+                if let Some(lz_token) = token.checked_sub(min_symbol) {
+                    if num_decoded == 0 {
+                        *lz77_repeat = true;
+                        row[x] = left;
+                        x += 1;
+                        continue;
+                    }
+                    let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
+                    let Some(count) = count.checked_add(min_length) else {
+                        *arithmetic_overflow = true;
+                        row[x] = left;
+                        x += 1;
+                        continue;
+                    };
+                    fb.refill_optimistic();
+                    let dist_tok = AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(
+                        dist_buckets,
+                        &mut fb,
+                        &mut ans_state,
+                    );
+                    let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
+                    lz.set_copy_progress(copy_pos, 0, num_decoded);
+                    lz.apply_copy(dist_sym, count);
+                    copy_pos = lz.copy_pos();
+                    num_to_copy = lz.num_to_copy();
+                    num_decoded = lz.num_decoded();
+                } else {
+                    let sym = decode_lit!(token);
+                    let window = lz.window_mut();
+                    window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                    num_decoded += 1;
+                    left = left.wrapping_add(unpack_signed(sym));
+                    row[x] = left;
+                    x += 1;
+                }
+            }
+            continue;
+        }
+
+        let top = &top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        let mut left = top[0];
+        let mut top_left = top[0];
+        let mut x = 0usize;
+        while x < width {
+            if num_to_copy > 0 {
+                let run = (num_to_copy as usize).min(width - x);
+                let window = lz.window_mut();
+                for (p, &above) in row[x..x + run].iter_mut().zip(&top[x..x + run]) {
+                    let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
+                    copy_pos += 1;
+                    window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                    num_decoded += 1;
+                    let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                    left = guess.wrapping_add(unpack_signed(sym));
+                    *p = left;
+                    top_left = above;
+                }
+                num_to_copy -= run as u32;
+                x += run;
+                continue;
+            }
+            fb.refill_optimistic();
+            let token =
+                AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(buckets, &mut fb, &mut ans_state);
+            if let Some(lz_token) = token.checked_sub(min_symbol) {
+                if num_decoded == 0 {
+                    *lz77_repeat = true;
+                    let above = top[x];
+                    let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                    left = guess;
+                    row[x] = left;
+                    top_left = above;
+                    x += 1;
+                    continue;
+                }
+                let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
+                let Some(count) = count.checked_add(min_length) else {
+                    *arithmetic_overflow = true;
+                    let above = top[x];
+                    let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                    left = guess;
+                    row[x] = left;
+                    top_left = above;
+                    x += 1;
+                    continue;
+                };
+                fb.refill_optimistic();
+                let dist_tok = AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(
+                    dist_buckets,
+                    &mut fb,
+                    &mut ans_state,
+                );
+                let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
+                lz.set_copy_progress(copy_pos, 0, num_decoded);
+                lz.apply_copy(dist_sym, count);
+                copy_pos = lz.copy_pos();
+                num_to_copy = lz.num_to_copy();
+                num_decoded = lz.num_decoded();
+            } else {
+                let sym = decode_lit!(token);
+                let window = lz.window_mut();
+                window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                num_decoded += 1;
+                let above = top[x];
+                let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                left = guess.wrapping_add(unpack_signed(sym));
+                row[x] = left;
+                top_left = above;
+                x += 1;
+            }
+        }
+    }
+
+    lz.set_copy_progress(copy_pos, num_to_copy, num_decoded);
+    *err_nbits_acc |= nbits_acc;
+    reader.set_ans_state(ans_state);
+    br.put_fast(fb);
+}
+
+fn try_decode_single_gradient_ans_lz77(
+    channel: &mut ModularChannel,
+    cluster: usize,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+    histograms: &Histograms,
+) -> bool {
+    #[cfg(test)]
+    if tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let Some(ans) = histograms.ans_codes() else {
+        return false;
+    };
+    let Some(&len_uint) = histograms.lz77_length_uint() else {
+        return false;
+    };
+    if reader.as_lz77_ans_parts().is_none() {
+        return false;
+    }
+    let dist_cluster = histograms.lz_dist_cluster();
+    let buckets = ans.cluster_buckets(cluster);
+    let dist_buckets = ans.cluster_buckets(dist_cluster);
+    let uint = *histograms.uint_config(cluster);
+    let dist_uint = *histograms.uint_config(dist_cluster);
+    let uint_kind: u8 = if uint.is_config_420() {
+        1
+    } else if uint.is_config_n00(0) {
+        2
+    } else {
+        0
+    };
+
+    macro_rules! dispatch_lz {
+        ($log_alpha:expr, $n:expr) => {{
+            let b: &[Bucket; $n] = buckets.try_into().unwrap();
+            let db: &[Bucket; $n] = dist_buckets.try_into().unwrap();
+            match uint_kind {
+                1 => decode_single_gradient_ans_lz77_inner::<$log_alpha, $n, 1>(
+                    channel, b, db, uint, len_uint, dist_uint, reader, br,
+                ),
+                2 => decode_single_gradient_ans_lz77_inner::<$log_alpha, $n, 2>(
+                    channel, b, db, uint, len_uint, dist_uint, reader, br,
+                ),
+                _ => decode_single_gradient_ans_lz77_inner::<$log_alpha, $n, 0>(
+                    channel, b, db, uint, len_uint, dist_uint, reader, br,
+                ),
+            }
+        }};
+    }
+
+    match ans.log_alpha_size() {
+        5 => dispatch_lz!(5, 32),
+        6 => dispatch_lz!(6, 64),
+        7 => dispatch_lz!(7, 128),
+        8 => dispatch_lz!(8, 256),
+        _ => return false,
+    }
+    true
+}
+
+/// Cold edge-pixel helper for `decode_bitset_ans_420`: keeps boundary handling
+/// (`y == 0`, `x < 2`, `x >= width - 2`) out of the hot interior loop so the
+/// interior loop fits in the CPU op-cache with minimal register spilling.
+/// Passes `PlainCursor` by value so `FastBits` never escapes to the stack.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn decode_bitset_ans_420_edge<'a, const HAS_WP: bool, const LEAF_BUCKETS: usize>(
+    bitset: &BitsetTreeView<'_>,
+    ans: &AnsCodes,
+    mut cursor: PlainCursor<'a>,
+    pd: PredictionData,
+    x: usize,
+    y: usize,
+    wp_cursor: Option<&mut crate::frame::modular::predict::WpRowCursor<'_>>,
+    references: &Image<i32>,
+    property_buffer: &mut [i32],
+    used_mask: u32,
+) -> (i32, PlainCursor<'a>) {
+    let mut wp_cur = wp_cursor;
+    let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, false, false>(
+        pd,
+        wp_cur.as_deref_mut(),
+        x,
+        y,
+        references,
+        property_buffer,
+        used_mask,
+    );
+    let pred_res = bitset
+        .leaf::<LEAF_BUCKETS>(property_buffer)
+        .prediction(pd, wp_pred);
+    cursor.fb.refill_optimistic();
+    let tok = ans.read_fast(&mut cursor.fb, &mut cursor.ans, pred_res.context as usize);
+    let raw = HybridUint::read_config_420_fast(tok, &mut cursor.fb, &mut cursor.nbits_acc);
+    let val = make_pixel(unpack_signed(raw), pred_res.multiplier, pred_res.guess);
+    if HAS_WP {
+        wp_cur.unwrap().update_errors(x, val);
+    }
+    (val, cursor)
+}
+
+/// Hot channel loop for `BitsetTreeView` (<= 8 properties, <= 256 leaves) with
+/// config-420 ANS entropy coding and register-resident `FastBits` + `WpRowCursor`.
+/// Dispatched on x86-64 V3 (`avx2+bmi1+bmi2+lzcnt`) so `ilog2`/`trailing_zeros`
+/// and variable shifts compile to single-cycle `lzcnt`/`tzcnt`/`shrx`.
+#[archmage::attune(_v3, dispatch)]
+#[allow(clippy::too_many_arguments)]
+fn decode_bitset_ans_420<
+    'a,
+    const HAS_WP: bool,
+    const LEAF_BUCKETS: usize,
+    const DEFAULT_WP: bool,
+>(
+    buffers: &mut [&mut ModularChannel],
+    chan: usize,
+    bitset: &BitsetTreeView<'_>,
+    ans: &AnsCodes,
+    cursor: PlainCursor<'a>,
+    wp_state: Option<&mut WeightedPredictorState>,
+    references: &mut Image<i32>,
+    property_buffer: &mut [i32],
+    used_mask: u32,
+) -> PlainCursor<'a> {
+    let mut wp_state = wp_state;
+    let mut fb = cursor.fb;
+    let mut ans_state = cursor.ans;
+    let mut nbits_acc = cursor.nbits_acc;
+    let (width, height) = buffers[chan].data.size();
+    let uses_refs = used_mask >> 16 != 0;
+
+    for y in 0..height {
+        if uses_refs {
+            precompute_references(buffers, chan, y, references);
+        }
+        property_buffer[9] = 0;
+
+        let [row, row_top, row_toptop] =
+            buffers[chan].data.distinct_full_rows_mut([y + 2, y + 1, y]);
+        let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        let row_top = &row_top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        let row_toptop: &[i32] = if y == 1 {
+            row_top
+        } else {
+            &row_toptop[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width]
+        };
+        let mut wp_cursor = wp_state.as_deref_mut().map(|wp| wp.row_cursor(y, width));
+
+        if y == 0 || width <= 4 {
+            for x in 0..width {
+                let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+                let (val, next_cur) = decode_bitset_ans_420_edge::<HAS_WP, LEAF_BUCKETS>(
+                    bitset,
+                    ans,
+                    PlainCursor {
+                        fb,
+                        ans: ans_state,
+                        nbits_acc,
+                    },
+                    pd,
+                    x,
+                    y,
+                    wp_cursor.as_mut(),
+                    references,
+                    property_buffer,
+                    used_mask,
+                );
+                fb = next_cur.fb;
+                ans_state = next_cur.ans;
+                nbits_acc = next_cur.nbits_acc;
+                row[x] = val;
+            }
+            continue;
+        }
+
+        let mut pd = PredictionData::default();
+        let mut last = 0i32;
+        for x in 0..2 {
+            pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+            let (val, next_cur) = decode_bitset_ans_420_edge::<HAS_WP, LEAF_BUCKETS>(
+                bitset,
+                ans,
+                PlainCursor {
+                    fb,
+                    ans: ans_state,
+                    nbits_acc,
+                },
+                pd,
+                x,
+                y,
+                wp_cursor.as_mut(),
+                references,
+                property_buffer,
+                used_mask,
+            );
+            fb = next_cur.fb;
+            ans_state = next_cur.ans;
+            nbits_acc = next_cur.nbits_acc;
+            row[x] = val;
+            last = val;
+        }
+
+        let row_mid = &mut row[2..width - 2];
+        let top_trr = &row_top[4..width];
+        let toptop_mid = &row_toptop[2..width - 2];
+        for (i, ((r, &trr), &tt)) in row_mid.iter_mut().zip(top_trr).zip(toptop_mid).enumerate() {
+            let x = 2 + i;
+            pd = pd.update_for_interior_row_fast(last, trr, tt);
+            let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, true, DEFAULT_WP>(
+                pd,
+                wp_cursor.as_mut(),
+                x,
+                y,
+                references,
+                property_buffer,
+                used_mask,
+            );
+            let pred_res = bitset
+                .leaf::<LEAF_BUCKETS>(property_buffer)
+                .prediction(pd, wp_pred);
+            fb.refill_optimistic();
+            let tok = ans.read_fast(&mut fb, &mut ans_state, pred_res.context as usize);
+            let raw = HybridUint::read_config_420_fast(tok, &mut fb, &mut nbits_acc);
+            let val = make_pixel(unpack_signed(raw), pred_res.multiplier, pred_res.guess);
+            if HAS_WP {
+                wp_cursor.as_mut().unwrap().update_errors(x, val);
+            }
+            *r = val;
+            last = val;
+        }
+
+        for x in width - 2..width {
+            let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+            let (val, next_cur) = decode_bitset_ans_420_edge::<HAS_WP, LEAF_BUCKETS>(
+                bitset,
+                ans,
+                PlainCursor {
+                    fb,
+                    ans: ans_state,
+                    nbits_acc,
+                },
+                pd,
+                x,
+                y,
+                wp_cursor.as_mut(),
+                references,
+                property_buffer,
+                used_mask,
+            );
+            fb = next_cur.fb;
+            ans_state = next_cur.ans;
+            nbits_acc = next_cur.nbits_acc;
+            row[x] = val;
+        }
+    }
+
+    PlainCursor {
+        fb,
+        ans: ans_state,
+        nbits_acc,
+    }
+}
+
+/// Generic-reader channel loop for `BitsetTreeView` (Huffman, LZ77, non-420
+/// HybridUint configs, or single-symbol constant residuals).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize>(
+    buffers: &mut [&mut ModularChannel],
+    chan: usize,
+    bitset: &BitsetTreeView<'_>,
+    histograms: &Histograms,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+    single_value: Option<i32>,
+    config_420: bool,
+    mut wp_state: Option<&mut WeightedPredictorState>,
+    references: &mut Image<i32>,
+    property_buffer: &mut [i32],
+    used_mask: u32,
+) {
+    let (width, height) = buffers[chan].data.size();
+    let uses_refs = used_mask >> 16 != 0;
+
+    macro_rules! decode_px {
+        ($pd:expr, $x:expr, $y:expr, $wp_cur:expr, $interior:expr) => {{
+            let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, $interior, false>(
+                $pd,
+                $wp_cur.as_mut(),
+                $x,
+                $y,
+                references,
+                property_buffer,
+                used_mask,
+            );
+            let pred_res = bitset
+                .leaf::<LEAF_BUCKETS>(property_buffer)
+                .prediction($pd, wp_pred);
+            let dec = if let Some(sv) = single_value {
+                sv
+            } else if config_420 {
+                reader.read_signed_clustered_config_420(histograms, br, pred_res.context as usize)
+            } else {
+                reader.read_signed_clustered_inline(histograms, br, pred_res.context as usize)
+            };
+            let val = make_pixel(dec, pred_res.multiplier, pred_res.guess);
+            if HAS_WP {
+                $wp_cur.as_mut().unwrap().update_errors($x, val);
+            }
+            val
+        }};
+    }
+
+    for y in 0..height {
+        if uses_refs {
+            precompute_references(buffers, chan, y, references);
+        }
+        property_buffer[9] = 0;
+
+        let [row, row_top, row_toptop] =
+            buffers[chan].data.distinct_full_rows_mut([y + 2, y + 1, y]);
+        let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        let row_top = &row_top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        let row_toptop: &[i32] = if y == 1 {
+            row_top
+        } else {
+            &row_toptop[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width]
+        };
+        let mut wp_cursor = wp_state.as_deref_mut().map(|wp| wp.row_cursor(y, width));
+
+        if y == 0 || width <= 4 {
+            for x in 0..width {
+                let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+                let val = decode_px!(pd, x, y, wp_cursor, false);
+                row[x] = val;
+            }
+            continue;
+        }
+
+        let mut pd = PredictionData::default();
+        let mut last = 0i32;
+        for x in 0..2 {
+            pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+            let val = decode_px!(pd, x, y, wp_cursor, false);
+            row[x] = val;
+            last = val;
+        }
+
+        let row_mid = &mut row[2..width - 2];
+        let top_trr = &row_top[4..width];
+        let toptop_mid = &row_toptop[2..width - 2];
+        for (i, ((r, &trr), &tt)) in row_mid.iter_mut().zip(top_trr).zip(toptop_mid).enumerate() {
+            let x = 2 + i;
+            pd = pd.update_for_interior_row_fast(last, trr, tt);
+            let val = decode_px!(pd, x, y, wp_cursor, true);
+            *r = val;
+            last = val;
+        }
+
+        for x in width - 2..width {
+            let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
+            let val = decode_px!(pd, x, y, wp_cursor, false);
+            row[x] = val;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_bitset_channel(
+    buffers: &mut [&mut ModularChannel],
+    chan: usize,
+    header: &GroupHeader,
+    tree: &Tree,
+    plan: BitsetPlan,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+    scratch: &mut ModularScratch,
+) -> Result<()> {
+    let width = buffers[chan].data.size().0;
+    let bitset_scratch = scratch.bitset.get_or_insert_with(Default::default);
+    let Some(bitset) = BitsetTreeView::build(&scratch.pruned_tree, bitset_scratch) else {
+        // Impossible on validated trees, but preserve safe fallback.
+        let pruned = std::mem::take(&mut scratch.pruned_tree);
+        match fallback_general_tree(pruned, tree, header, &plan, width)? {
+            TreeSpecialCase::NoWp(t) => {
+                return decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms);
+            }
+            TreeSpecialCase::NoWp420(t) => {
+                return decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms);
+            }
+            TreeSpecialCase::General(t) => {
+                return decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms);
+            }
+            TreeSpecialCase::General420(t) => {
+                return decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms);
+            }
+            _ => unreachable!(),
+        }
+    };
+
+    let num_ref_props = plan.num_ref_props;
+    let need_ref_alloc = scratch
+        .references
+        .as_ref()
+        .is_none_or(|r| r.size() != (num_ref_props, width));
+    if need_ref_alloc {
+        scratch.references = Some(Image::<i32>::new((num_ref_props, width))?);
+    }
+    let references = scratch.references.as_mut().unwrap();
+
+    let num_properties = NUM_NONREF_PROPERTIES + num_ref_props;
+    if scratch.property_buffer.len() < num_properties {
+        scratch.property_buffer.resize(num_properties, 0);
+    }
+    let property_buffer = &mut scratch.property_buffer[..num_properties];
+    property_buffer[0] = plan.channel as i32;
+    property_buffer[1] = plan.stream as i32;
+
+    let mut wp_state = if plan.uses_wp {
+        Some(WeightedPredictorState::take_from_scratch(
+            &header.wp_header,
+            width,
+            &mut scratch.wp,
+        )?)
+    } else {
+        None
+    };
+
+    #[cfg(test)]
+    let allow_cursor = !tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    let allow_cursor = true;
+
+    let buckets = bitset.num_leaf_buckets();
+    let default_wp = wp_state.as_ref().is_some_and(|w| w.is_default());
+    let single_value = plan.single_symbol.map(unpack_signed);
+    if allow_cursor
+        && plan.config_420
+        && single_value.is_none()
+        && let Some(ans) = tree.histograms.ans_codes()
+        && let Some(cursor) = reader.plain_cursor(br)
+    {
+        let cursor = match (plan.uses_wp, default_wp, buckets) {
+            (true, true, 1) => decode_bitset_ans_420::<true, 1, true>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (true, true, 2) => decode_bitset_ans_420::<true, 2, true>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (true, true, _) => decode_bitset_ans_420::<true, 4, true>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (true, false, 1) => decode_bitset_ans_420::<true, 1, false>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (true, false, 2) => decode_bitset_ans_420::<true, 2, false>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (true, false, _) => decode_bitset_ans_420::<true, 4, false>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (false, _, 1) => decode_bitset_ans_420::<false, 1, false>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                None,
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (false, _, 2) => decode_bitset_ans_420::<false, 2, false>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                None,
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (false, _, _) => decode_bitset_ans_420::<false, 4, false>(
+                buffers,
+                chan,
+                &bitset,
+                ans,
+                cursor,
+                None,
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+        };
+        reader.finish_plain_cursor(cursor, br);
+    } else {
+        match (plan.uses_wp, buckets) {
+            (true, 1) => decode_bitset_generic::<true, 1>(
+                buffers,
+                chan,
+                &bitset,
+                &tree.histograms,
+                reader,
+                br,
+                single_value,
+                plan.config_420,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (true, 2) => decode_bitset_generic::<true, 2>(
+                buffers,
+                chan,
+                &bitset,
+                &tree.histograms,
+                reader,
+                br,
+                single_value,
+                plan.config_420,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (true, _) => decode_bitset_generic::<true, 4>(
+                buffers,
+                chan,
+                &bitset,
+                &tree.histograms,
+                reader,
+                br,
+                single_value,
+                plan.config_420,
+                wp_state.as_mut(),
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (false, 1) => decode_bitset_generic::<false, 1>(
+                buffers,
+                chan,
+                &bitset,
+                &tree.histograms,
+                reader,
+                br,
+                single_value,
+                plan.config_420,
+                None,
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (false, 2) => decode_bitset_generic::<false, 2>(
+                buffers,
+                chan,
+                &bitset,
+                &tree.histograms,
+                reader,
+                br,
+                single_value,
+                plan.config_420,
+                None,
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+            (false, _) => decode_bitset_generic::<false, 4>(
+                buffers,
+                chan,
+                &bitset,
+                &tree.histograms,
+                reader,
+                br,
+                single_value,
+                plan.config_420,
+                None,
+                references,
+                property_buffer,
+                plan.used_mask,
+            ),
+        }
+    }
+
+    if let Some(wp) = wp_state {
+        wp.return_to_scratch(&mut scratch.wp);
+    }
+    Ok(())
+}
+
 /// Keep construction and the dedicated loop out of the ordinary channel handler.
 #[inline(never)]
 pub(super) fn try_decode_fused_prefix(
@@ -288,7 +1294,7 @@ pub(super) trait ModularChannelDecoder {
     ) -> i32;
 }
 
-#[inline(never)]
+#[archmage::attune(_v3, dispatch)]
 fn decode_modular_channel_impl<D: ModularChannelDecoder>(
     buffers: &mut [&mut ModularChannel],
     chan: usize,
@@ -398,7 +1404,8 @@ fn channel_loop<D: ModularChannelDecoder, S: SymbolSource>(
     src
 }
 
-#[instrument(level = "debug", skip(buffers, reader, tree))]
+#[instrument(level = "debug", skip(buffers, reader, tree, scratch))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn decode_modular_channel(
     buffers: &mut [&mut ModularChannel],
     chan: usize,
@@ -407,13 +1414,15 @@ pub(super) fn decode_modular_channel(
     tree: &Tree,
     reader: &mut SymbolReader,
     br: &mut BitReader,
+    scratch: &mut ModularScratch,
 ) -> Result<()> {
-    decode_modular_channel_inner(buffers, chan, stream_id, header, tree, reader, br)?;
+    decode_modular_channel_inner(buffers, chan, stream_id, header, tree, reader, br, scratch)?;
     // Stop at the channel that overran the section instead of decoding the
     // remaining channels from padding. Upstream jxl-rs b0ae00b.
     br.check_for_error().map_err(|e| at!(e))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_modular_channel_inner(
     buffers: &mut [&mut ModularChannel],
     chan: usize,
@@ -422,6 +1431,7 @@ fn decode_modular_channel_inner(
     tree: &Tree,
     reader: &mut SymbolReader,
     br: &mut BitReader,
+    scratch: &mut ModularScratch,
 ) -> Result<()> {
     crate::profile!(modular_decode);
     debug!("reading channel");
@@ -441,7 +1451,7 @@ fn decode_modular_channel_inner(
 
     // We now know the channel is wider than IMAGE_PADDING.0 and not tiny.
 
-    let special_tree = specialize_tree(tree, chan, stream_id, size.0, header)?;
+    let special_tree = specialize_tree(tree, chan, stream_id, size.0, header, scratch)?;
     match special_tree {
         TreeSpecialCase::NoTree(t) => {
             if let Some(v) = t.single_value_for_fill() {
@@ -453,6 +1463,9 @@ fn decode_modular_channel_inner(
                 return Ok(());
             }
             decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms)
+        }
+        TreeSpecialCase::Bitset(plan) => {
+            decode_bitset_channel(buffers, chan, header, tree, plan, reader, br, scratch)
         }
         TreeSpecialCase::NoWp(t) => {
             decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms)
@@ -467,7 +1480,7 @@ fn decode_modular_channel_inner(
             }
             #[cfg(test)]
             tests::WP_ROWS_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            t.decode_channel(buffers[chan], reader, br, &tree.histograms);
+            t.decode_channel(buffers[chan], reader, br, &tree.histograms, scratch);
             Ok(())
         }
         TreeSpecialCase::WpOnly(t) => {
@@ -477,7 +1490,7 @@ fn decode_modular_channel_inner(
             }
             #[cfg(test)]
             tests::WP_ROWS_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            t.decode_channel(buffers[chan], reader, br, &tree.histograms);
+            t.decode_channel(buffers[chan], reader, br, &tree.histograms, scratch);
             Ok(())
         }
         TreeSpecialCase::GradientLookupConfig420(t) => {
@@ -494,6 +1507,27 @@ fn decode_modular_channel_inner(
                 br,
                 &tree.histograms,
             ) {
+                return Ok(());
+            }
+            if try_decode_single_gradient_ans(
+                buffers[chan],
+                t.clustered_ctx(),
+                t.single_value(),
+                reader,
+                br,
+                &tree.histograms,
+            ) {
+                return Ok(());
+            }
+            if t.single_value().is_none()
+                && try_decode_single_gradient_ans_lz77(
+                    buffers[chan],
+                    t.clustered_ctx(),
+                    reader,
+                    br,
+                    &tree.histograms,
+                )
+            {
                 return Ok(());
             }
             decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms)

@@ -44,19 +44,30 @@ pub const MAX_BITS_PER_CALL: usize = 56;
 pub struct FastBits<'a> {
     data: &'a [u8],
     bit_buf: u64,
-    bits_in_buf: usize,
+    bits_in_buf: i32,
+}
+
+#[cold]
+#[inline(never)]
+fn refill_tail(mut data: &[u8], mut bit_buf: u64, mut bits_in_buf: i32) -> (&[u8], u64, i32) {
+    while bits_in_buf < 56 && !data.is_empty() {
+        debug_assert!(bits_in_buf >= 0);
+        bit_buf |= (data[0] as u64) << (bits_in_buf as u32);
+        bits_in_buf += 8;
+        data = &data[1..];
+    }
+    (data, bit_buf, bits_in_buf)
 }
 
 impl FastBits<'_> {
     /// Retains the buffered word while it can satisfy a short lookup.
     #[inline(always)]
     pub(crate) fn ensure_lookup(&mut self, num: usize) -> bool {
-        self.bits_in_buf >= num || self.ensure(num)
+        self.bits_in_buf >= num as i32 || self.ensure(num)
     }
 
-    /// Ensures at least `num` (<= 56) buffered bits using only the 8-byte
-    /// refill. Returns false near the end of the data, where the caller must
-    /// fall back to `BitReader`.
+    /// Ensures at least `num` (<= 56) real buffered bits. Returns false near
+    /// EOF once fewer than `num` bits remain in the stream.
     #[inline(always)]
     pub fn ensure(&mut self, num: usize) -> bool {
         debug_assert!(num <= MAX_BITS_PER_CALL);
@@ -64,29 +75,67 @@ impl FastBits<'_> {
         // while 8 bytes remain: testing `bits_in_buf >= num` first is a
         // branch on how many bits the previous symbols took, which
         // mispredicts in entropy-decode loops.
-        if self.data.len() < 8 {
-            return self.bits_in_buf >= num;
+        if self.data.len() >= 8 {
+            let bits = LittleEndian::read_u64(self.data);
+            self.bit_buf |= bits << (self.bits_in_buf as u32);
+            let read_bytes = ((63 - self.bits_in_buf) >> 3) as usize;
+            self.bits_in_buf |= 56;
+            self.data = &self.data[read_bytes..];
+            return true;
         }
-        let bits = LittleEndian::read_u64(self.data);
-        self.bit_buf |= bits << self.bits_in_buf;
-        let read_bytes = (63 - self.bits_in_buf) >> 3;
-        self.bits_in_buf |= 56;
-        self.data = &self.data[read_bytes..];
-        true
+        if !self.data.is_empty() && self.bits_in_buf < 56 {
+            let (data, bit_buf, bits_in_buf) =
+                refill_tail(self.data, self.bit_buf, self.bits_in_buf);
+            self.data = data;
+            self.bit_buf = bit_buf;
+            self.bits_in_buf = bits_in_buf;
+        }
+        self.bits_in_buf >= num as i32
     }
 
-    /// Low `num` buffered bits; requires a successful `ensure(num)`.
+    /// Refills up to 56+ bits for optimistic reads (matching `BitReader::peek`
+    /// and `consume_optimistic`, zero-padded past EOF while tracking exact
+    /// overread bit counts for `BitReader::check_for_error`).
+    #[inline(always)]
+    pub fn refill_optimistic(&mut self) {
+        if self.data.len() >= 8 {
+            let bits = LittleEndian::read_u64(self.data);
+            self.bit_buf |= bits << (self.bits_in_buf as u32);
+            let read_bytes = ((63 - self.bits_in_buf) >> 3) as usize;
+            self.bits_in_buf |= 56;
+            self.data = &self.data[read_bytes..];
+        } else if !self.data.is_empty() && self.bits_in_buf < 56 {
+            let (data, bit_buf, bits_in_buf) =
+                refill_tail(self.data, self.bit_buf, self.bits_in_buf);
+            self.data = data;
+            self.bit_buf = bit_buf;
+            self.bits_in_buf = bits_in_buf;
+        }
+    }
+
+    /// Low `num` buffered bits; requires a successful `ensure(num)` or
+    /// `refill_optimistic()`.
     #[inline(always)]
     pub fn peek_buffered(&self, num: usize) -> u64 {
         self.bit_buf & ((1u64 << num) - 1)
     }
 
-    /// Consumes `num` buffered bits; requires `num <= ` the ensured count.
+    /// Consumes `num` buffered bits; requires `num <=` the ensured count.
     #[inline(always)]
     pub fn consume_buffered(&mut self, num: usize) {
-        debug_assert!(num <= self.bits_in_buf);
+        debug_assert!(num as i32 <= self.bits_in_buf);
         self.bit_buf >>= num;
-        self.bits_in_buf -= num;
+        self.bits_in_buf -= num as i32;
+    }
+
+    /// Consumes `num` bits optimistically (matching `BitReader::consume_optimistic`).
+    /// Overreads past EOF drive `bits_in_buf` negative so `put_fast` accounts
+    /// for the exact overread in `total_bits_read`.
+    #[inline(always)]
+    pub fn consume_optimistic(&mut self, num: usize) {
+        debug_assert!(num <= MAX_BITS_PER_CALL);
+        self.bit_buf >>= num;
+        self.bits_in_buf = self.bits_in_buf.saturating_sub(num as i32);
     }
 }
 
@@ -97,7 +146,7 @@ impl<'a> BitReader<'a> {
         FastBits {
             data: self.data,
             bit_buf: self.bit_buf,
-            bits_in_buf: self.bits_in_buf,
+            bits_in_buf: self.bits_in_buf as i32,
         }
     }
 
@@ -106,14 +155,16 @@ impl<'a> BitReader<'a> {
     pub fn put_fast(&mut self, fast: FastBits<'a>) {
         // A refill moves exactly as many bits from `data` into the buffer as
         // it takes, so the bits consumed through `fast` are the bytes it took
-        // from `data` minus the growth of the buffer. Deriving the count here
-        // keeps a running counter out of every `consume_buffered`.
-        let taken = (self.data.len() - fast.data.len()) * 8;
-        let consumed = (taken + self.bits_in_buf) - fast.bits_in_buf;
-        self.total_bits_read = self.total_bits_read.wrapping_add(consumed);
+        // from `data` minus the growth of the buffer. When optimistic reads
+        // overread past EOF, `fast.bits_in_buf` goes negative and `consumed`
+        // includes the exact overread count for `check_for_error()`.
+        let taken = (self.data.len() - fast.data.len()) as i64 * 8;
+        let consumed = (taken + self.bits_in_buf as i64 - fast.bits_in_buf as i64).max(0);
+        let consumed_usize = usize::try_from(consumed).unwrap_or(usize::MAX);
+        self.total_bits_read = self.total_bits_read.saturating_add(consumed_usize);
         self.data = fast.data;
         self.bit_buf = fast.bit_buf;
-        self.bits_in_buf = fast.bits_in_buf;
+        self.bits_in_buf = fast.bits_in_buf.max(0) as usize;
     }
 
     /// Constructs a BitReader for a given range of data.

@@ -456,18 +456,18 @@ impl Table {
     }
 
     /// [`Self::read`] on a register-resident cursor; requires at least
-    /// `HUFFMAN_MAX_BITS` buffered bits.
+    /// `HUFFMAN_MAX_BITS` buffered bits (or `FastBits::refill_optimistic`).
     #[inline(always)]
     pub fn read_fast(&self, fb: &mut FastBits<'_>) -> u32 {
         let mut pos = fb.peek_buffered(TABLE_BITS) as usize;
         let mut n_bits = self.entries[pos].bits as usize;
         if n_bits > TABLE_BITS {
-            fb.consume_buffered(TABLE_BITS);
+            fb.consume_optimistic(TABLE_BITS);
             n_bits -= TABLE_BITS;
             pos += self.entries[pos].value as usize;
             pos += fb.peek_buffered(n_bits) as usize;
         }
-        fb.consume_buffered(self.entries[pos].bits as usize);
+        fb.consume_optimistic(self.entries[pos].bits as usize);
         self.entries[pos].value as u32
     }
 

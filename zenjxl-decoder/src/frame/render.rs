@@ -751,12 +751,145 @@ impl Frame {
         // Batches cost ~2.5% of
         // frame time on a 48-group frame at 4 threads (M4 Pro, load
         // imbalance at the batch boundary), so smaller frames stay unbatched.
+        // One-shot Modular inline parallel path: when every HF group can be
+        // decoded, transformed (per-group RCT / Zero-predictor Palette), and
+        // rendered independently into its disjoint output fragment, run a
+        // single unbatched largest-section-first parallel loop with per-worker
+        // scratch and channel-buffer reuse. This avoids multi-batch barriers,
+        // DRAM-cold P3b passes, global pool mutexes, and per-group zero-fills.
+        if !is_vardct
+            && num_groups == self.header.num_groups()
+            && !self.was_flushed_once
+            && has_output
+            && !self.header.has_noise()
+            && self.header.passes.num_passes == 1
+            && !lmp_ref!().needs_border_rendering()
+            && work
+                .iter()
+                .all(|gw| gw.do_render && gw.complete && gw.passes.len() == 1)
+            && !inline_render_disabled()
+            && let Some(plan) = self
+                .lf_global
+                .as_ref()
+                .unwrap()
+                .modular_global
+                .inline_hf_plan(self.header.passes.num_passes as usize)
+        {
+            let phase2_start = crate::util::clock::Instant::now();
+            let ran_inline = {
+                let lmp = lmp_ref!();
+                if let Some((items, false)) = lmp.one_shot_work_items()? {
+                    let (layouts, fragments) =
+                        split_output_for_items(lmp, buffer_splitter.get_full_buffers(), &items);
+                    if let Some((fragments, col_offsets)) = fragments {
+                        let inline = InlineRender::new(
+                            items,
+                            layouts,
+                            fragments,
+                            col_offsets,
+                            self.header.size_groups(),
+                            crate::render::low_memory_pipeline::ContextPool::new(
+                                lmp.context_factory(),
+                            ),
+                            false,
+                        );
+                        let view = lmp.read_view();
+                        let lf_global = self.lf_global.as_ref().unwrap();
+                        let header = &self.header;
+                        let tracker = &self.decoder_state.memory_tracker;
+
+                        let mut order: Vec<&mut GroupWork> = work.iter_mut().collect();
+                        order.sort_by_cached_key(|gw| {
+                            std::cmp::Reverse(
+                                gw.passes
+                                    .iter()
+                                    .map(|(_, br)| br.total_bits_available())
+                                    .sum::<usize>(),
+                            )
+                        });
+                        let workers = num_threads.min(order.len());
+                        let queue = std::sync::Mutex::new(order.into_iter());
+                        (0..workers)
+                            .into_par_iter()
+                            .try_for_each(|_| -> Result<()> {
+                                let mut mod_worker = super::modular::InlineModularWorker::default();
+                                loop {
+                                    stop.check().map_err(Error::from)?;
+                                    let next = queue.lock().unwrap().next();
+                                    let Some(gw) = next else {
+                                        return Ok(());
+                                    };
+                                    let res = (|| -> Result<()> {
+                                        let channels =
+                                            lf_global.modular_global.decode_group_inline(
+                                                &plan,
+                                                gw.group,
+                                                header,
+                                                &lf_global.tree,
+                                                &mut gw.passes[0].1,
+                                                tracker,
+                                                &mut mod_worker,
+                                            )?;
+                                        inline.render_modular(
+                                            &view,
+                                            gw.group,
+                                            channels,
+                                            &mut mod_worker,
+                                        )?;
+                                        gw.rendered = true;
+                                        #[cfg(test)]
+                                        inline_render_tests::USES
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        Ok(())
+                                    })();
+                                    if let Err(e) = res {
+                                        queue.lock().unwrap().by_ref().for_each(drop);
+                                        return Err(e);
+                                    }
+                                }
+                            })?;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if ran_inline {
+                let phase2_dur = phase2_start.elapsed();
+                for gw in &work {
+                    lmp_mut!().mark_rendered_with_data(gw.group, gw.complete);
+                    self.groups_to_flush.remove(&gw.group);
+                    for c in 0..3 {
+                        self.changed_since_last_flush
+                            .insert((gw.group, RenderUnit::Modular(c)));
+                    }
+                }
+                self.lf_global
+                    .as_mut()
+                    .unwrap()
+                    .modular_global
+                    .clear_ready_buffers();
+                if phase_timing {
+                    let total = phase1_dur + phase2_dur;
+                    eprintln!(
+                        "[JXL_PHASE_TIMING] {num_groups} groups (inline-modular) | \
+                         P1: {:.2}ms | P2+render: {:.2}ms | sum: {:.2}ms",
+                        phase1_dur.as_secs_f64() * 1000.0,
+                        phase2_dur.as_secs_f64() * 1000.0,
+                        total.as_secs_f64() * 1000.0,
+                    );
+                }
+                return Ok(has_output);
+            }
+        }
+
         let can_recycle_modular =
             !is_vardct && !self.header.has_noise() && !lmp_ref!().needs_border_rendering();
         let recycle_boundary = num_threads * 16;
-        // Smaller batches bound the working set of 256-pixel groups.
-        // Shared ANS trees and smaller groups benefit from longer batches.
-        // See benchmarks/cold_modular_photo_2026-11-22.md.
+        // Smaller batches bound the working set of 256-pixel groups with
+        // prefix-coded global trees; local ANS trees benefit from larger batches.
         let use_smaller_batches = can_recycle_modular
             && num_groups >= recycle_boundary
             && self.header.group_dim() == 256
@@ -766,7 +899,7 @@ impl Frame {
                 .unwrap()
                 .tree
                 .as_ref()
-                .is_none_or(super::modular::GlobalTree::uses_prefix_codes);
+                .is_some_and(super::modular::GlobalTree::uses_prefix_codes);
         let recycle_modular =
             can_recycle_modular && (num_groups > recycle_boundary || use_smaller_batches);
         let decode_batch_size = if recycle_modular {
@@ -2830,6 +2963,83 @@ impl<'o, 'p> InlineRender<'o, 'p> {
                 })
                 .collect();
             view.render_group_with_data(ctx.get_mut(), g, input, &self.items[i], &mut local_bufs)?;
+        }
+        Ok(())
+    }
+
+    /// Renders every item of Modular group `g` directly from its 3 decoded
+    /// `ModularChannel` planes and recycles the planes back into `worker`.
+    /// Uses the zero-context `render_direct_modular_rgb8` fast path when
+    /// applicable, falling back to full pipeline rendering otherwise.
+    fn render_modular(
+        &self,
+        view: &crate::render::low_memory_pipeline::PipelineReadView<'_>,
+        g: usize,
+        channels: [super::modular::ModularChannel; 3],
+        worker: &mut super::modular::InlineModularWorker,
+    ) -> Result<()> {
+        let items = &self.group_items[g];
+        if items.is_empty() {
+            worker.recycle_channels(channels);
+            return Ok(());
+        }
+        let mut fallback_input: Option<
+            crate::render::low_memory_pipeline::group_scheduler::InputBuffer,
+        > = None;
+        let mut channels_opt = Some(channels);
+        let mut ctx_opt = None;
+
+        for &i in items {
+            let Some(mut slot_bufs) = self.fragments[i].lock().unwrap().take() else {
+                continue;
+            };
+            let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
+                .iter_mut()
+                .enumerate()
+                .map(|(slot_idx, frag_opt)| {
+                    let frag = frag_opt.as_mut()?;
+                    let cr = self.layouts[i]
+                        .iter()
+                        .find(|&&(s, _, _, _)| s == slot_idx)
+                        .map(|&(_, _, _, cr)| cr)?;
+                    let col_offset = self.col_offsets[i][slot_idx];
+                    Some(frag.rect(Rect {
+                        origin: (cr.origin.0 - col_offset, cr.origin.1),
+                        size: cr.size,
+                    }))
+                })
+                .collect();
+            if let Some(ch) = channels_opt.as_ref()
+                && view.render_direct_modular_rgb8(
+                    [&ch[0].data, &ch[1].data, &ch[2].data],
+                    &self.items[i],
+                    &mut local_bufs,
+                )
+            {
+                continue;
+            }
+            let input = fallback_input.get_or_insert_with(|| {
+                let ch = channels_opt.take().unwrap();
+                view.input_buffer_with_data(ch.map(|c| c.data.into_raw()))
+            });
+            if ctx_opt.is_none() {
+                ctx_opt = Some(self.ctx_pool.take()?);
+            }
+            view.render_group_with_data(
+                ctx_opt.as_mut().unwrap().get_mut(),
+                g,
+                input,
+                &self.items[i],
+                &mut local_bufs,
+            )?;
+        }
+
+        if let Some(ch) = channels_opt {
+            worker.recycle_channels(ch);
+        } else if let Some(mut input) = fallback_input {
+            for raw in input.take_colour_data().into_iter().flatten() {
+                worker.recycle_raw(raw);
+            }
         }
         Ok(())
     }

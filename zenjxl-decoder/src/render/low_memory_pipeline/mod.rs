@@ -212,6 +212,35 @@ impl<'a> PipelineReadView<'a> {
         };
         render_group::render(ctx, &view, (item.gx, item.gy), item.image_area, buffers)
     }
+
+    /// Direct fast path for single-stage Modular RGB8 save: reads directly
+    /// from the caller's three decoded `Image<i32>` planes without allocating
+    /// a `GroupRenderContext` or wrapping in `InputBuffer`. Returns `true` if
+    /// the pipeline is a direct Modular RGB8 save and handled `item`.
+    #[cfg(feature = "threads")]
+    pub(crate) fn render_direct_modular_rgb8(
+        &self,
+        planes: [&crate::image::Image<i32>; 3],
+        item: &group_scheduler::RenderWorkItem,
+        buffers: &mut [Option<JxlOutputBuffer>],
+    ) -> bool {
+        if let [Stage::Save(save)] = self.shared.stages.as_slice()
+            && save.direct_modular_rgb8
+        {
+            if let Some(output) = buffers[save.output_buffer_index].as_mut() {
+                let group_dim = 1 << self.shared.log_group_size;
+                let start_x = item.image_area.origin.0 - item.gx * group_dim;
+                let end_x = start_x + item.image_area.size.0;
+                let start_y = item.image_area.origin.1 - item.gy * group_dim;
+                for y in 0..item.image_area.size.1 {
+                    let rows = planes.map(|plane| &plane.row(start_y + y)[start_x..end_x]);
+                    save::store_modular_rgb8(rows, output.row_mut(y));
+                }
+            }
+            return true;
+        }
+        false
+    }
 }
 
 pub struct LowMemoryRenderPipeline {

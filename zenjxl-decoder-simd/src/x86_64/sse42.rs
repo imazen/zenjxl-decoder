@@ -891,6 +891,23 @@ impl U8SimdVec for U8VecSse42 {
     }
 
     #[inline(always)]
+    fn load_i32_clamped(d: Self::Descriptor, src: &[i32]) -> Self {
+        #[arcane]
+        #[inline(always)]
+        fn impl_(_: archmage::X64V2Token, src: &[i32]) -> __m128i {
+            let chunk = src.first_chunk::<16>().unwrap();
+            let v0 = _mm_loadu_si128(chunk[0..4].first_chunk::<4>().unwrap());
+            let v1 = _mm_loadu_si128(chunk[4..8].first_chunk::<4>().unwrap());
+            let v2 = _mm_loadu_si128(chunk[8..12].first_chunk::<4>().unwrap());
+            let v3 = _mm_loadu_si128(chunk[12..16].first_chunk::<4>().unwrap());
+            let p0 = _mm_packs_epi32(v0, v1);
+            let p1 = _mm_packs_epi32(v2, v3);
+            _mm_packus_epi16(p0, p1)
+        }
+        Self(impl_(d.token(), src), d)
+    }
+
+    #[inline(always)]
     fn store_interleaved_2(a: Self, b: Self, dest: &mut [u8]) {
         #[arcane]
         #[inline(always)]

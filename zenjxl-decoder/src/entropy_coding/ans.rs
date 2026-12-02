@@ -15,22 +15,12 @@ const SUM_PROBS: u16 = 1 << LOG_SUM_PROBS;
 const RLE_MARKER_SYM: u16 = LOG_SUM_PROBS as u16 + 1;
 
 #[derive(Debug)]
-struct AnsHistogram {
-    // Safety invariant:
-    // - log_bucket_size <= LOG_SUM_PROBS
-    // - buckets.len() = 2^(LOG_SUM_PROBS - log_bucket_size)
-    // This relationship ensures that for any ANS state (12 bits), the bucket index
-    // computed as (state & 0xfff) >> log_bucket_size is always < buckets.len()
-    buckets: Vec<Bucket>,
-    log_bucket_size: usize,
-    // For optimizing fast-lossless case.
-    single_symbol: Option<u32>,
-}
+struct AnsHistogram;
 
 // log_alphabet_size <= 8 and log_bucket_size <= 7, so u8 is sufficient for symbols and cutoffs.
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, Default)]
 #[repr(C)]
-struct Bucket {
+pub(crate) struct Bucket {
     alias_symbol: u8,
     alias_cutoff: u8,
     dist: u16,
@@ -198,8 +188,9 @@ impl AnsHistogram {
         alphabet_size: usize,
         log_bucket_size: usize,
         dist: &[u16],
-    ) -> Result<Vec<Bucket>> {
-        #[derive(Debug)]
+        buckets_out: &mut [Bucket],
+    ) -> Result<()> {
+        #[derive(Debug, Copy, Clone, Default)]
         struct WorkingBucket {
             dist: u16,
             alias_symbol: u16,
@@ -207,117 +198,129 @@ impl AnsHistogram {
             alias_cutoff: u16,
         }
 
+        let table_size = dist.len();
+        debug_assert!(table_size <= 256 && buckets_out.len() == table_size);
         let bucket_size = 1u16 << log_bucket_size;
-        let mut buckets: Vec<_> = dist
-            .iter()
-            .enumerate()
-            .map(|(i, &dist)| WorkingBucket {
-                dist,
+        let mut working = [WorkingBucket::default(); 256];
+        let mut underfull = [0u8; 256];
+        let mut overfull = [0u8; 256];
+        let mut under_len = 0usize;
+        let mut over_len = 0usize;
+
+        for (i, (&d, slot)) in dist.iter().zip(working.iter_mut()).enumerate() {
+            *slot = WorkingBucket {
+                dist: d,
                 alias_symbol: if i < alphabet_size { i as u16 } else { 0 },
                 alias_offset: 0,
-                alias_cutoff: dist,
-            })
-            .collect();
-
-        let mut underfull = Vec::new();
-        let mut overfull = Vec::new();
-        for (idx, &WorkingBucket { dist, .. }) in buckets.iter().enumerate() {
-            match dist.cmp(&bucket_size) {
-                std::cmp::Ordering::Less => underfull.push(idx),
+                alias_cutoff: d,
+            };
+            match d.cmp(&bucket_size) {
+                std::cmp::Ordering::Less => {
+                    underfull[under_len] = i as u8;
+                    under_len += 1;
+                }
                 std::cmp::Ordering::Equal => {}
-                std::cmp::Ordering::Greater => overfull.push(idx),
+                std::cmp::Ordering::Greater => {
+                    overfull[over_len] = i as u8;
+                    over_len += 1;
+                }
             }
         }
-        while let (Some(o), Some(u)) = (overfull.pop(), underfull.pop()) {
-            let by = bucket_size - buckets[u].alias_cutoff;
-            buckets[o].alias_cutoff -= by;
-            buckets[u].alias_symbol = o as u16;
-            buckets[u].alias_offset = buckets[o].alias_cutoff;
-            match buckets[o].alias_cutoff.cmp(&bucket_size) {
-                std::cmp::Ordering::Less => underfull.push(o),
+        while over_len > 0 && under_len > 0 {
+            over_len -= 1;
+            under_len -= 1;
+            let o = overfull[over_len] as usize;
+            let u = underfull[under_len] as usize;
+            let by = bucket_size - working[u].alias_cutoff;
+            working[o].alias_cutoff -= by;
+            working[u].alias_symbol = o as u16;
+            working[u].alias_offset = working[o].alias_cutoff;
+            match working[o].alias_cutoff.cmp(&bucket_size) {
+                std::cmp::Ordering::Less => {
+                    underfull[under_len] = o as u8;
+                    under_len += 1;
+                }
                 std::cmp::Ordering::Equal => {}
-                std::cmp::Ordering::Greater => overfull.push(o),
+                std::cmp::Ordering::Greater => {
+                    overfull[over_len] = o as u8;
+                    over_len += 1;
+                }
             }
         }
 
-        // If `dist` sums to `SUM_PROB`, overfull and underfull must both be empty here.
+        // If `dist` sums to `SUM_PROBS`, overfull and underfull must both be empty here.
         // A crafted bitstream could violate this invariant, so return an error instead of panicking.
-        if !overfull.is_empty() || !underfull.is_empty() {
+        if over_len != 0 || under_len != 0 {
             return Err(at!(Error::InvalidAnsHistogram));
         }
 
-        Ok(buckets
+        for (idx, (bucket, out)) in working[..table_size]
             .iter()
+            .zip(buckets_out.iter_mut())
             .enumerate()
-            .map(|(idx, bucket)| {
-                if bucket.alias_cutoff == bucket_size {
-                    Bucket {
-                        dist: bucket.dist,
-                        alias_symbol: idx as u8,
-                        alias_offset: 0,
-                        alias_cutoff: 0,
-                        alias_dist_xor: 0,
-                    }
-                } else {
-                    Bucket {
-                        dist: bucket.dist,
-                        alias_symbol: bucket.alias_symbol as u8,
-                        alias_offset: bucket.alias_offset - bucket.alias_cutoff,
-                        alias_cutoff: bucket.alias_cutoff as u8,
-                        alias_dist_xor: bucket.dist ^ buckets[bucket.alias_symbol as usize].dist,
-                    }
+        {
+            *out = if bucket.alias_cutoff == bucket_size {
+                Bucket {
+                    dist: bucket.dist,
+                    alias_symbol: idx as u8,
+                    alias_offset: 0,
+                    alias_cutoff: 0,
+                    alias_dist_xor: 0,
                 }
-            })
-            .collect())
+            } else {
+                Bucket {
+                    dist: bucket.dist,
+                    alias_symbol: bucket.alias_symbol as u8,
+                    alias_offset: bucket.alias_offset - bucket.alias_cutoff,
+                    alias_cutoff: bucket.alias_cutoff as u8,
+                    alias_dist_xor: bucket.dist ^ working[bucket.alias_symbol as usize].dist,
+                }
+            };
+        }
+        Ok(())
     }
 
     // log_alphabet_size: 5 + u(2)
-    pub fn decode(br: &mut BitReader, log_alpha_size: usize) -> Result<Self> {
+    fn decode_into(
+        br: &mut BitReader,
+        log_alpha_size: usize,
+        buckets_out: &mut [Bucket],
+    ) -> Result<Option<u32>> {
         debug_assert!((5..=8).contains(&log_alpha_size));
         let table_size = (1u16 << log_alpha_size) as usize;
         // 4 <= log_bucket_size <= 7
         let log_bucket_size = LOG_SUM_PROBS.checked_sub(log_alpha_size).unwrap();
         let bucket_size = 1u16 << log_bucket_size;
 
-        let mut dist = vec![0u16; table_size];
+        let mut dist_arr = [0u16; 256];
+        let dist = &mut dist_arr[..table_size];
         let alphabet_size = if br.read(1)? != 0 {
             if br.read(1)? != 0 {
-                Self::decode_dist_two_symbols(br, &mut dist)?
+                Self::decode_dist_two_symbols(br, dist)?
             } else {
-                Self::decode_dist_single_symbol(br, &mut dist)?
+                Self::decode_dist_single_symbol(br, dist)?
             }
         } else if br.read(1)? != 0 {
-            Self::decode_dist_evenly_distributed(br, &mut dist)?
+            Self::decode_dist_evenly_distributed(br, dist)?
         } else {
-            Self::decode_dist_complex(br, &mut dist)?
+            Self::decode_dist_complex(br, dist)?
         };
         let single_symbol = dist.iter().position(|&d| d == SUM_PROBS).map(|x| x as u32);
-        let buckets = if let Some(single_sym_idx) = single_symbol {
-            dist.into_iter()
-                .enumerate()
-                .map(|(i, dist)| Bucket {
-                    dist,
+        if let Some(single_sym_idx) = single_symbol {
+            for (i, (&d, out)) in dist.iter().zip(buckets_out.iter_mut()).enumerate() {
+                *out = Bucket {
+                    dist: d,
                     alias_symbol: single_sym_idx as u8,
                     alias_offset: bucket_size * i as u16,
                     alias_cutoff: 0,
-                    alias_dist_xor: dist ^ SUM_PROBS,
-                })
-                .collect()
+                    alias_dist_xor: d ^ SUM_PROBS,
+                };
+            }
         } else {
-            Self::build_alias_map(alphabet_size, log_bucket_size, &dist)?
-        };
-
-        let expected_len = 1 << (LOG_SUM_PROBS - log_bucket_size);
-        if buckets.len() != expected_len {
-            return Err(at!(Error::InvalidAnsHistogram));
+            Self::build_alias_map(alphabet_size, log_bucket_size, dist, buckets_out)?;
         }
-        // Safety note: log_bucket_size <= LOG_SUM_PROBS by construction, and we
-        // just checked that buckets.len() = 2^(LOG_SUM_PROBS - log_bucket_size)
-        Ok(Self {
-            buckets,
-            log_bucket_size,
-            single_symbol,
-        })
+
+        Ok(single_symbol)
     }
 
     fn read_u8(bitstream: &mut BitReader) -> Result<u8> {
@@ -358,17 +361,10 @@ impl AnsHistogram {
     }
 }
 
-impl AnsHistogram {
-    // For optimizing fast-lossless case.
-    #[inline]
-    pub fn single_symbol(&self) -> Option<u32> {
-        self.single_symbol
-    }
-}
-
 #[derive(Debug)]
 pub struct AnsCodes {
-    histograms: Vec<AnsHistogram>,
+    /// Per-histogram single-symbol marker (for fast-lossless constant detection).
+    single_symbols: Vec<Option<u32>>,
     /// Every histogram's buckets in one array, histogram `c` at
     /// `c << log_alpha_size`, so a read does not first load the histogram's
     /// own bucket pointer (one dependent load less per symbol). All
@@ -380,6 +376,64 @@ pub struct AnsCodes {
 }
 
 impl AnsCodes {
+    #[inline(always)]
+    pub(crate) fn log_alpha_size(&self) -> usize {
+        self.log_alpha_size
+    }
+
+    #[inline(always)]
+    pub(crate) fn cluster_buckets(&self, ctx: usize) -> &[Bucket] {
+        let start = ctx << self.log_alpha_size;
+        let len = 1usize << self.log_alpha_size;
+        &self.flat[start..start + len]
+    }
+
+    /// Reads one symbol from a single cluster's fixed-size bucket slice.
+    /// Specializing `LOG_ALPHA` (5..=8) eliminates variable shifts and lets
+    /// the compiler prove `i < N` without a bounds check.
+    #[inline(always)]
+    pub(crate) fn read_fast_buckets<const LOG_ALPHA: usize, const N: usize>(
+        buckets: &[Bucket; N],
+        fb: &mut FastBits<'_>,
+        state: &mut u32,
+    ) -> u32 {
+        const { assert!(LOG_ALPHA >= 5 && LOG_ALPHA <= 8 && N == (1 << LOG_ALPHA)) };
+        let log_bucket_size = LOG_SUM_PROBS - LOG_ALPHA;
+        let bucket_mask = (1u32 << log_bucket_size) - 1;
+        let idx = *state & 0xfff;
+        let i = (idx >> log_bucket_size) as usize;
+        let pos = idx & bucket_mask;
+
+        let bucket = buckets[i];
+        let use_alias = pos >= bucket.alias_cutoff as u32;
+        let dist = if use_alias {
+            (bucket.dist ^ bucket.alias_dist_xor) as u32
+        } else {
+            bucket.dist as u32
+        };
+        let symbol = if use_alias {
+            bucket.alias_symbol as u32
+        } else {
+            i as u32
+        };
+        let offset = if use_alias {
+            bucket.alias_offset as u32 + pos
+        } else {
+            pos
+        };
+
+        let next_state = (*state >> LOG_SUM_PROBS) * dist + offset;
+        let need_refill = next_state < (1 << 16);
+        let peek16 = fb.peek_buffered(16) as u32;
+        *state = if need_refill {
+            (next_state << 16) | peek16
+        } else {
+            next_state
+        };
+        fb.consume_optimistic(if need_refill { 16 } else { 0 });
+        symbol
+    }
+
     /// One ANS step for histogram `ctx`: the bucket for `state`, then the
     /// same arithmetic as `AnsHistogram::read`. `peek16` is the next 16 bits;
     /// returns the symbol and how many of them were consumed (0 or 16).
@@ -390,23 +444,31 @@ impl AnsCodes {
         let pos = idx & self.bucket_mask;
 
         let bucket = self.flat[(ctx << self.log_alpha_size) | i as usize];
-        let alias_symbol = bucket.alias_symbol as u32;
-        let alias_cutoff = bucket.alias_cutoff as u32;
-        let dist = bucket.dist as u32;
-
-        let map_to_alias = (pos >= alias_cutoff) as u32;
-        let offset = (bucket.alias_offset as u32) * map_to_alias;
-        let dist_xor = (bucket.alias_dist_xor as u32) * map_to_alias;
-
-        let dist = dist ^ dist_xor;
-        let symbol = (alias_symbol * map_to_alias) | (i * (1 - map_to_alias));
-        let offset = offset + pos;
+        let use_alias = pos >= bucket.alias_cutoff as u32;
+        let dist = if use_alias {
+            (bucket.dist ^ bucket.alias_dist_xor) as u32
+        } else {
+            bucket.dist as u32
+        };
+        let symbol = if use_alias {
+            bucket.alias_symbol as u32
+        } else {
+            i
+        };
+        let offset = if use_alias {
+            bucket.alias_offset as u32 + pos
+        } else {
+            pos
+        };
 
         let next_state = (*state >> LOG_SUM_PROBS) * dist + offset;
-        let select_appended = (next_state < (1 << 16)) as u32;
-        let appended_state = (next_state << 16) | peek16;
-        *state = (appended_state * select_appended) | (next_state * (1 - select_appended));
-        (symbol, (16 * select_appended) as usize)
+        let need_refill = next_state < (1 << 16);
+        *state = if need_refill {
+            (next_state << 16) | peek16
+        } else {
+            next_state
+        };
+        (symbol, if need_refill { 16 } else { 0 })
     }
 
     /// Reads one symbol of histogram `ctx` (`AnsHistogram::read`).
@@ -418,33 +480,33 @@ impl AnsCodes {
     }
 
     /// [`Self::read`] on a register-resident cursor; requires at least 16
-    /// buffered bits (`FastBits::ensure(16)`).
+    /// buffered bits (or `FastBits::refill_optimistic`).
     #[inline(always)]
-    pub(super) fn read_fast(&self, fb: &mut FastBits<'_>, state: &mut u32, ctx: usize) -> u32 {
+    pub(crate) fn read_fast(&self, fb: &mut FastBits<'_>, state: &mut u32, ctx: usize) -> u32 {
         let (symbol, consumed) = self.step(state, ctx, fb.peek_buffered(16) as u32);
-        fb.consume_buffered(consumed);
+        fb.consume_optimistic(consumed);
         symbol
     }
 
     pub fn decode(num: usize, log_alpha_size: usize, br: &mut BitReader) -> Result<AnsCodes> {
-        let histograms: Vec<AnsHistogram> = (0..num)
-            .map(|_| AnsHistogram::decode(br, log_alpha_size))
-            .collect::<Result<_>>()?;
         let log_bucket_size = LOG_SUM_PROBS
             .checked_sub(log_alpha_size)
             .ok_or(at!(Error::InvalidAnsHistogram))?;
+        let table_size = 1usize << log_alpha_size;
         let mut flat = Vec::new();
         flat.try_reserve_exact(num << log_alpha_size)
             .map_err(|e| at!(Error::from(e)))?;
-        for h in &histograms {
-            // AnsHistogram invariant: 2^(LOG_SUM_PROBS - log_bucket_size) buckets.
-            if h.buckets.len() != 1 << log_alpha_size || h.log_bucket_size != log_bucket_size {
-                return Err(at!(Error::InvalidAnsHistogram));
-            }
-            flat.extend_from_slice(&h.buckets);
+        flat.resize(num << log_alpha_size, Bucket::default());
+        let mut single_symbols = Vec::new();
+        single_symbols
+            .try_reserve_exact(num)
+            .map_err(|e| at!(Error::from(e)))?;
+        for bkt in flat.chunks_exact_mut(table_size) {
+            let ss = AnsHistogram::decode_into(br, log_alpha_size, bkt)?;
+            single_symbols.push(ss);
         }
         Ok(Self {
-            histograms,
+            single_symbols,
             flat,
             log_alpha_size,
             log_bucket_size,
@@ -453,7 +515,7 @@ impl AnsCodes {
     }
 
     pub fn single_symbol(&self, ctx: usize) -> Option<u32> {
-        self.histograms[ctx].single_symbol()
+        self.single_symbols[ctx]
     }
 }
 
@@ -496,6 +558,24 @@ impl AnsReader {
 
     pub(super) fn checkpoint(&self) -> Self {
         Self(self.0)
+    }
+}
+
+#[cfg(test)]
+struct DecodedHistogram {
+    buckets: Vec<Bucket>,
+    single_symbol: Option<u32>,
+}
+
+#[cfg(test)]
+impl AnsHistogram {
+    fn decode(br: &mut BitReader, log_alpha_size: usize) -> Result<DecodedHistogram> {
+        let mut buckets = vec![Bucket::default(); 1 << log_alpha_size];
+        let single_symbol = Self::decode_into(br, log_alpha_size, &mut buckets)?;
+        Ok(DecodedHistogram {
+            buckets,
+            single_symbol,
+        })
     }
 }
 

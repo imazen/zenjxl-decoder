@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{collections::VecDeque, ops::Range};
+use std::ops::Range;
 use whereat::at;
 
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
     frame::modular::{
         ModularChannel, Predictor, Tree,
         decode::{
+            ModularScratch,
             channel::{ModularChannelDecoder, SymbolSource},
             common::{make_pixel, precompute_references},
         },
@@ -141,6 +142,7 @@ impl<const C420: bool> GeneralTree<C420> {
 impl<const C420: bool> ModularChannelDecoder for GeneralTree<C420> {
     const NEEDS_TOP: bool = true;
     const NEEDS_TOPTOP: bool = true;
+    const USE_CURSOR: bool = C420;
 
     fn init_row(&mut self, buffers: &mut [&mut ModularChannel], chan: usize, y: usize) {
         self.no_wp_tree.init_row(buffers, chan, y);
@@ -251,6 +253,7 @@ impl<const C420: bool> WpOnlyLookup<C420> {
         histograms: &Histograms,
         header: &GroupHeader,
         xsize: usize,
+        scratch: &mut ModularScratch,
     ) -> Option<Self> {
         if C420 && !histograms.can_use_config_420_fast_path() {
             return None;
@@ -260,8 +263,10 @@ impl<const C420: bool> WpOnlyLookup<C420> {
         if !C420 && histograms.uses_lz77() {
             return None;
         }
-        let wp_state = WeightedPredictorState::new(&header.wp_header, xsize).ok()?;
         let lut = make_lut(tree)?;
+        let wp_state =
+            WeightedPredictorState::take_from_scratch(&header.wp_header, xsize, &mut scratch.wp)
+                .ok()?;
         Some(Self { lut, wp_state })
     }
 
@@ -274,6 +279,7 @@ impl<const C420: bool> WpOnlyLookup<C420> {
         reader: &mut SymbolReader,
         br: &mut BitReader,
         histograms: &Histograms,
+        scratch: &mut ModularScratch,
     ) {
         const { assert!(crate::frame::modular::IMAGE_OFFSET.1 == 2) };
         let off = crate::frame::modular::IMAGE_OFFSET.0;
@@ -313,6 +319,7 @@ impl<const C420: bool> WpOnlyLookup<C420> {
         if let Some(c) = cursor {
             reader.finish_plain_cursor(c, br);
         }
+        self.wp_state.return_to_scratch(&mut scratch.wp);
     }
 }
 
@@ -461,6 +468,10 @@ impl SingleGradientOnly {
     pub(super) fn clustered_ctx(&self) -> usize {
         self.clustered_ctx
     }
+
+    pub(super) fn single_value(&self) -> Option<i32> {
+        self.single_value
+    }
 }
 
 impl ModularChannelDecoder for SingleGradientOnly {
@@ -539,8 +550,22 @@ impl ModularChannelDecoder for NoTree {
     }
 }
 
+/// Metadata for running a tree compiled into `scratch.bitset`
+/// (`<= MAX_MASK_PROPERTIES` properties, `<= 256` leaves). The pruned nodes
+/// remain in `scratch.pruned_tree`.
+pub(super) struct BitsetPlan {
+    pub(super) uses_wp: bool,
+    pub(super) config_420: bool,
+    pub(super) single_symbol: Option<u32>,
+    pub(super) used_mask: u32,
+    pub(super) num_ref_props: usize,
+    pub(super) channel: usize,
+    pub(super) stream: usize,
+}
+
 pub enum TreeSpecialCase {
     NoTree(NoTree),
+    Bitset(BitsetPlan),
     NoWp(NoWpTree<false>),
     NoWp420(NoWpTree<true>),
     WpOnlyConfig420(WpOnlyLookupConfig420),
@@ -558,17 +583,23 @@ pub fn specialize_tree(
     stream: usize,
     xsize: usize,
     header: &GroupHeader,
+    scratch: &mut ModularScratch,
 ) -> Result<TreeSpecialCase> {
-    // TODO(veluca): consider skipping the pruning if header.uses_global_tree is true.
-    let mut pruned_tree = Vec::new();
-    let mut queue = VecDeque::new();
-    pruned_tree
-        .try_reserve(tree.nodes.len())
-        .map_err(|e| at!(crate::error::Error::from(e)))?;
-    queue
-        .try_reserve(tree.nodes.len())
-        .map_err(|e| at!(crate::error::Error::from(e)))?;
-    queue.push_front(0);
+    scratch.pruned_tree.clear();
+    scratch.bfs_queue.clear();
+    if scratch.pruned_tree.capacity() < tree.nodes.len() {
+        scratch
+            .pruned_tree
+            .try_reserve(tree.nodes.len() - scratch.pruned_tree.len())
+            .map_err(|e| at!(crate::error::Error::from(e)))?;
+    }
+    if scratch.bfs_queue.capacity() < tree.nodes.len() {
+        scratch
+            .bfs_queue
+            .try_reserve(tree.nodes.len() - scratch.bfs_queue.len())
+            .map_err(|e| at!(crate::error::Error::from(e)))?;
+    }
+    scratch.bfs_queue.push_front(0);
 
     let mut uses_wp = false;
     let mut uses_non_wp = false;
@@ -582,7 +613,7 @@ pub fn specialize_tree(
     // Obtain a pruned tree without nodes that are not relevant in the current channel and stream.
     // Proceed in BFS order, so that we know that the children of a node will be adjacent.
     // Also re-maps context IDs to cluster IDs.
-    while let Some(v) = queue.pop_front() {
+    while let Some(v) = scratch.bfs_queue.pop_front() {
         let mut node = tree.nodes[v as usize];
         match node {
             TreeNode::Split {
@@ -593,7 +624,9 @@ pub fn specialize_tree(
             } if property < 2 => {
                 // If the node splits on static properties, re-enqueue its correct child immediately.
                 let vv = if property == 0 { channel } else { stream };
-                queue.push_front(if vv as i32 > val { left } else { right });
+                scratch
+                    .bfs_queue
+                    .push_front(if vv as i32 > val { left } else { right });
                 continue;
             }
             TreeNode::Split {
@@ -605,15 +638,15 @@ pub fn specialize_tree(
                 // WeightedPredictor property.
                 uses_wp |= property == 15;
                 uses_non_wp |= property != 15;
-                let base = (queue.len() + pruned_tree.len() + 1) as u32;
-                pruned_tree.push(TreeNode::Split {
+                let base = (scratch.bfs_queue.len() + scratch.pruned_tree.len() + 1) as u32;
+                scratch.pruned_tree.push(TreeNode::Split {
                     property,
                     val,
                     left: base,
                     right: base + 1,
                 });
-                queue.push_back(left);
-                queue.push_back(right);
+                scratch.bfs_queue.push_back(left);
+                scratch.bfs_queue.push_back(right);
             }
             TreeNode::Leaf { predictor, .. } => {
                 uses_wp |= predictor == Predictor::Weighted;
@@ -632,7 +665,7 @@ pub fn specialize_tree(
                         _ => is_single_symbol = false,
                     }
                 }
-                pruned_tree.push(node);
+                scratch.pruned_tree.push(node);
             }
         }
     }
@@ -650,7 +683,7 @@ pub fn specialize_tree(
             offset: 0,
             id,
         },
-    ] = &*pruned_tree
+    ] = &*scratch.pruned_tree
     {
         return Ok(TreeSpecialCase::NoTree(NoTree {
             clustered_ctx: *id as usize,
@@ -665,7 +698,7 @@ pub fn specialize_tree(
             offset: 0,
             id,
         },
-    ] = &*pruned_tree
+    ] = &*scratch.pruned_tree
     {
         return Ok(TreeSpecialCase::SingleGradientOnly(SingleGradientOnly {
             clustered_ctx: *id as usize,
@@ -675,11 +708,14 @@ pub fn specialize_tree(
 
     if !uses_non_wp {
         // Try the specialized 420 config version (fast path for effort 3 encoded images)
-        if let Some(wp) = WpOnlyLookupConfig420::new(&pruned_tree, &tree.histograms, header, xsize)
+        let pruned_copy = scratch.pruned_tree.clone();
+        if let Some(wp) =
+            WpOnlyLookupConfig420::new(&pruned_copy, &tree.histograms, header, xsize, scratch)
         {
             return Ok(TreeSpecialCase::WpOnlyConfig420(wp));
         }
-        if let Some(wp) = WpOnlyLookup::<false>::new(&pruned_tree, &tree.histograms, header, xsize)
+        if let Some(wp) =
+            WpOnlyLookup::<false>::new(&pruned_copy, &tree.histograms, header, xsize, scratch)
         {
             return Ok(TreeSpecialCase::WpOnly(wp));
         }
@@ -688,7 +724,7 @@ pub fn specialize_tree(
     // Non-WP trees (includes effort 2 encoding and some groups in effort > 3)
     if !uses_wp {
         // Try config 420 specialized gradient LUT version (fast path for effort 2 encoded images)
-        if let Some(gl) = make_gradient_lut::<true>(&pruned_tree, &tree.histograms) {
+        if let Some(gl) = make_gradient_lut::<true>(&scratch.pruned_tree, &tree.histograms) {
             return Ok(TreeSpecialCase::GradientLookupConfig420(gl));
         }
         // Same tree shape with other uint configs (e.g. per-cluster
@@ -697,11 +733,62 @@ pub fn specialize_tree(
         let enabled = !tests::DISABLE_GRADIENT_LOOKUP.load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
         let enabled = true;
-        if enabled && let Some(gl) = make_gradient_lut::<false>(&pruned_tree, &tree.histograms) {
+        if enabled
+            && let Some(gl) = make_gradient_lut::<false>(&scratch.pruned_tree, &tree.histograms)
+        {
             #[cfg(test)]
             tests::GRADIENT_LOOKUP_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Ok(TreeSpecialCase::GradientLookup(gl));
         }
+    }
+
+    // Try fast BitsetTree (<= MAX_MASK_PROPERTIES distinct properties, <= 256
+    // leaves, all split values in [-1024, 1023)) using reusable scratch storage.
+    let num_leaves = scratch.pruned_tree.len().div_ceil(2);
+    if scratch.pruned_tree.len() >= 3 && num_leaves <= 256 {
+        const MAX_P: usize = crate::frame::modular::tree::MAX_MASK_PROPERTIES;
+        let mut distinct = [0u8; MAX_P];
+        let mut num_distinct = 0usize;
+        let mut ok = true;
+        for node in &scratch.pruned_tree {
+            if let TreeNode::Split { property, val, .. } = *node {
+                if !(crate::frame::modular::tree::MIN_MASK_PROPERTY
+                    ..crate::frame::modular::tree::MAX_MASK_PROPERTY)
+                    .contains(&val)
+                {
+                    ok = false;
+                    break;
+                }
+                if !distinct[..num_distinct].contains(&property) {
+                    if num_distinct == MAX_P {
+                        ok = false;
+                        break;
+                    }
+                    distinct[num_distinct] = property;
+                    num_distinct += 1;
+                }
+            }
+        }
+        if ok && num_distinct >= 1 {
+            let used_mask = Tree::compute_used_property_mask(&scratch.pruned_tree);
+            let num_ref_props = tree
+                .max_property_count()
+                .saturating_sub(NUM_NONREF_PROPERTIES)
+                .next_multiple_of(PROPERTIES_PER_PREVCHAN);
+            return Ok(TreeSpecialCase::Bitset(BitsetPlan {
+                uses_wp,
+                config_420,
+                single_symbol,
+                used_mask,
+                num_ref_props,
+                channel,
+                stream,
+            }));
+        }
+    }
+
+    let pruned_tree = std::mem::take(&mut scratch.pruned_tree);
+    if !uses_wp {
         return Ok(if config_420 {
             TreeSpecialCase::NoWp420(NoWpTree::new(
                 pruned_tree,
@@ -744,6 +831,59 @@ pub fn specialize_tree(
             single_symbol,
         )?)
     })
+}
+
+pub(super) fn fallback_general_tree(
+    pruned_tree: Vec<TreeNode>,
+    tree: &Tree,
+    header: &GroupHeader,
+    plan: &BitsetPlan,
+    xsize: usize,
+) -> Result<TreeSpecialCase> {
+    let single_symbol = plan.single_symbol;
+    if !plan.uses_wp {
+        Ok(if plan.config_420 {
+            TreeSpecialCase::NoWp420(NoWpTree::new(
+                pruned_tree,
+                tree,
+                plan.channel,
+                plan.stream,
+                xsize,
+                single_symbol,
+            )?)
+        } else {
+            TreeSpecialCase::NoWp(NoWpTree::new(
+                pruned_tree,
+                tree,
+                plan.channel,
+                plan.stream,
+                xsize,
+                single_symbol,
+            )?)
+        })
+    } else {
+        Ok(if plan.config_420 {
+            TreeSpecialCase::General420(GeneralTree::new(
+                pruned_tree,
+                tree,
+                header,
+                plan.channel,
+                plan.stream,
+                xsize,
+                single_symbol,
+            )?)
+        } else {
+            TreeSpecialCase::General(GeneralTree::new(
+                pruned_tree,
+                tree,
+                header,
+                plan.channel,
+                plan.stream,
+                xsize,
+                single_symbol,
+            )?)
+        })
+    }
 }
 
 #[cfg(test)]

@@ -14,8 +14,8 @@ use crate::entropy_coding::huffman::*;
 use crate::entropy_coding::hybrid_uint::*;
 use crate::error::{Error, Result};
 use crate::headers::encodings::*;
+use crate::util::MemoryTracker;
 use crate::util::tracing_wrappers::*;
-use crate::util::{MemoryTracker, NewWithCapacity};
 
 pub fn decode_varint16(br: &mut BitReader) -> Result<u16> {
     if br.read(1)? != 0 {
@@ -94,8 +94,9 @@ pub struct Lz77State {
 }
 
 impl Lz77State {
-    const LOG_WINDOW_SIZE: u32 = 20;
-    const WINDOW_MASK: u32 = (1 << Self::LOG_WINDOW_SIZE) - 1;
+    pub(crate) const LOG_WINDOW_SIZE: u32 = 20;
+    pub(crate) const WINDOW_SIZE: usize = 1 << Self::LOG_WINDOW_SIZE;
+    pub(crate) const WINDOW_MASK: u32 = (1 << Self::LOG_WINDOW_SIZE) - 1;
 
     #[rustfmt::skip]
     const SPECIAL_DISTANCES: [(i8, u8); 120] = [
@@ -114,7 +115,7 @@ impl Lz77State {
     ];
 
     #[inline(always)]
-    fn apply_copy(&mut self, distance_sym: u32, num_to_copy: u32) {
+    pub(crate) fn apply_copy(&mut self, distance_sym: u32, num_to_copy: u32) {
         let distance_sub_1 = if self.dist_multiplier == 0 {
             distance_sym
         } else if let Some(distance) = distance_sym.checked_sub(120) {
@@ -136,19 +137,14 @@ impl Lz77State {
     }
 
     #[inline(always)]
-    fn push_decoded_symbol(&mut self, token: u32) {
+    pub(crate) fn push_decoded_symbol(&mut self, token: u32) {
         let offset = (self.num_decoded & Self::WINDOW_MASK) as usize;
-        if let Some(slot) = self.window.get_mut(offset) {
-            *slot = token;
-        } else {
-            debug_assert_eq!(self.window.len(), offset);
-            self.window.push(token);
-        }
+        self.window[offset] = token;
         self.num_decoded += 1;
     }
 
     #[inline(always)]
-    fn pull_symbol(&mut self) -> Option<u32> {
+    pub(crate) fn pull_symbol(&mut self) -> Option<u32> {
         if let Some(next_num_to_copy) = self.num_to_copy.checked_sub(1) {
             let sym = self.window[(self.copy_pos & Self::WINDOW_MASK) as usize];
             self.copy_pos += 1;
@@ -157,6 +153,43 @@ impl Lz77State {
         } else {
             None
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn min_symbol(&self) -> u32 {
+        self.min_symbol
+    }
+
+    #[inline(always)]
+    pub(crate) fn min_length(&self) -> u32 {
+        self.min_length
+    }
+
+    #[inline(always)]
+    pub(crate) fn num_to_copy(&self) -> u32 {
+        self.num_to_copy
+    }
+
+    #[inline(always)]
+    pub(crate) fn num_decoded(&self) -> u32 {
+        self.num_decoded
+    }
+
+    #[inline(always)]
+    pub(crate) fn copy_pos(&self) -> u32 {
+        self.copy_pos
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_copy_progress(&mut self, copy_pos: u32, num_to_copy: u32, num_decoded: u32) {
+        self.copy_pos = copy_pos;
+        self.num_to_copy = num_to_copy;
+        self.num_decoded = num_decoded;
+    }
+
+    #[inline(always)]
+    pub(crate) fn window_mut(&mut self) -> &mut [u32] {
+        &mut self.window
     }
 }
 
@@ -249,6 +282,15 @@ impl SymbolReader {
         br: &mut BitReader,
         image_width: Option<usize>,
     ) -> Result<Self> {
+        Self::new_with_scratch(histograms, br, image_width, None)
+    }
+
+    pub fn new_with_scratch(
+        histograms: &Histograms,
+        br: &mut BitReader,
+        image_width: Option<usize>,
+        lz77_scratch: Option<&mut Vec<u32>>,
+    ) -> Result<Self> {
         let ans_reader = if matches!(histograms.codes, Codes::Ans(_)) {
             AnsReader::init(br)?
         } else {
@@ -279,12 +321,22 @@ impl SymbolReader {
                     repeat_count: 0,
                 })
             } else {
+                let mut window = match lz77_scratch {
+                    Some(buf) => std::mem::take(buf),
+                    None => Vec::new(),
+                };
+                if window.len() < Lz77State::WINDOW_SIZE {
+                    let needed = Lz77State::WINDOW_SIZE - window.len();
+                    window
+                        .try_reserve_exact(needed)
+                        .map_err(|e| at!(Error::from(e)))?;
+                    window.resize(Lz77State::WINDOW_SIZE, 0);
+                }
                 SymbolReaderState::Lz77(Lz77State {
                     min_symbol,
                     min_length,
                     dist_multiplier,
-                    window: Vec::new_with_capacity(1 << Lz77State::LOG_WINDOW_SIZE)
-                        .map_err(|e| at!(Error::from(e)))?,
+                    window,
                     num_to_copy: 0,
                     copy_pos: 0,
                     num_decoded: 0,
@@ -300,6 +352,39 @@ impl SymbolReader {
             errors: ErrorState::new(),
         })
     }
+
+    /// Returns the reusable LZ77 window buffer (if allocated) back to `dst`
+    /// so subsequent groups avoid 4 MiB allocation/deallocation churn.
+    pub fn reclaim_lz77_scratch(&mut self, dst: &mut Vec<u32>) {
+        if let SymbolReaderState::Lz77(lz) = &mut self.state {
+            let win = std::mem::take(&mut lz.window);
+            if win.capacity() > dst.capacity() {
+                *dst = win;
+            }
+        }
+    }
+
+    /// Access parts needed by the specialized ANS+LZ77 single-gradient loop.
+    #[inline(always)]
+    pub(crate) fn as_lz77_ans_parts(
+        &mut self,
+    ) -> Option<(&mut Lz77State, u32, &mut bool, &mut bool, &mut u32)> {
+        let SymbolReaderState::Lz77(lz) = &mut self.state else {
+            return None;
+        };
+        Some((
+            lz,
+            self.ans_reader.state(),
+            &mut self.errors.lz77_repeat,
+            &mut self.errors.arithmetic_overflow,
+            &mut self.errors.nbits_acc,
+        ))
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_ans_state(&mut self, state: u32) {
+        self.ans_reader.set_state(state);
+    }
 }
 
 /// Register-resident entropy state for hot loops over streams without
@@ -311,9 +396,9 @@ impl SymbolReader {
 /// [`SymbolReader::finish_plain_cursor`] before any other use of the reader.
 #[derive(Clone, Copy)]
 pub struct PlainCursor<'a> {
-    fb: FastBits<'a>,
-    ans: u32,
-    nbits_acc: u32,
+    pub(crate) fb: FastBits<'a>,
+    pub(crate) ans: u32,
+    pub(crate) nbits_acc: u32,
 }
 
 impl PlainCursor<'_> {
@@ -868,8 +953,26 @@ impl Histograms {
     }
 
     #[inline(always)]
-    fn uint_config(&self, cluster: usize) -> &HybridUint {
+    pub(crate) fn uint_config(&self, cluster: usize) -> &HybridUint {
         &self.uint_configs[cluster]
+    }
+
+    #[inline(always)]
+    pub(crate) fn ans_codes(&self) -> Option<&AnsCodes> {
+        match &self.codes {
+            Codes::Ans(ans) => Some(ans),
+            Codes::Huffman(_) => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn lz77_length_uint(&self) -> Option<&HybridUint> {
+        self.lz77_length_uint.as_ref()
+    }
+
+    #[inline(always)]
+    pub(crate) fn lz_dist_cluster(&self) -> usize {
+        self.lz_dist_cluster as usize
     }
 
     pub(crate) fn uses_prefix_codes(&self) -> bool {
@@ -897,15 +1000,11 @@ impl Histograms {
 
     /// Reads one unsigned symbol of `cluster` through a [`PlainCursor`]
     /// with the same result as `SymbolReader::read_unsigned_clustered_inline`
-    /// on a reader without LZ77. `None`, with nothing consumed, near the end
-    /// of the data; the caller then uses the regular reader.
+    /// on a reader without LZ77. Uses optimistic refill with zero-padding past
+    /// EOF (exact match to `BitReader::peek` + `consume_optimistic`).
     #[inline(always)]
     pub fn read_unsigned_plain(&self, cursor: &mut PlainCursor<'_>, cluster: usize) -> Option<u32> {
-        // A prefix code (<= 15 bits) or an ANS refill (16 bits) plus up to 31
-        // hybrid-uint extra bits.
-        if !cursor.fb.ensure(47) {
-            return None;
-        }
+        cursor.fb.refill_optimistic();
         let token = match &self.codes {
             Codes::Huffman(hc) => hc.read_fast(&mut cursor.fb, cluster),
             Codes::Ans(ans) => ans.read_fast(&mut cursor.fb, &mut cursor.ans, cluster),
@@ -926,9 +1025,7 @@ impl Histograms {
         cursor: &mut PlainCursor<'_>,
         cluster: usize,
     ) -> Option<(u32, bool)> {
-        if !cursor.fb.ensure(47) {
-            return None;
-        }
+        cursor.fb.refill_optimistic();
         let token = match &self.codes {
             Codes::Huffman(hc) => hc.read_fast(&mut cursor.fb, cluster),
             Codes::Ans(ans) => ans.read_fast(&mut cursor.fb, &mut cursor.ans, cluster),
@@ -947,9 +1044,7 @@ impl Histograms {
         cursor: &mut PlainCursor<'_>,
         cluster: usize,
     ) -> Option<u32> {
-        if !cursor.fb.ensure(47) {
-            return None;
-        }
+        cursor.fb.refill_optimistic();
         let token = match &self.codes {
             Codes::Huffman(hc) => hc.read_fast(&mut cursor.fb, cluster),
             Codes::Ans(ans) => ans.read_fast(&mut cursor.fb, &mut cursor.ans, cluster),

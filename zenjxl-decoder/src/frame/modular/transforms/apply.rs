@@ -56,13 +56,13 @@ pub enum TransformStep {
 
 #[derive(Debug)]
 pub struct TransformStepChunk {
-    pub(super) step: TransformStep,
+    pub(in super::super) step: TransformStep,
 
     // Grid position this transform should produce.
     // Note that this is a lie for Palette with AverageAll or Weighted, as the transform with
     // position (0, y) will produce the entire row of blocks (*, y) (and there will be no
     // transforms with position (x, y) with x > 0).
-    pub(super) grid_pos: (usize, usize),
+    pub(in super::super) grid_pos: (usize, usize),
 
     // List of (buffer, grid) that this transform depends on.
     pub(in super::super) deps: Vec<(usize, usize)>,
@@ -76,7 +76,7 @@ pub struct TransformStepChunk {
 }
 
 impl TransformStepChunk {
-    fn buf_out(&self) -> &[usize] {
+    pub(in super::super) fn buf_out(&self) -> &[usize] {
         match &self.step {
             TransformStep::Rct { buf_out, .. } => buf_out,
             TransformStep::Palette { buf_out, .. } => buf_out,

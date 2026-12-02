@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder-simd.txt 137 lines (supported surface) | zenjxl-decoder-simd.features.txt 15 added (features: all-simd,avx,avx512,neon,sse42,wasm128) | zenjxl-decoder-simd.internal.txt 18 lines (18 hidden + 0 excluded-feature)
+# files: zenjxl-decoder-simd.txt 138 lines (supported surface) | zenjxl-decoder-simd.features.txt 15 added (features: all-simd,avx,avx512,neon,sse42,wasm128) | zenjxl-decoder-simd.internal.txt 18 lines (18 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -15,16 +15,16 @@
 #   pub consts/statics                         15
 #   pub macros                                  5
 #   free functions                             10
-#   inherent methods                           79
+#   inherent methods                           80
 #   trait roster entries (type × trait)        20
 #   auto-trait-complete types                   2
 #
 # per-module pub lines:
-#   (root)                          123
+#   (root)                          124
 #   float16                          13
 #   scalar                            3
 
-## items (127 lines)
+## items (128 lines)
 
 pub mod zenjxl_decoder_simd
 pub mod float16
@@ -148,6 +148,7 @@ pub trait U8SimdVec: core::marker::Sized + core::marker::Copy + core::fmt::Debug
 pub type U8SimdVec::Descriptor: SimdDescriptor
 pub const U8SimdVec::LEN: usize
 pub fn U8SimdVec::load(Self::Descriptor, &[u8]) -> Self
+pub fn U8SimdVec::load_i32_clamped(Self::Descriptor, &[i32]) -> Self
 pub fn U8SimdVec::splat(Self::Descriptor, u8) -> Self
 pub fn U8SimdVec::store(&self, &mut [u8])
 pub fn U8SimdVec::store_interleaved_2(Self, Self, &mut [u8])

@@ -3,6 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+use std::sync::OnceLock;
+
 use crate::{
     error::Result,
     frame::modular::{
@@ -17,12 +19,14 @@ const RGB_CHANNELS: usize = 3;
 
 // 5x5x5 color cube for the larger cube.
 const LARGE_CUBE: usize = 5;
+const LARGE_CUBE_ENTRIES: usize = LARGE_CUBE * LARGE_CUBE * LARGE_CUBE;
 
 // Smaller interleaved color cube to fill the holes of the larger cube.
 const SMALL_CUBE: usize = 4;
 const SMALL_CUBE_BITS: usize = 2;
 // SMALL_CUBE ** 3
 const LARGE_CUBE_OFFSET: usize = SMALL_CUBE * SMALL_CUBE * SMALL_CUBE;
+const DELTA_PALETTE_ENTRIES: usize = 143;
 
 fn scale<const DENOM: usize>(value: usize, bit_depth: usize) -> i32 {
     // return (value * ((1 << bit_depth) - 1)) / DENOM;
@@ -34,24 +38,19 @@ fn scale<const DENOM: usize>(value: usize, bit_depth: usize) -> i32 {
     ((value * ((1 << bit_depth) - 1)) >> 2) as i32
 }
 
-// The purpose of this function is solely to extend the interpretation of
-// palette indices to implicit values. If index < nb_deltas, indicating that the
-// result is a delta palette entry, it is the responsibility of the caller to
-// treat it as such.
-#[inline(always)]
-fn get_palette_value(
-    palette: &Image<i32>,
-    index: isize,
-    c: usize,
-    palette_size: usize,
-    bit_depth: usize,
-) -> i32 {
-    // Explicit palette entry: by far the common case, keep it a plain lookup
-    // ahead of the implicit-palette arithmetic.
-    if (index as usize) < palette_size {
-        return palette.row(c)[index as usize];
+struct ImplicitPalette {
+    deltas: [[i32; DELTA_PALETTE_ENTRIES]; RGB_CHANNELS],
+    small_cube: [[i32; LARGE_CUBE_OFFSET]; RGB_CHANNELS],
+    large_cube: [[i32; LARGE_CUBE_ENTRIES]; RGB_CHANNELS],
+}
+
+impl ImplicitPalette {
+    fn for_bit_depth(bit_depth: usize) -> &'static Self {
+        static CACHE: [OnceLock<Box<ImplicitPalette>>; 25] = [const { OnceLock::new() }; 25];
+        CACHE[bit_depth.min(24)].get_or_init(|| Self::build(bit_depth.min(24)))
     }
-    if index < 0 {
+
+    fn build(bit_depth: usize) -> Box<Self> {
         const DELTA_PALETTE: [[i32; 3]; 72] = [
             [0, 0, 0],
             [4, 4, 4],
@@ -126,50 +125,100 @@ fn get_palette_value(
             [0, 0, -128],
             [-24, 45, -45],
         ];
+        const MULTIPLIER: [i32; 2] = [-1, 1];
+
+        let mut deltas = [[0i32; DELTA_PALETTE_ENTRIES]; RGB_CHANNELS];
+        for (c, deltas_c) in deltas.iter_mut().enumerate() {
+            for (idx, slot) in deltas_c.iter_mut().enumerate() {
+                let mut result = DELTA_PALETTE[(idx + 1) >> 1][c] * MULTIPLIER[idx & 1];
+                if bit_depth > 8 {
+                    result *= 1 << (bit_depth - 8);
+                }
+                *slot = result;
+            }
+        }
+
+        let mut small_cube = [[0i32; LARGE_CUBE_OFFSET]; RGB_CHANNELS];
+        for (c, cube_c) in small_cube.iter_mut().enumerate() {
+            for (idx, slot) in cube_c.iter_mut().enumerate() {
+                let shifted = idx >> (c * SMALL_CUBE_BITS);
+                *slot = scale::<SMALL_CUBE>(shifted % SMALL_CUBE, bit_depth)
+                    + (1 << (0.max(bit_depth as isize - 3)));
+            }
+        }
+
+        let mut large_cube = [[0i32; LARGE_CUBE_ENTRIES]; RGB_CHANNELS];
+        for (c, cube_c) in large_cube.iter_mut().enumerate() {
+            for (idx, slot) in cube_c.iter_mut().enumerate() {
+                let val = match c {
+                    0 => idx,
+                    1 => idx / LARGE_CUBE,
+                    2 => idx / (LARGE_CUBE * LARGE_CUBE),
+                    _ => unreachable!(),
+                };
+                *slot = scale::<{ LARGE_CUBE - 1 }>(val % LARGE_CUBE, bit_depth);
+            }
+        }
+
+        Box::new(Self {
+            deltas,
+            small_cube,
+            large_cube,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_implicit(&self, index: isize, c: usize, palette_size: usize) -> i32 {
         if c >= RGB_CHANNELS {
             return 0;
         }
-        // Do not open the brackets, otherwise INT32_MIN negation could overflow.
-        let mut index = -(index + 1) as usize;
-        index %= 1 + 2 * (DELTA_PALETTE.len() - 1);
-        const MULTIPLIER: [i32; 2] = [-1, 1];
-        let mut result = DELTA_PALETTE[(index + 1) >> 1][c] * MULTIPLIER[index & 1];
-        if bit_depth > 8 {
-            result *= 1 << (bit_depth - 8);
-        }
-        result
-    } else {
-        let mut index = index as usize;
-        if palette_size <= index && index < palette_size + LARGE_CUBE_OFFSET {
-            if c >= RGB_CHANNELS {
-                return 0;
-            }
-            index -= palette_size;
-            index >>= c * SMALL_CUBE_BITS;
-            scale::<SMALL_CUBE>(index % SMALL_CUBE, bit_depth)
-                + (1 << (0.max(bit_depth as isize - 3)))
-        } else if palette_size + LARGE_CUBE_OFFSET <= index {
-            if c >= RGB_CHANNELS {
-                return 0;
-            }
-            index -= palette_size + LARGE_CUBE_OFFSET;
-            // TODO(eustas): should we take care of ambiguity created by
-            //               index >= LARGE_CUBE ** 3 ?
-            match c {
-                0 => (),
-                1 => {
-                    index /= LARGE_CUBE;
-                }
-                2 => {
-                    index /= LARGE_CUBE * LARGE_CUBE;
-                }
-                _ => (),
-            }
-            scale::<{ LARGE_CUBE - 1 }>(index % LARGE_CUBE, bit_depth)
+        if index < 0 {
+            // Do not open the brackets, otherwise INT32_MIN negation could overflow.
+            let idx = (-(index + 1) as usize) % DELTA_PALETTE_ENTRIES;
+            self.deltas[c][idx]
         } else {
-            palette.row(c)[index]
+            let cube_idx = (index as usize) - palette_size;
+            if cube_idx < LARGE_CUBE_OFFSET {
+                self.small_cube[c][cube_idx]
+            } else {
+                self.large_cube[c][(cube_idx - LARGE_CUBE_OFFSET) % LARGE_CUBE_ENTRIES]
+            }
         }
     }
+}
+
+#[inline(always)]
+fn get_palette_from_row(
+    pal_row: &[i32],
+    implicit: &ImplicitPalette,
+    index: isize,
+    c: usize,
+) -> i32 {
+    let uindex = index as usize;
+    if index >= 0 && uindex < pal_row.len() {
+        pal_row[uindex]
+    } else {
+        implicit.get_implicit(index, c, pal_row.len())
+    }
+}
+
+// The purpose of this function is solely to extend the interpretation of
+// palette indices to implicit values. If index < nb_deltas, indicating that the
+// result is a delta palette entry, it is the responsibility of the caller to
+// treat it as such.
+#[inline(always)]
+fn get_palette_value(
+    palette: &Image<i32>,
+    index: isize,
+    c: usize,
+    palette_size: usize,
+    bit_depth: usize,
+) -> i32 {
+    if index >= 0 && (index as usize) < palette_size {
+        return palette.row(c)[index as usize];
+    }
+    ImplicitPalette::for_bit_depth(bit_depth).get_implicit(index, c, palette_size)
 }
 
 pub fn do_palette_step_general(
@@ -184,28 +233,57 @@ pub fn do_palette_step_general(
     let (w, h) = buf_in.data.size();
     let palette = &buf_pal.data;
     let bit_depth = buf_in.bit_depth.bits_per_sample().min(24) as usize;
+    let implicit = ImplicitPalette::for_bit_depth(bit_depth);
+    let palette_size = num_colors + num_deltas;
 
     if w == 0 {
         // Nothing to do.
         // Avoid touching "empty" channels with non-zero height.
-    } else if num_deltas == 0 && predictor == Predictor::Zero {
-        for (chan_index, out) in buf_out.iter_mut().enumerate() {
+    } else if predictor == Predictor::Zero {
+        // Zero-predictor palettes clip negative indices at 0 and add 0 for
+        // delta entries, so every entry is a pure lookup (upstream jxl-rs f536e2a).
+        if let [out0, out1, out2] = buf_out {
+            let pal0 = &palette.row(0)[..palette_size];
+            let pal1 = &palette.row(1)[..palette_size];
+            let pal2 = &palette.row(2)[..palette_size];
             for y in 0..h {
                 let row_index = buf_in.data.row(y);
-                let row_out = out.data.row_mut(y);
-                for x in 0..w {
-                    // Zero-predictor palettes clip indices at 0: a negative
-                    // index selects explicit entry 0, not a delta-palette
-                    // value (upstream jxl-rs f536e2a).
-                    let index = row_index[x];
-                    let palette_value = get_palette_value(
-                        palette,
-                        index.max(0) as isize,
-                        /*c=*/ chan_index,
-                        /*palette_size=*/ num_colors,
-                        /*bit_depth=*/ bit_depth,
-                    );
-                    row_out[x] = palette_value;
+                let row0 = out0.data.row_mut(y);
+                let row1 = out1.data.row_mut(y);
+                let row2 = out2.data.row_mut(y);
+                for (((&raw_idx, r0), r1), r2) in row_index[..w]
+                    .iter()
+                    .zip(&mut row0[..w])
+                    .zip(&mut row1[..w])
+                    .zip(&mut row2[..w])
+                {
+                    let idx = raw_idx.max(0) as usize;
+                    if idx < palette_size {
+                        *r0 = pal0[idx];
+                        *r1 = pal1[idx];
+                        *r2 = pal2[idx];
+                    } else {
+                        let ii = idx as isize;
+                        *r0 = implicit.get_implicit(ii, 0, palette_size);
+                        *r1 = implicit.get_implicit(ii, 1, palette_size);
+                        *r2 = implicit.get_implicit(ii, 2, palette_size);
+                    }
+                }
+            }
+        } else {
+            for (chan_index, out) in buf_out.iter_mut().enumerate() {
+                let pal_row = &palette.row(chan_index)[..palette_size];
+                for y in 0..h {
+                    let row_index = buf_in.data.row(y);
+                    let row_out = out.data.row_mut(y);
+                    for (&raw_idx, dst) in row_index[..w].iter().zip(&mut row_out[..w]) {
+                        *dst = get_palette_from_row(
+                            pal_row,
+                            implicit,
+                            raw_idx.max(0) as isize,
+                            chan_index,
+                        );
+                    }
                 }
             }
         }
@@ -214,6 +292,7 @@ pub fn do_palette_step_general(
         let mut row_prev_buf: Vec<i32> = Vec::new();
         let mut row_prev2_buf: Vec<i32> = Vec::new();
         for (chan_index, out) in buf_out.iter_mut().enumerate() {
+            let pal_row = &palette.row(chan_index)[..palette_size];
             let mut wp_state = WeightedPredictorState::new(wp_header, w)?;
             for y in 0..h {
                 let idx = buf_in.data.row(y);
@@ -234,18 +313,14 @@ pub fn do_palette_step_general(
                 } else {
                     None
                 };
+                let out_row = out.data.row_mut(y);
 
                 let mut last = if y > 0 { row_prev.unwrap()[0] } else { 0 };
                 let mut last_last = last;
 
-                for (x, &index) in idx.iter().enumerate() {
-                    let palette_entry = get_palette_value(
-                        palette,
-                        index as isize,
-                        /*c=*/ chan_index,
-                        /*palette_size=*/ num_colors + num_deltas,
-                        /*bit_depth=*/ bit_depth,
-                    );
+                for (x, (&index, dst)) in idx[..w].iter().zip(&mut out_row[..w]).enumerate() {
+                    let palette_entry =
+                        get_palette_from_row(pal_row, implicit, index as isize, chan_index);
                     let left = last;
                     let leftleft = if x > 1 { last_last } else { left };
                     // The weighted predictor must be evaluated for EVERY pixel,
@@ -265,7 +340,7 @@ pub fn do_palette_step_general(
                     } else {
                         palette_entry
                     };
-                    out.data.row_mut(y)[x] = val;
+                    *dst = val;
                     wp_state.update_errors(val, (x, y), w);
                     last_last = last;
                     last = val;
@@ -276,6 +351,7 @@ pub fn do_palette_step_general(
         let mut row_prev_buf: Vec<i32> = Vec::new();
         let mut row_prev2_buf: Vec<i32> = Vec::new();
         for (chan_index, out) in buf_out.iter_mut().enumerate() {
+            let pal_row = &palette.row(chan_index)[..palette_size];
             for y in 0..h {
                 let idx = buf_in.data.row(y);
 
@@ -295,26 +371,14 @@ pub fn do_palette_step_general(
                 } else {
                     None
                 };
+                let out_row = out.data.row_mut(y);
 
                 let mut last = if y > 0 { row_prev.unwrap()[0] } else { 0 };
                 let mut last_last = last;
 
-                for (x, &index) in idx.iter().enumerate() {
-                    // Zero-predictor palettes clip indices at 0 (upstream
-                    // jxl-rs f536e2a); other predictors keep delta-palette
-                    // semantics for negative indices.
-                    let index = if predictor == Predictor::Zero {
-                        index.max(0)
-                    } else {
-                        index
-                    };
-                    let palette_entry = get_palette_value(
-                        palette,
-                        index as isize,
-                        /*c=*/ chan_index,
-                        /*palette_size=*/ num_colors + num_deltas,
-                        /*bit_depth=*/ bit_depth,
-                    );
+                for (x, (&index, dst)) in idx[..w].iter().zip(&mut out_row[..w]).enumerate() {
+                    let palette_entry =
+                        get_palette_from_row(pal_row, implicit, index as isize, chan_index);
                     let left = last;
                     let leftleft = if x > 1 { last_last } else { left };
                     let val = if index < num_deltas as i32 {
@@ -327,7 +391,7 @@ pub fn do_palette_step_general(
                     } else {
                         palette_entry
                     };
-                    out.data.row_mut(y)[x] = val;
+                    *dst = val;
                     last_last = last;
                     last = val;
                 }

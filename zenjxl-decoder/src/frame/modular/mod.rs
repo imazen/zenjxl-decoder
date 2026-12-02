@@ -41,9 +41,11 @@ mod transforms;
 mod tree;
 
 use borrowed_buffers::with_buffers;
-pub use decode::ModularStreamId;
-use decode::decode_modular_subbitstream;
+pub use decode::{ModularScratch, ModularStreamId};
+use decode::{decode_modular_subbitstream, decode_modular_subbitstream_with_scratch};
 pub use predict::Predictor;
+#[cfg(feature = "threads")]
+use transforms::TransformStep;
 pub(crate) use transforms::apply::TransformLimits;
 use transforms::{TransformStepChunk, make_grids};
 pub use tree::GlobalTree;
@@ -323,6 +325,68 @@ impl std::fmt::Debug for RecyclePool {
     }
 }
 
+/// Validated per-group execution plan for inline parallel Modular decode.
+#[cfg(feature = "threads")]
+pub(crate) struct InlineModularPlan {
+    coded_buffers: Vec<usize>,
+    per_group_transforms: Vec<TransformStep>,
+    output_buffers: [usize; 3],
+    num_buffers: usize,
+}
+
+/// Per-worker thread-local scratch and channel-buffer pool for
+/// [`FullModularImage::decode_group_inline`]. Avoids global mutex contention,
+/// interior buffer zero-fills, and large per-frame `munmap` storms.
+#[cfg(feature = "threads")]
+#[derive(Default)]
+pub(crate) struct InlineModularWorker {
+    scratch: ModularScratch,
+    slots: Vec<Option<ModularChannel>>,
+    pool: Vec<OwnedRawImage>,
+}
+
+#[cfg(feature = "threads")]
+impl InlineModularWorker {
+    const POOL_CAP: usize = 24;
+
+    fn reset_slots(&mut self, num_buffers: usize) {
+        for slot in &mut self.slots {
+            if let Some(ch) = slot.take()
+                && self.pool.len() < Self::POOL_CAP
+            {
+                self.pool.push(ch.data.into_raw());
+            }
+        }
+        if self.slots.len() < num_buffers {
+            self.slots.resize_with(num_buffers, || None);
+        }
+    }
+
+    fn take_or_alloc(&mut self, size: (usize, usize)) -> Result<Image<i32>> {
+        if let Some(idx) = self
+            .pool
+            .iter()
+            .position(|raw| Image::<i32>::fits_padded(raw, size, IMAGE_OFFSET, IMAGE_PADDING))
+        {
+            let raw = self.pool.swap_remove(idx);
+            return Ok(Image::from_raw(raw));
+        }
+        Image::new_with_padding(size, IMAGE_OFFSET, IMAGE_PADDING)
+    }
+
+    pub(crate) fn recycle_raw(&mut self, raw: OwnedRawImage) {
+        if self.pool.len() < Self::POOL_CAP {
+            self.pool.push(raw);
+        }
+    }
+
+    pub(crate) fn recycle_channels(&mut self, channels: [ModularChannel; 3]) {
+        for ch in channels {
+            self.recycle_raw(ch.data.into_raw());
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ModularBufferInfo {
     info: ChannelInfo,
@@ -438,6 +502,9 @@ pub struct FullModularImage {
     limits: TransformLimits,
     /// Pool shared by every entry of `buffer_info`; see [`RecyclePool`].
     recycle_pool: Option<Arc<RecyclePool>>,
+    /// Reusable per-worker decode scratch pool (avoids per-group allocations
+    /// of LZ77 windows, BitsetTree LUTs, and WP error buffers).
+    scratch_pool: Mutex<Vec<ModularScratch>>,
 }
 
 impl FullModularImage {
@@ -531,6 +598,7 @@ impl FullModularImage {
                 num_groups: frame_header.size_groups(),
                 limits,
                 recycle_pool: None,
+                scratch_pool: Mutex::new(Vec::new()),
             });
         }
 
@@ -727,6 +795,7 @@ impl FullModularImage {
             num_groups: frame_header.size_groups(),
             limits,
             recycle_pool: Some(recycle_pool),
+            scratch_pool: Mutex::new(Vec::new()),
         })
     }
 
@@ -764,6 +833,363 @@ impl FullModularImage {
         self.ready_buffers.extend(dry);
     }
 
+    /// Clears pending ready-buffer sets after all HF groups have been decoded
+    /// and rendered directly via [`Self::decode_group_inline`].
+    #[cfg(feature = "threads")]
+    pub fn clear_ready_buffers(&mut self) {
+        self.ready_buffers_dry_run.lock().unwrap().clear();
+        self.ready_buffers.clear();
+    }
+
+    /// Checks whether every HF group of this Modular image can be decoded,
+    /// transformed, and rendered independently in a single parallel pass
+    /// without storing intermediate buffers in `buffer_info` or synchronizing
+    /// between batches.
+    ///
+    /// Returns `Some(plan)` when:
+    /// - There is a single pass, 3 RGB color channels (no extra channels used),
+    ///   no LF modular groups, and `preserve_buffers` is false.
+    /// - Every output channel is on the `Hf` grid with `(0, 0)` shift.
+    /// - Every global transform is strictly per-group (`Rct` or
+    ///   `Predictor::Zero` `Palette` reading an immutable `GlobalData` palette
+    ///   buffer) with single-use intermediate HF buffers.
+    #[cfg(feature = "threads")]
+    pub(crate) fn inline_hf_plan(&self, num_passes: usize) -> Option<InlineModularPlan> {
+        if num_passes != 1
+            || self.buffer_info.is_empty()
+            || self.preserve_buffers
+            || self.section_buffer_indices.len() != 3
+            || !self.section_buffer_indices[1].is_empty()
+            || self.modular_color_channels != 3
+            || self.pipeline_used_channels.len() < 3
+            || !self.pipeline_used_channels[0]
+            || !self.pipeline_used_channels[1]
+            || !self.pipeline_used_channels[2]
+            || self.pipeline_used_channels[3..].iter().any(|&u| u)
+            || self.buffers_for_channels.len() < 3
+        {
+            return None;
+        }
+
+        let output_buffers = [
+            self.buffers_for_channels[0],
+            self.buffers_for_channels[1],
+            self.buffers_for_channels[2],
+        ];
+        if output_buffers[0] == output_buffers[1]
+            || output_buffers[0] == output_buffers[2]
+            || output_buffers[1] == output_buffers[2]
+        {
+            return None;
+        }
+        for (c, &b) in output_buffers.iter().enumerate() {
+            let bi = self.buffer_info.get(b)?;
+            if bi.info.output_channel_idx != Some(c)
+                || bi.grid_kind != ModularGridKind::Hf
+                || bi.info.shift != Some((0, 0))
+            {
+                return None;
+            }
+        }
+
+        for &b in &self.section_buffer_indices[0] {
+            if self.buffer_info[b].info.output_channel_idx.is_some() {
+                return None;
+            }
+        }
+
+        let coded_buffers = &self.section_buffer_indices[2];
+        for &b in coded_buffers {
+            if self.buffer_info[b].grid_kind != ModularGridKind::Hf {
+                return None;
+            }
+        }
+
+        let num_groups = self.num_groups.0 * self.num_groups.1;
+        let mut group0_steps: Vec<(usize, usize, TransformStep)> = Vec::new();
+        for (idx, chunk) in self.transform_steps.iter().enumerate() {
+            let out = chunk.buf_out();
+            if out.is_empty() || self.buffer_info[out[0]].grid_kind != ModularGridKind::Hf {
+                return None;
+            }
+            let out_grid =
+                self.buffer_info[out[0]].get_grid_idx(ModularGridKind::Hf, chunk.grid_pos);
+            match &chunk.step {
+                TransformStep::Rct {
+                    buf_in, buf_out, ..
+                } => {
+                    for &b in buf_in.iter().chain(buf_out.iter()) {
+                        if self.buffer_info[b].grid_kind != ModularGridKind::Hf {
+                            return None;
+                        }
+                    }
+                    if !chunk
+                        .deps
+                        .iter()
+                        .all(|&(b, g)| g == out_grid && buf_in.contains(&b))
+                    {
+                        return None;
+                    }
+                }
+                TransformStep::Palette {
+                    buf_in,
+                    buf_pal,
+                    buf_out,
+                    predictor: Predictor::Zero,
+                    ..
+                } => {
+                    let in_info = &self.buffer_info[*buf_in];
+                    if in_info.grid_kind != ModularGridKind::Hf || in_info.info.size.0 == 0 {
+                        return None;
+                    }
+                    if buf_out
+                        .iter()
+                        .any(|&b| self.buffer_info[b].grid_kind != ModularGridKind::Hf)
+                    {
+                        return None;
+                    }
+                    let pal_info = &self.buffer_info[*buf_pal];
+                    if pal_info.grid_kind != ModularGridKind::None
+                        || pal_info.buffer_grid[0].get_status() != BUFFER_STATUS_FINAL_RENDER
+                        || pal_info.buffer_grid[0].data.borrow().is_none()
+                    {
+                        return None;
+                    }
+                    if !chunk
+                        .deps
+                        .iter()
+                        .all(|&(b, g)| (b == *buf_in && g == out_grid) || (b == *buf_pal && g == 0))
+                    {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+            if chunk.grid_pos == (0, 0) {
+                group0_steps.push((chunk.layer, idx, chunk.step.clone()));
+            }
+        }
+
+        if self.transform_steps.len() != group0_steps.len() * num_groups {
+            return None;
+        }
+        group0_steps.sort_by_key(|&(layer, idx, _)| (layer, idx));
+        let per_group_transforms: Vec<TransformStep> =
+            group0_steps.into_iter().map(|(_, _, s)| s).collect();
+
+        // Simulate single-group buffer availability and verify single-use
+        // semantics so `decode_group_inline` can move buffers in-place cleanly.
+        let num_buffers = self.buffer_info.len();
+        let mut available = vec![false; num_buffers];
+        let mut written_by_step = vec![false; num_buffers];
+        for &b in coded_buffers {
+            if available[b] {
+                return None;
+            }
+            available[b] = true;
+        }
+        for step in &per_group_transforms {
+            match step {
+                TransformStep::Rct {
+                    buf_in, buf_out, ..
+                } => {
+                    if buf_in[0] == buf_in[1]
+                        || buf_in[0] == buf_in[2]
+                        || buf_in[1] == buf_in[2]
+                        || buf_out[0] == buf_out[1]
+                        || buf_out[0] == buf_out[2]
+                        || buf_out[1] == buf_out[2]
+                    {
+                        return None;
+                    }
+                    for &b in buf_in {
+                        if !available[b]
+                            || self.buffer_info[b].buffer_grid[0]
+                                .remaining_uses
+                                .load(Ordering::Relaxed)
+                                != 1
+                        {
+                            return None;
+                        }
+                        available[b] = false;
+                    }
+                    for &b in buf_out {
+                        if available[b] {
+                            return None;
+                        }
+                        available[b] = true;
+                        written_by_step[b] = true;
+                    }
+                }
+                TransformStep::Palette {
+                    buf_in,
+                    buf_pal,
+                    buf_out,
+                    ..
+                } => {
+                    if !available[*buf_in]
+                        || written_by_step[*buf_pal]
+                        || coded_buffers.contains(buf_pal)
+                        || self.buffer_info[*buf_in].buffer_grid[0]
+                            .remaining_uses
+                            .load(Ordering::Relaxed)
+                            != 1
+                    {
+                        return None;
+                    }
+                    available[*buf_in] = false;
+                    for &b in buf_out {
+                        if b == *buf_pal || available[b] {
+                            return None;
+                        }
+                        available[b] = true;
+                        written_by_step[b] = true;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        if !output_buffers.iter().all(|&b| available[b]) {
+            return None;
+        }
+
+        Some(InlineModularPlan {
+            coded_buffers: coded_buffers.clone(),
+            per_group_transforms,
+            output_buffers,
+            num_buffers,
+        })
+    }
+
+    /// Decodes HF pass-0 channels for `group`, executes its group-local global
+    /// transforms (`Rct` / `Zero`-predictor `Palette`), and returns the three
+    /// output color channels using thread-local buffer reuse (zero mutexes,
+    /// zero interior zero-fills, L2-resident between decode and save).
+    #[cfg(feature = "threads")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decode_group_inline(
+        &self,
+        plan: &InlineModularPlan,
+        group: usize,
+        frame_header: &FrameHeader,
+        global_tree: &Option<GlobalTree>,
+        br: &mut BitReader,
+        memory_tracker: &MemoryTracker,
+        worker: &mut InlineModularWorker,
+    ) -> Result<[ModularChannel; 3]> {
+        worker.reset_slots(plan.num_buffers);
+
+        for &buf_idx in &plan.coded_buffers {
+            let info = &self.buffer_info[buf_idx];
+            let size = info.buffer_grid[group].size;
+            let data = worker.take_or_alloc(size)?;
+            worker.slots[buf_idx] = Some(ModularChannel {
+                data,
+                auxiliary_data: None,
+                shift: info.info.shift,
+                bit_depth: info.info.bit_depth,
+            });
+        }
+
+        {
+            let mut active: Vec<&mut ModularChannel> = Vec::with_capacity(plan.coded_buffers.len());
+            // Collect disjoint `&mut ModularChannel` in `coded_buffers` order.
+            // `coded_buffers` has distinct indices (verified in `inline_hf_plan`).
+            let mut slot_refs: Vec<Option<&mut ModularChannel>> =
+                worker.slots.iter_mut().map(|s| s.as_mut()).collect();
+            for &buf_idx in &plan.coded_buffers {
+                let size = self.buffer_info[buf_idx].buffer_grid[group].size;
+                if size.0 == 0 && size.1 == 0 {
+                    continue;
+                }
+                active.push(slot_refs[buf_idx].take().unwrap());
+            }
+            decode_modular_subbitstream_with_scratch(
+                active,
+                ModularStreamId::ModularHF { group, pass: 0 }.get_id(frame_header),
+                None,
+                global_tree,
+                br,
+                memory_tracker,
+                self.limits,
+                &mut worker.scratch,
+            )?;
+        }
+
+        for step in &plan.per_group_transforms {
+            match step {
+                TransformStep::Rct {
+                    buf_in,
+                    buf_out,
+                    op,
+                    perm,
+                } => {
+                    let mut c0 = worker.slots[buf_in[0]].take().unwrap();
+                    let mut c1 = worker.slots[buf_in[1]].take().unwrap();
+                    let mut c2 = worker.slots[buf_in[2]].take().unwrap();
+                    transforms::rct::do_rct_step(&mut [&mut c0, &mut c1, &mut c2], *op, *perm);
+                    worker.slots[buf_out[0]] = Some(c0);
+                    worker.slots[buf_out[1]] = Some(c1);
+                    worker.slots[buf_out[2]] = Some(c2);
+                }
+                TransformStep::Palette {
+                    buf_in,
+                    buf_pal,
+                    buf_out,
+                    num_colors,
+                    num_deltas,
+                    predictor,
+                    ..
+                } => {
+                    let img_in = worker.slots[*buf_in].take().unwrap();
+                    let pal_guard = self.buffer_info[*buf_pal].buffer_grid[0].data.borrow();
+                    let img_pal = pal_guard.as_ref().unwrap();
+                    let mut out_channels: Vec<ModularChannel> = Vec::with_capacity(buf_out.len());
+                    for &bo in buf_out {
+                        let info = &self.buffer_info[bo];
+                        let size = info.buffer_grid[group].size;
+                        let data = worker.take_or_alloc(size)?;
+                        out_channels.push(ModularChannel {
+                            data,
+                            auxiliary_data: None,
+                            shift: info.info.shift,
+                            bit_depth: info.info.bit_depth,
+                        });
+                    }
+                    let mut out_refs: Vec<&mut ModularChannel> = out_channels.iter_mut().collect();
+                    transforms::palette::do_palette_step_one_group(
+                        &img_in,
+                        img_pal,
+                        &mut out_refs,
+                        0,
+                        0,
+                        1,
+                        1,
+                        *num_colors,
+                        *num_deltas,
+                        *predictor,
+                        false,
+                    )?;
+                    drop(pal_guard);
+                    worker.recycle_raw(img_in.data.into_raw());
+                    for (&bo, ch) in buf_out.iter().zip(out_channels) {
+                        worker.slots[bo] = Some(ch);
+                    }
+                }
+                _ => unreachable!("validated in inline_hf_plan"),
+            }
+        }
+
+        let out = [
+            worker.slots[plan.output_buffers[0]].take().unwrap(),
+            worker.slots[plan.output_buffers[1]].take().unwrap(),
+            worker.slots[plan.output_buffers[2]].take().unwrap(),
+        ];
+        // Reclaim any remaining unused channels in `worker.slots`.
+        worker.reset_slots(plan.num_buffers);
+        Ok(out)
+    }
+
     #[instrument(
         level = "debug",
         skip(self, frame_header, global_tree, br, memory_tracker),
@@ -776,6 +1202,28 @@ impl FullModularImage {
         global_tree: &Option<GlobalTree>,
         br: &mut BitReader,
         memory_tracker: &MemoryTracker,
+    ) -> Result<()> {
+        let mut scratch = self.scratch_pool.lock().unwrap().pop().unwrap_or_default();
+        let res = self.read_stream_with_scratch(
+            stream,
+            frame_header,
+            global_tree,
+            br,
+            memory_tracker,
+            &mut scratch,
+        );
+        self.scratch_pool.lock().unwrap().push(scratch);
+        res
+    }
+
+    pub fn read_stream_with_scratch(
+        &self,
+        stream: ModularStreamId,
+        frame_header: &FrameHeader,
+        global_tree: &Option<GlobalTree>,
+        br: &mut BitReader,
+        memory_tracker: &MemoryTracker,
+        scratch: &mut ModularScratch,
     ) -> Result<()> {
         if self.buffer_info.is_empty() {
             info!("No modular channels to decode");
@@ -796,7 +1244,7 @@ impl FullModularImage {
             &self.section_buffer_indices[section_id],
             grid,
             |bufs| {
-                decode_modular_subbitstream(
+                decode_modular_subbitstream_with_scratch(
                     bufs,
                     stream.get_id(frame_header),
                     None,
@@ -804,6 +1252,7 @@ impl FullModularImage {
                     br,
                     memory_tracker,
                     self.limits,
+                    scratch,
                 )
             },
         )?;

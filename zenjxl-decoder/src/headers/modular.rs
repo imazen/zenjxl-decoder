@@ -65,6 +65,7 @@ pub struct WeightedHeader {
 }
 
 impl WeightedHeader {
+    #[allow(dead_code)]
     pub fn w(&self, i: usize) -> Result<u32> {
         match i {
             0 => Ok(self.w0),

@@ -47,9 +47,12 @@ pub(super) fn precompute_references(
     y: usize,
     references: &mut Image<i32>,
 ) {
-    references.fill(0);
-    let mut offset = 0;
     let num_extra_props = references.size().0;
+    if num_extra_props == 0 {
+        return;
+    }
+    let width = buffers[chan].data.size().0;
+    let mut offset = 0;
     for i in 0..chan {
         if offset >= num_extra_props {
             break;
@@ -61,31 +64,47 @@ pub(super) fn precompute_references(
             continue;
         }
         let ref_chan_row = buffers[j].data.row(y);
-        let ref_chan_prev = buffers[j].data.row(y.saturating_sub(1));
-        for x in 0..buffers[chan].data.size().0 {
-            let ref_row = references.row_mut(x);
-            let v = ref_chan_row[x];
-            // `wrapping_abs` (not `num_traits::abs`) so an attacker-controlled
-            // `v == i32::MIN` decodes deterministically instead of panicking on
-            // the `-i32::MIN` overflow. This is a MA-tree decision property, not a
-            // pixel output: it only selects a tree branch, so wrapping matches the
-            // C++ reference's `std::abs(int32_t)` and the sibling neighbour
-            // properties in `tree.rs` (which already use `wrapping_abs`). Valid
-            // inputs never reach `i32::MIN` here, so output is unchanged for them.
-            ref_row[offset] = v.wrapping_abs();
-            ref_row[offset + 1] = v;
-            let vleft = if x > 0 { ref_chan_row[x - 1] } else { 0 };
-            let vtop = if y > 0 { ref_chan_prev[x] } else { vleft };
-            let vtopleft = if x > 0 && y > 0 {
-                ref_chan_prev[x - 1]
-            } else {
-                vleft
-            };
-            let vpredicted = clamped_gradient(vleft as i64, vtop as i64, vtopleft as i64);
-            ref_row[offset + 2] = abs(v as i64 - vpredicted) as i32;
-            ref_row[offset + 3] = (v as i64 - vpredicted) as i32;
+        if y == 0 {
+            let mut vleft = 0i32;
+            for (x, &v) in ref_chan_row[..width].iter().enumerate() {
+                let ref_row = references.row_mut(x);
+                ref_row[offset] = v.wrapping_abs();
+                ref_row[offset + 1] = v;
+                let diff = v as i64 - vleft as i64;
+                ref_row[offset + 2] = abs(diff) as i32;
+                ref_row[offset + 3] = diff as i32;
+                vleft = v;
+            }
+        } else {
+            let ref_chan_prev = buffers[j].data.row(y - 1);
+            let mut vleft = 0i32;
+            let mut vtopleft = 0i32;
+            for x in 0..width {
+                let ref_row = references.row_mut(x);
+                let v = ref_chan_row[x];
+                let vtop = ref_chan_prev[x];
+                ref_row[offset] = v.wrapping_abs();
+                ref_row[offset + 1] = v;
+                let vpredicted = if x == 0 {
+                    clamped_gradient(0, vtop as i64, 0)
+                } else {
+                    clamped_gradient(vleft as i64, vtop as i64, vtopleft as i64)
+                };
+                let diff = v as i64 - vpredicted;
+                ref_row[offset + 2] = abs(diff) as i32;
+                ref_row[offset + 3] = diff as i32;
+                vleft = v;
+                vtopleft = vtop;
+            }
         }
         offset += 4;
+    }
+    // Zero any remaining unfilled reference property slots (rare: only when
+    // fewer previous matching-size channels exist than `num_extra_props / 4`).
+    if offset < num_extra_props {
+        for x in 0..width {
+            references.row_mut(x)[offset..num_extra_props].fill(0);
+        }
     }
 }
 

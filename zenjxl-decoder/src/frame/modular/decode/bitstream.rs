@@ -3,6 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+use super::ModularScratch;
 use super::channel::{decode_modular_channel, try_decode_fused_prefix};
 use crate::{
     bit_reader::BitReader,
@@ -27,6 +28,30 @@ pub fn decode_modular_subbitstream(
     br: &mut BitReader,
     memory_tracker: &MemoryTracker,
     limits: TransformLimits,
+) -> Result<()> {
+    let mut scratch = ModularScratch::default();
+    decode_modular_subbitstream_with_scratch(
+        buffers,
+        stream_id,
+        header,
+        global_tree,
+        br,
+        memory_tracker,
+        limits,
+        &mut scratch,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn decode_modular_subbitstream_with_scratch(
+    buffers: Vec<&mut ModularChannel>,
+    stream_id: usize,
+    header: Option<GroupHeader>,
+    global_tree: &Option<GlobalTree>,
+    br: &mut BitReader,
+    memory_tracker: &MemoryTracker,
+    limits: TransformLimits,
+    scratch: &mut ModularScratch,
 ) -> Result<()> {
     // Skip decoding if all grids are zero-sized.
     let is_empty = buffers
@@ -90,24 +115,43 @@ pub fn decode_modular_subbitstream(
         .map(|info| info.channel_info().size.0)
         .max()
         .unwrap_or(0);
-    let mut reader = SymbolReader::new(&tree.histograms, br, Some(image_width))?;
+    let mut reader = SymbolReader::new_with_scratch(
+        &tree.histograms,
+        br,
+        Some(image_width),
+        Some(&mut scratch.lz77_window),
+    )?;
 
-    for i in 0..buffers.len() {
-        // Keep channel numbering stable, but skip actually decoding empty channels.
-        // This matches libjxl, which continues the loop without renumbering.
-        let (w, h) = buffers[i].data.size();
-        if w == 0 || h == 0 {
-            continue;
+    let decode_res = (|| -> Result<()> {
+        for i in 0..buffers.len() {
+            // Keep channel numbering stable, but skip actually decoding empty channels.
+            // This matches libjxl, which continues the loop without renumbering.
+            let (w, h) = buffers[i].data.size();
+            if w == 0 || h == 0 {
+                continue;
+            }
+            if let Some(shared) = prefix_tree
+                && try_decode_fused_prefix(buffers[i], shared, i, stream_id, &mut reader, br)
+            {
+                br.check_for_error().map_err(|e| at!(e))?;
+                continue;
+            }
+            decode_modular_channel(
+                &mut buffers,
+                i,
+                stream_id,
+                &header,
+                tree,
+                &mut reader,
+                br,
+                scratch,
+            )?;
         }
-        if let Some(shared) = prefix_tree
-            && try_decode_fused_prefix(buffers[i], shared, i, stream_id, &mut reader, br)
-        {
-            br.check_for_error().map_err(|e| at!(e))?;
-            continue;
-        }
-        decode_modular_channel(&mut buffers, i, stream_id, &header, tree, &mut reader, br)?;
-    }
+        Ok(())
+    })();
 
+    reader.reclaim_lz77_scratch(&mut scratch.lz77_window);
+    decode_res?;
     reader.check_final_state(&tree.histograms, br)?;
 
     drop(buffers);

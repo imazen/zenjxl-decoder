@@ -6,7 +6,10 @@
 use std::fmt::Debug;
 use whereat::at;
 
-use super::{Predictor, predict::WeightedPredictorState};
+use super::{
+    Predictor,
+    predict::{WeightedPredictorState, WpRowCursor},
+};
 use std::sync::OnceLock;
 
 use crate::{
@@ -80,10 +83,365 @@ pub(super) enum PrunedTree {
     Mask(BitsetTree),
 }
 
-const MIN_MASK_PROPERTY: i32 = -1024;
-const MAX_MASK_PROPERTY: i32 = 1023;
-const MASK_LOOKUP_SIZE: usize = (MAX_MASK_PROPERTY - MIN_MASK_PROPERTY + 1) as usize;
-const MAX_MASK_PROPERTIES: usize = 8;
+pub(super) const MIN_MASK_PROPERTY: i32 = -1024;
+pub(super) const MAX_MASK_PROPERTY: i32 = 1023;
+pub(super) const MASK_LOOKUP_SIZE: usize = (MAX_MASK_PROPERTY - MIN_MASK_PROPERTY + 1) as usize;
+pub(super) const MAX_MASK_PROPERTIES: usize = 8;
+const MAX_MASK_LEAVES: usize = 256;
+
+/// Compact leaf payload (16 bytes) for `BitsetTree`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TreeLeaf {
+    pub(super) predictor: Predictor,
+    pub(super) multiplier: u32,
+    pub(super) context: u32,
+    pub(super) offset: i32,
+}
+
+impl Default for TreeLeaf {
+    fn default() -> Self {
+        Self {
+            predictor: Predictor::Zero,
+            multiplier: 1,
+            context: 0,
+            offset: 0,
+        }
+    }
+}
+
+impl TreeLeaf {
+    #[inline(always)]
+    pub(super) fn prediction(&self, data: PredictionData, weighted: i64) -> PredictionResult {
+        PredictionResult {
+            guess: self.predictor.predict_one(data, weighted) + self.offset as i64,
+            multiplier: self.multiplier,
+            context: self.context,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct BitsetStackEntry {
+    ranges: [(u16, u16); MAX_MASK_PROPERTIES],
+    node: u32,
+}
+
+#[inline(always)]
+fn p_to_idx(p: i32) -> usize {
+    (p.clamp(MIN_MASK_PROPERTY, MAX_MASK_PROPERTY) - MIN_MASK_PROPERTY) as usize
+}
+
+/// Reusable scratch storage for building and querying `BitsetTreeView` (up to
+/// 8 properties and 256 leaves) without per-channel heap allocations.
+pub struct BitsetTreeScratch {
+    property_luts: Box<[[u8; MASK_LOOKUP_SIZE]; MAX_MASK_PROPERTIES]>,
+    /// Tightly packed 1-bucket mask table for trees with <= 64 leaves (2 KiB).
+    leaf_masks_1: Box<[u64; 256]>,
+    /// Tightly packed 2-bucket mask table for trees with 65..=128 leaves (4 KiB).
+    leaf_masks_2: Box<[[u64; 2]; 256]>,
+    /// Tightly packed 4-bucket mask table for trees with 129..=256 leaves (8 KiB).
+    leaf_masks_4: Box<[[u64; 4]; 256]>,
+    leaves: Box<[TreeLeaf; MAX_MASK_LEAVES + 1]>,
+    stack: Box<[BitsetStackEntry; MAX_MASK_LEAVES + 1]>,
+}
+
+impl Default for BitsetTreeScratch {
+    fn default() -> Self {
+        // Heap-allocate directly via Vec to avoid large stack frames.
+        Self {
+            property_luts: vec![[0u8; MASK_LOOKUP_SIZE]; MAX_MASK_PROPERTIES]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
+            leaf_masks_1: vec![0u64; 256].into_boxed_slice().try_into().unwrap(),
+            leaf_masks_2: vec![[0u64; 2]; 256].into_boxed_slice().try_into().unwrap(),
+            leaf_masks_4: vec![[0u64; 4]; 256].into_boxed_slice().try_into().unwrap(),
+            leaves: vec![TreeLeaf::default(); MAX_MASK_LEAVES + 1]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
+            stack: vec![BitsetStackEntry::default(); MAX_MASK_LEAVES + 1]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
+        }
+    }
+}
+
+/// Borrowed view into a populated [`BitsetTreeScratch`].
+pub(super) struct BitsetTreeView<'a> {
+    property_luts: &'a [[u8; MASK_LOOKUP_SIZE]; MAX_MASK_PROPERTIES],
+    leaf_masks_1: &'a [u64; 256],
+    leaf_masks_2: &'a [[u64; 2]; 256],
+    leaf_masks_4: &'a [[u64; 4]; 256],
+    leaves: &'a [TreeLeaf; MAX_MASK_LEAVES + 1],
+    properties: [u8; MAX_MASK_PROPERTIES],
+    num_properties: usize,
+    num_leaf_buckets: usize,
+}
+
+impl<'a> BitsetTreeView<'a> {
+    /// Attempts to compile `pruned_tree` (already pruned of static properties
+    /// 0 and 1, with leaf `id` remapped to clusters) into `scratch`.
+    /// Succeeds for trees with 1..=8 distinct properties, 2..=256 leaves,
+    /// <= 256 total property intervals, and all split values within
+    /// `MIN_MASK_PROPERTY..MAX_MASK_PROPERTY`.
+    pub(super) fn build(
+        pruned_tree: &[TreeNode],
+        scratch: &'a mut BitsetTreeScratch,
+    ) -> Option<Self> {
+        let num_leaves = pruned_tree.len().div_ceil(2);
+        if pruned_tree.len() < 3 || num_leaves > MAX_MASK_LEAVES {
+            return None;
+        }
+        let mut properties = [0u8; MAX_MASK_PROPERTIES];
+        let mut prop_to_idx = [0u8; 256];
+        let mut seen = [false; 256];
+        let mut num_properties = 0usize;
+
+        for node in pruned_tree {
+            if let TreeNode::Split { property, val, .. } = *node {
+                if !(MIN_MASK_PROPERTY..MAX_MASK_PROPERTY).contains(&val) {
+                    return None;
+                }
+                let p = property as usize;
+                if !seen[p] {
+                    if num_properties == MAX_MASK_PROPERTIES {
+                        return None;
+                    }
+                    seen[p] = true;
+                    prop_to_idx[p] = num_properties as u8;
+                    properties[num_properties] = property;
+                    num_properties += 1;
+                }
+            }
+        }
+        if num_properties == 0 {
+            return None;
+        }
+
+        let num_leaf_buckets = num_leaves.div_ceil(64);
+        let BitsetTreeScratch {
+            property_luts,
+            leaf_masks_1,
+            leaf_masks_2,
+            leaf_masks_4,
+            leaves,
+            stack,
+        } = scratch;
+
+        if num_properties > 1 {
+            for prop_lut in &mut property_luts[..num_properties] {
+                prop_lut.fill(0);
+            }
+            for node in pruned_tree {
+                if let TreeNode::Split { property, val, .. } = *node {
+                    let p_idx = prop_to_idx[property as usize] as usize;
+                    let split_pos = (val + 1 - MIN_MASK_PROPERTY) as usize;
+                    property_luts[p_idx][split_pos] = 1;
+                }
+            }
+            // Tightly assign global mask indices `0..total_intervals` (< 256)
+            // across all properties so every mask table fits in L1d cache and
+            // `u8` LUT entries index the 256-entry table with zero bounds checks.
+            let mut next_mask_idx = 0usize;
+            for prop_lut in &mut property_luts[..num_properties] {
+                if next_mask_idx >= 256 {
+                    return None;
+                }
+                let mut cur_mask_idx = next_mask_idx;
+                match num_leaf_buckets {
+                    1 => leaf_masks_1[cur_mask_idx] = 0,
+                    2 => leaf_masks_2[cur_mask_idx] = [0; 2],
+                    _ => leaf_masks_4[cur_mask_idx] = [0; 4],
+                }
+                for slot in prop_lut.iter_mut() {
+                    if *slot != 0 {
+                        cur_mask_idx += 1;
+                        if cur_mask_idx >= 256 {
+                            return None;
+                        }
+                        match num_leaf_buckets {
+                            1 => leaf_masks_1[cur_mask_idx] = 0,
+                            2 => leaf_masks_2[cur_mask_idx] = [0; 2],
+                            _ => leaf_masks_4[cur_mask_idx] = [0; 4],
+                        }
+                    }
+                    *slot = cur_mask_idx as u8;
+                }
+                next_mask_idx = cur_mask_idx + 1;
+            }
+        }
+
+        stack[0] = BitsetStackEntry {
+            ranges: [(0, MASK_LOOKUP_SIZE as u16); MAX_MASK_PROPERTIES],
+            node: 0,
+        };
+        let mut stack_len = 1usize;
+        let mut leaf_count = 0usize;
+
+        while stack_len > 0 {
+            stack_len -= 1;
+            let BitsetStackEntry { ranges, node } = stack[stack_len];
+            match pruned_tree[node as usize] {
+                TreeNode::Split {
+                    property,
+                    val,
+                    left,
+                    right,
+                } => {
+                    let p_idx = prop_to_idx[property as usize] as usize;
+                    let first_left = (val + 1 - MIN_MASK_PROPERTY) as u16;
+                    let (start, end) = ranges[p_idx];
+                    if !(start < first_left && first_left < end) {
+                        return None;
+                    }
+                    let mut left_ranges = ranges;
+                    left_ranges[p_idx] = (first_left, end);
+                    stack[stack_len] = BitsetStackEntry {
+                        ranges: left_ranges,
+                        node: left,
+                    };
+                    stack_len += 1;
+                    let mut right_ranges = ranges;
+                    right_ranges[p_idx] = (start, first_left);
+                    stack[stack_len] = BitsetStackEntry {
+                        ranges: right_ranges,
+                        node: right,
+                    };
+                    stack_len += 1;
+                }
+                TreeNode::Leaf {
+                    predictor,
+                    offset,
+                    multiplier,
+                    id,
+                } => {
+                    let leaf_idx = leaf_count;
+                    leaf_count += 1;
+                    leaves[leaf_idx] = TreeLeaf {
+                        predictor,
+                        multiplier,
+                        context: id,
+                        offset,
+                    };
+                    if num_properties == 1 {
+                        let (start, end) = ranges[0];
+                        property_luts[0][start as usize..end as usize].fill(leaf_idx as u8);
+                    } else if num_leaf_buckets == 1 {
+                        let bit = 1u64 << leaf_idx;
+                        for p in 0..num_properties {
+                            let (start, end) = ranges[p];
+                            let s = property_luts[p][start as usize] as usize;
+                            let e = property_luts[p][end as usize - 1] as usize;
+                            for m in &mut leaf_masks_1[s..=e] {
+                                *m |= bit;
+                            }
+                        }
+                    } else if num_leaf_buckets == 2 {
+                        let bucket = leaf_idx / 64;
+                        let bit = 1u64 << (leaf_idx % 64);
+                        for p in 0..num_properties {
+                            let (start, end) = ranges[p];
+                            let s = property_luts[p][start as usize] as usize;
+                            let e = property_luts[p][end as usize - 1] as usize;
+                            for m in &mut leaf_masks_2[s..=e] {
+                                m[bucket] |= bit;
+                            }
+                        }
+                    } else {
+                        let bucket = leaf_idx / 64;
+                        let bit = 1u64 << (leaf_idx % 64);
+                        for p in 0..num_properties {
+                            let (start, end) = ranges[p];
+                            let s = property_luts[p][start as usize] as usize;
+                            let e = property_luts[p][end as usize - 1] as usize;
+                            for m in &mut leaf_masks_4[s..=e] {
+                                m[bucket] |= bit;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Some(Self {
+            property_luts,
+            leaf_masks_1,
+            leaf_masks_2,
+            leaf_masks_4,
+            leaves,
+            properties,
+            num_properties,
+            num_leaf_buckets,
+        })
+    }
+
+    #[inline(always)]
+    pub(super) fn num_leaf_buckets(&self) -> usize {
+        self.num_leaf_buckets
+    }
+
+    #[inline(always)]
+    pub(super) fn leaf<const LEAF_BUCKETS: usize>(&self, properties: &[i32]) -> &TreeLeaf {
+        if self.num_properties == 1 {
+            let p = properties[self.properties[0] as usize];
+            let leaf = self.property_luts[0][p_to_idx(p)];
+            return &self.leaves[leaf as usize];
+        }
+        let num_props = self.num_properties;
+        match LEAF_BUCKETS {
+            1 => {
+                let mut m0 = !0u64;
+                for i in 0..num_props {
+                    let p = properties[self.properties[i] as usize];
+                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                    m0 &= self.leaf_masks_1[iv];
+                }
+                &self.leaves[m0.trailing_zeros() as usize]
+            }
+            2 => {
+                let mut m0 = !0u64;
+                let mut m1 = !0u64;
+                for i in 0..num_props {
+                    let p = properties[self.properties[i] as usize];
+                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                    let mask = self.leaf_masks_2[iv];
+                    m0 &= mask[0];
+                    m1 &= mask[1];
+                }
+                let leaf = if m0 != 0 {
+                    m0.trailing_zeros()
+                } else {
+                    64 + m1.trailing_zeros()
+                };
+                &self.leaves[leaf as usize]
+            }
+            _ => {
+                let mut m = [!0u64; 4];
+                for i in 0..num_props {
+                    let p = properties[self.properties[i] as usize];
+                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                    let mask = self.leaf_masks_4[iv];
+                    m[0] &= mask[0];
+                    m[1] &= mask[1];
+                    m[2] &= mask[2];
+                    m[3] &= mask[3];
+                }
+                let leaf = if m[0] != 0 {
+                    m[0].trailing_zeros()
+                } else if m[1] != 0 {
+                    64 + m[1].trailing_zeros()
+                } else if m[2] != 0 {
+                    128 + m[2].trailing_zeros()
+                } else {
+                    192 + m[3].trailing_zeros()
+                };
+                &self.leaves[leaf as usize]
+            }
+        }
+    }
+}
 
 struct PropertyMask {
     property: usize,
@@ -577,11 +935,98 @@ fn compute_properties(
 
     // Reference properties (16+).
     if used_mask >> 16 != 0 {
-        let num_refs = references.size().0;
-        if num_refs != 0 {
-            let ref_properties = &mut property_buffer[NUM_NONREF_PROPERTIES..];
-            ref_properties[..num_refs].copy_from_slice(&references.row(x)[..num_refs]);
+        copy_ref_properties(references, x, property_buffer);
+    }
+
+    wp_pred
+}
+
+#[inline(always)]
+fn copy_ref_properties(references: &Image<i32>, x: usize, property_buffer: &mut [i32]) {
+    let num_refs = references.size().0;
+    if num_refs == 0 {
+        return;
+    }
+    let src = references.row(x);
+    let dst = &mut property_buffer[NUM_NONREF_PROPERTIES..];
+    match num_refs {
+        4 => dst[..4].copy_from_slice(&src[..4]),
+        8 => dst[..8].copy_from_slice(&src[..8]),
+        12 => dst[..12].copy_from_slice(&src[..12]),
+        _ => dst[..num_refs].copy_from_slice(&src[..num_refs]),
+    }
+}
+
+/// Fast property computation paired with a register-carried [`WpRowCursor`].
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_properties_with_wp_cursor<
+    const HAS_WP: bool,
+    const INTERIOR: bool,
+    const DEFAULT_WP: bool,
+>(
+    prediction_data: PredictionData,
+    mut wp_cursor: Option<&mut WpRowCursor<'_>>,
+    x: usize,
+    y: usize,
+    references: &Image<i32>,
+    property_buffer: &mut [i32],
+    used_mask: u32,
+) -> i64 {
+    let PredictionData {
+        left,
+        top,
+        toptop,
+        topleft,
+        topright,
+        leftleft,
+        toprightright: _,
+    } = prediction_data;
+
+    assert!(property_buffer.len() >= NUM_NONREF_PROPERTIES);
+
+    if used_mask & 0b1100 != 0 {
+        property_buffer[2] = y as i32;
+        property_buffer[3] = x as i32;
+    }
+
+    if used_mask & 0b1111_0000 != 0 {
+        property_buffer[4] = top.wrapping_abs();
+        property_buffer[5] = left.wrapping_abs();
+        property_buffer[6] = top;
+        property_buffer[7] = left;
+    }
+
+    if used_mask & 0b11_0000_0000 != 0 {
+        property_buffer[8] = left.wrapping_sub(property_buffer[9]);
+        property_buffer[9] = left.wrapping_add(top).wrapping_sub(topleft);
+    }
+
+    if used_mask & 0b0111_1100_0000_0000 != 0 {
+        property_buffer[10] = left.wrapping_sub(topleft);
+        property_buffer[11] = topleft.wrapping_sub(top);
+        property_buffer[12] = top.wrapping_sub(topright);
+        property_buffer[13] = top.wrapping_sub(toptop);
+        property_buffer[14] = left.wrapping_sub(leftleft);
+    }
+
+    let wp_pred = if HAS_WP {
+        let wp = wp_cursor.as_mut().unwrap();
+        let (wp_pred, wp_prop) = if INTERIOR {
+            wp.predict_and_property_interior::<DEFAULT_WP>(x, &prediction_data)
+        } else {
+            wp.predict_and_property::<DEFAULT_WP>(x, &prediction_data)
+        };
+        if used_mask & (1 << 15) != 0 {
+            property_buffer[15] = wp_prop;
         }
+        wp_pred
+    } else {
+        0
+    };
+
+    if used_mask >> 16 != 0 {
+        copy_ref_properties(references, x, property_buffer);
     }
 
     wp_pred
@@ -1156,5 +1601,135 @@ mod bitset_tests {
         }
         drop(tree);
         assert_eq!(tracker.allocated(), 0);
+    }
+
+    #[test]
+    fn bitset_view_matches_tree_across_bucket_counts() {
+        // Build complete binary trees with 16, 128, and 256 leaves (depths 4, 7, 8)
+        // splitting across 4 distinct properties with wide split values.
+        let mut scratch = BitsetTreeScratch::default();
+        for (depth, expected_buckets) in [(4usize, 1usize), (7, 2), (8, 4)] {
+            let num_leaves = 1usize << depth;
+            let mut nodes = Vec::with_capacity(2 * num_leaves);
+            struct Entry {
+                node_idx: usize,
+                depth: usize,
+                lo: [i32; 4],
+                hi: [i32; 4],
+            }
+            let props = [2u8, 6, 9, 15];
+            let mut next_leaf_id = 0u32;
+            nodes.push(TreeNode::Leaf {
+                predictor: Predictor::Zero,
+                offset: 0,
+                multiplier: 1,
+                id: 0,
+            });
+            let mut queue = std::collections::VecDeque::new();
+            queue.push_back(Entry {
+                node_idx: 0,
+                depth: 0,
+                lo: [-1024; 4],
+                hi: [1023; 4],
+            });
+            while let Some(e) = queue.pop_front() {
+                if e.depth == depth {
+                    nodes[e.node_idx] = TreeNode::Leaf {
+                        predictor: Predictor::Gradient,
+                        offset: (next_leaf_id as i32) - 50,
+                        multiplier: (next_leaf_id % 7) + 1,
+                        id: next_leaf_id,
+                    };
+                    next_leaf_id += 1;
+                    continue;
+                }
+                let p = e.depth % 4;
+                let mid = (e.lo[p] + e.hi[p]) / 2;
+                let left_idx = nodes.len();
+                let right_idx = left_idx + 1;
+                nodes.push(TreeNode::Leaf {
+                    predictor: Predictor::Zero,
+                    offset: 0,
+                    multiplier: 1,
+                    id: 0,
+                });
+                nodes.push(TreeNode::Leaf {
+                    predictor: Predictor::Zero,
+                    offset: 0,
+                    multiplier: 1,
+                    id: 0,
+                });
+                nodes[e.node_idx] = TreeNode::Split {
+                    property: props[p],
+                    val: mid,
+                    left: left_idx as u32,
+                    right: right_idx as u32,
+                };
+                let mut left_lo = e.lo;
+                left_lo[p] = mid + 1;
+                queue.push_back(Entry {
+                    node_idx: left_idx,
+                    depth: e.depth + 1,
+                    lo: left_lo,
+                    hi: e.hi,
+                });
+                let mut right_hi = e.hi;
+                right_hi[p] = mid;
+                queue.push_back(Entry {
+                    node_idx: right_idx,
+                    depth: e.depth + 1,
+                    lo: e.lo,
+                    hi: right_hi,
+                });
+            }
+
+            let view = BitsetTreeView::build(&nodes, &mut scratch)
+                .expect("valid <=256-leaf tree should build BitsetTreeView");
+            assert_eq!(view.num_leaf_buckets(), expected_buckets);
+
+            let samples = [-2000, -1024, -512, -1, 0, 1, 511, 1023, 2000];
+            let mut pb = [0i32; 16];
+            for &a in &samples {
+                for &b in &samples {
+                    for &c in &samples {
+                        pb[2] = a;
+                        pb[6] = b;
+                        pb[9] = c;
+                        pb[15] = a.wrapping_sub(b);
+                        let mut idx = 0usize;
+                        while let TreeNode::Split {
+                            property,
+                            val,
+                            left,
+                            right,
+                        } = nodes[idx]
+                        {
+                            idx = if pb[property as usize] > val {
+                                left
+                            } else {
+                                right
+                            } as usize;
+                        }
+                        let TreeNode::Leaf {
+                            id,
+                            multiplier,
+                            offset,
+                            ..
+                        } = nodes[idx]
+                        else {
+                            unreachable!()
+                        };
+                        let leaf = match expected_buckets {
+                            1 => view.leaf::<1>(&pb),
+                            2 => view.leaf::<2>(&pb),
+                            _ => view.leaf::<4>(&pb),
+                        };
+                        assert_eq!(leaf.context, id);
+                        assert_eq!(leaf.multiplier, multiplier);
+                        assert_eq!(leaf.offset, offset);
+                    }
+                }
+            }
+        }
     }
 }
