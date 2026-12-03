@@ -3,6 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+#[cfg(feature = "threads")]
+use std::sync::PoisonError;
+
 use crate::api::JxlCms;
 use crate::api::JxlColorEncoding;
 use crate::api::JxlColorProfile;
@@ -815,7 +818,8 @@ impl Frame {
                                 let mut mod_worker = super::modular::InlineModularWorker::default();
                                 loop {
                                     stop.check().map_err(Error::from)?;
-                                    let next = queue.lock().unwrap().next();
+                                    let next =
+                                        queue.lock().unwrap_or_else(PoisonError::into_inner).next();
                                     let Some(gw) = next else {
                                         return Ok(());
                                     };
@@ -843,7 +847,11 @@ impl Frame {
                                         Ok(())
                                     })();
                                     if let Err(e) = res {
-                                        queue.lock().unwrap().by_ref().for_each(drop);
+                                        queue
+                                            .lock()
+                                            .unwrap_or_else(PoisonError::into_inner)
+                                            .by_ref()
+                                            .for_each(drop);
                                         return Err(e);
                                     }
                                 }
@@ -945,7 +953,7 @@ impl Frame {
                     .filter(|gw| is_vardct && gw.do_render)
                     .count();
                 let reseed = num_threads.min(batch_needs);
-                let mut pool = pixel_pool.lock().unwrap();
+                let mut pool = pixel_pool.lock().unwrap_or_else(PoisonError::into_inner);
                 for _ in 0..reseed {
                     match (|| -> Result<[Image<f32>; 3]> {
                         Ok([
@@ -1034,7 +1042,10 @@ impl Frame {
                         // on `pool.lock().pop()` would keep the guard alive
                         // for the whole match, serialising the (large,
                         // page-faulting) allocations of every thread.
-                        let pooled = pixel_pool.lock().unwrap().pop();
+                        let pooled = pixel_pool
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .pop();
                         gw.pixels = Some(match pooled {
                             Some(bufs) => bufs,
                             None => [
@@ -1053,7 +1064,10 @@ impl Frame {
                     if is_vardct && !gw.passes.is_empty() {
                         let hf_global = hf_global.unwrap();
                         let hf_meta = hf_meta.unwrap();
-                        let pooled = buffer_pool.lock().unwrap().pop();
+                        let pooled = buffer_pool
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .pop();
                         let mut buffers = match pooled {
                             Some(b) => b,
                             None => VarDctBuffers::new()?,
@@ -1095,7 +1109,10 @@ impl Frame {
                                 }),
                             )?;
                         }
-                        buffer_pool.lock().unwrap().push(buffers);
+                        buffer_pool
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(buffers);
                     }
 
                     for (pass, br) in gw.passes.iter_mut() {
@@ -1119,11 +1136,14 @@ impl Frame {
                         } else {
                             inline.render(&view, gw.group, &input)?;
                             if let [Some(a), Some(b), Some(c)] = input.take_colour_data() {
-                                pixel_pool.lock().unwrap().push([
-                                    Image::from_raw(a),
-                                    Image::from_raw(b),
-                                    Image::from_raw(c),
-                                ]);
+                                pixel_pool
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .push([
+                                        Image::from_raw(a),
+                                        Image::from_raw(b),
+                                        Image::from_raw(c),
+                                    ]);
                             }
                         }
                         gw.rendered = true;
@@ -1172,13 +1192,17 @@ impl Frame {
                                 if let Some(g) = d.pop_ready() {
                                     if let Err(e) = d.render_decoded(&view, g) {
                                         d.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                        queue.lock().unwrap().by_ref().for_each(drop);
+                                        queue
+                                            .lock()
+                                            .unwrap_or_else(PoisonError::into_inner)
+                                            .by_ref()
+                                            .for_each(drop);
                                         return Err(e);
                                     }
                                     continue;
                                 }
                             }
-                            let next = queue.lock().unwrap().next();
+                            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
                             let Some(gw) = next else {
                                 match deferred {
                                     // Renders still to be unlocked by groups other
@@ -1192,7 +1216,11 @@ impl Frame {
                             };
                             if let Err(e) = decode_group(gw) {
                                 // Leave nothing for the other workers.
-                                queue.lock().unwrap().by_ref().for_each(drop);
+                                queue
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .by_ref()
+                                    .for_each(drop);
                                 if let Some(d) = deferred {
                                     d.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
@@ -2943,7 +2971,11 @@ impl<'o, 'p> InlineRender<'o, 'p> {
     ) -> Result<()> {
         let mut ctx = self.ctx_pool.take()?;
         for &i in &self.group_items[g] {
-            let Some(mut slot_bufs) = self.fragments[i].lock().unwrap().take() else {
+            let slot_bufs = self.fragments[i]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let Some(mut slot_bufs) = slot_bufs else {
                 continue;
             };
             let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
@@ -2990,7 +3022,11 @@ impl<'o, 'p> InlineRender<'o, 'p> {
         let mut ctx_opt = None;
 
         for &i in items {
-            let Some(mut slot_bufs) = self.fragments[i].lock().unwrap().take() else {
+            let slot_bufs = self.fragments[i]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let Some(mut slot_bufs) = slot_bufs else {
                 continue;
             };
             let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
@@ -3058,13 +3094,19 @@ impl<'o, 'p> InlineRender<'o, 'p> {
             // AcqRel: the worker that takes `n` sees every input published
             // before its count reached zero.
             if self.waiting[n].fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
-                self.ready.lock().unwrap().push(n);
+                self.ready
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(n);
             }
         }
     }
 
     fn pop_ready(&self) -> Option<usize> {
-        self.ready.lock().unwrap().pop()
+        self.ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
     }
 
     /// Renders a group taken from `pop_ready`.

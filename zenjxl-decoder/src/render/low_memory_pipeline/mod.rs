@@ -6,6 +6,8 @@
 #![allow(clippy::needless_range_loop)]
 
 use std::any::Any;
+#[cfg(feature = "threads")]
+use std::sync::PoisonError;
 
 use row_buffers::RowBuffer;
 
@@ -68,7 +70,11 @@ impl<'a> ContextPool<'a> {
 
     /// Takes a context from the pool, creating one if none is idle.
     pub(crate) fn take(&self) -> Result<PooledContext<'_>> {
-        let idle = self.pool.lock().unwrap().pop();
+        let idle = self
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
         let ctx = match idle {
             Some(ctx) => ctx,
             None => self.factory.create(1)?,
@@ -97,8 +103,14 @@ impl PooledContext<'_> {
 #[cfg(feature = "threads")]
 impl Drop for PooledContext<'_> {
     fn drop(&mut self) {
-        if let Some(ctx) = self.ctx.take() {
-            self.pool.lock().unwrap().push(ctx);
+        // Rendering may have unwound with partially updated stage state.
+        if !std::thread::panicking()
+            && let Some(ctx) = self.ctx.take()
+        {
+            self.pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(ctx);
         }
     }
 }

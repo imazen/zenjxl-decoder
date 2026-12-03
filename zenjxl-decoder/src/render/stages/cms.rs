@@ -4,7 +4,7 @@
 // license that can be found in the LICENSE file.
 
 use std::any::Any;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use whereat::at;
 
@@ -28,7 +28,7 @@ type TransformerPool = Arc<Mutex<Vec<Box<dyn JxlCmsTransformer + Send + Sync>>>>
 /// rendered *without* the colour transform -- silently wrong pixels that
 /// depended on the thread count.
 struct CmsLocalState {
-    /// Always `Some` between construction and `Drop`.
+    /// Empty if a callback unwound while it owned the transformer.
     transformer: Option<Box<dyn JxlCmsTransformer + Send + Sync>>,
     pool: TransformerPool,
     /// Buffer for interleaved input pixels (always used).
@@ -37,12 +37,32 @@ struct CmsLocalState {
     output_buffer: Vec<f32>,
 }
 
+impl CmsLocalState {
+    fn transform(&mut self, input_len: usize, output_len: usize) -> Result<()> {
+        let input = &self.input_buffer[..input_len];
+        let output = &mut self.output_buffer[..output_len];
+        let mut transformer = self.transformer.take().ok_or_else(|| {
+            at!(Error::CmsError(
+                "CMS transformer panicked during an earlier call".into()
+            ))
+        })?;
+        // The callback owns its mutable state until it returns. If it unwinds,
+        // this transformer is dropped and cannot be reused by this context or pool.
+        let result = transformer.do_transform(input, output);
+        self.transformer = Some(transformer);
+        result
+    }
+}
+
 impl Drop for CmsLocalState {
     fn drop(&mut self) {
         if let Some(t) = self.transformer.take() {
             // A poisoned lock only means another context panicked while
             // returning its transformer; the Vec itself is still valid.
-            self.pool.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+            self.pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(t);
         }
     }
 }
@@ -202,7 +222,7 @@ impl RenderPipelineInPlaceStage for CmsStage {
         let transformer = self
             .transformer_pool
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .pop();
         let Some(transformer) = transformer else {
             // More render contexts alive than transformers were created for
@@ -257,18 +277,9 @@ impl RenderPipelineInPlaceStage for CmsStage {
 
         // Single channel: use separate buffers to avoid per-call allocations
         if self.in_channels == 1 && self.out_channels == 1 {
-            let CmsLocalState {
-                transformer,
-                input_buffer,
-                output_buffer,
-                ..
-            } = state;
-            input_buffer[..xsize].copy_from_slice(&row[0][..xsize]);
-            transformer
-                .as_deref_mut()
-                .expect("CMS transformer is present until drop")
-                .do_transform(&input_buffer[..xsize], &mut output_buffer[..xsize])?;
-            row[0][..xsize].copy_from_slice(&output_buffer[..xsize]);
+            state.input_buffer[..xsize].copy_from_slice(&row[0][..xsize]);
+            state.transform(xsize, xsize)?;
+            row[0][..xsize].copy_from_slice(&state.output_buffer[..xsize]);
             return Ok(());
         }
 
@@ -307,19 +318,7 @@ impl RenderPipelineInPlaceStage for CmsStage {
 
         // Apply transform using separate buffers (avoids per-call allocations
         // in CMS backends that don't support true in-place transforms).
-        let CmsLocalState {
-            transformer,
-            input_buffer,
-            output_buffer,
-            ..
-        } = state;
-        transformer
-            .as_deref_mut()
-            .expect("CMS transformer is present until drop")
-            .do_transform(
-                &input_buffer[..xsize * self.in_channels],
-                &mut output_buffer[..xsize * self.out_channels],
-            )?;
+        state.transform(xsize * self.in_channels, xsize * self.out_channels)?;
 
         let output_buf = &state.output_buffer;
 
@@ -383,6 +382,55 @@ mod tests {
             // Identity - no change needed
             Ok(())
         }
+    }
+
+    #[test]
+    fn panicking_transformer_is_discarded() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        struct PanicOnce(bool);
+
+        impl JxlCmsTransformer for PanicOnce {
+            fn do_transform(&mut self, _input: &[f32], output: &mut [f32]) -> Result<()> {
+                if !std::mem::replace(&mut self.0, true) {
+                    panic!("CMS callback panics after mutating its state");
+                }
+                output.fill(99.0);
+                Ok(())
+            }
+
+            fn do_transform_inplace(&mut self, _inout: &mut [f32]) -> Result<()> {
+                unreachable!()
+            }
+        }
+
+        let stage = CmsStage::new(
+            vec![Box::new(IdentityTransformer), Box::new(PanicOnce(false))],
+            1,
+            1,
+            None,
+            16,
+        );
+        let mut state = stage.init_local_state(0).unwrap().unwrap();
+        let mut row = [0.25];
+        let unwind = catch_unwind(AssertUnwindSafe(|| {
+            stage
+                .try_process_row_chunk((0, 0), 1, &mut [&mut row], Some(state.as_mut()))
+                .unwrap();
+        }));
+        assert!(unwind.is_err());
+
+        let retry = stage.try_process_row_chunk((0, 0), 1, &mut [&mut row], Some(state.as_mut()));
+        assert!(retry.is_err());
+        assert_eq!(row, [0.25]);
+        drop(state);
+
+        let mut healthy = stage.init_local_state(0).unwrap().unwrap();
+        stage
+            .try_process_row_chunk((0, 0), 1, &mut [&mut row], Some(healthy.as_mut()))
+            .unwrap();
+        assert_eq!(row, [0.25]);
+        assert!(stage.init_local_state(0).is_err());
     }
 
     /// Mock transformer that scales values by 2 (for testing in-place).
