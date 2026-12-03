@@ -9,7 +9,7 @@ use std::{
     fmt::Debug,
     ops::Range,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -302,14 +302,14 @@ impl Default for RecyclePool {
 
 impl RecyclePool {
     pub(crate) fn take(&self, fits: impl Fn(&OwnedRawImage) -> bool) -> Option<OwnedRawImage> {
-        let mut images = self.images.lock().unwrap();
+        let mut images = self.images.lock().unwrap_or_else(PoisonError::into_inner);
         let i = images.iter().position(fits)?;
         Some(images.swap_remove(i))
     }
 
     pub(crate) fn give(&self, recycled: Vec<OwnedRawImage>) {
         let capacity = self.capacity.load(Ordering::Relaxed);
-        let mut images = self.images.lock().unwrap();
+        let mut images = self.images.lock().unwrap_or_else(PoisonError::into_inner);
         for image in recycled {
             if images.len() >= capacity {
                 break;
@@ -321,8 +321,30 @@ impl RecyclePool {
 
 impl std::fmt::Debug for RecyclePool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "RecyclePool({})", self.images.lock().unwrap().len())
+        write!(
+            f,
+            "RecyclePool({})",
+            self.images
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        )
     }
+}
+
+#[cfg(all(test, panic = "unwind"))]
+#[test]
+fn recycle_pool_keeps_images_after_predicate_unwinds() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let pool = RecyclePool::default();
+    pool.give(vec![Image::<i32>::new((2, 2)).unwrap().into_raw()]);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        pool.take(|_| panic!("image predicate panics"));
+    }));
+    assert!(result.is_err());
+    assert!(pool.take(|_| true).is_some());
+    assert!(pool.take(|_| true).is_none());
 }
 
 /// Validated per-group execution plan for inline parallel Modular decode.
@@ -816,8 +838,18 @@ impl FullModularImage {
     }
 
     pub fn mark_group_to_be_read(&self, section_id: usize, group: usize) {
-        let mut dry_run = self.ready_buffers_dry_run.lock().unwrap();
-        for b in self.section_buffer_indices[section_id].iter() {
+        let section = &self.section_buffer_indices[section_id];
+        // Check every index before changing either the statuses or the ready set.
+        assert!(
+            section
+                .iter()
+                .all(|&b| group < self.buffer_info[b].buffer_grid.len())
+        );
+        let mut dry_run = self
+            .ready_buffers_dry_run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for b in section {
             self.buffer_info[*b].buffer_grid[group].set_status(BUFFER_STATUS_FINAL_RENDER);
             dry_run.insert((*b, group));
         }
@@ -829,7 +861,11 @@ impl FullModularImage {
     /// `process_output(false)` (asserts dry_run set is empty).
     #[cfg(feature = "threads")]
     pub fn drain_dry_run_to_ready(&mut self) {
-        let dry = std::mem::take(&mut *self.ready_buffers_dry_run.lock().unwrap());
+        let dry = self
+            .ready_buffers_dry_run
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dry = std::mem::take(dry);
         self.ready_buffers.extend(dry);
     }
 
@@ -837,7 +873,10 @@ impl FullModularImage {
     /// and rendered directly via [`Self::decode_group_inline`].
     #[cfg(feature = "threads")]
     pub fn clear_ready_buffers(&mut self) {
-        self.ready_buffers_dry_run.lock().unwrap().clear();
+        self.ready_buffers_dry_run
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.ready_buffers.clear();
     }
 
@@ -1203,7 +1242,12 @@ impl FullModularImage {
         br: &mut BitReader,
         memory_tracker: &MemoryTracker,
     ) -> Result<()> {
-        let mut scratch = self.scratch_pool.lock().unwrap().pop().unwrap_or_default();
+        let mut scratch = self
+            .scratch_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default();
         let res = self.read_stream_with_scratch(
             stream,
             frame_header,
@@ -1212,7 +1256,10 @@ impl FullModularImage {
             memory_tracker,
             &mut scratch,
         );
-        self.scratch_pool.lock().unwrap().push(scratch);
+        self.scratch_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(scratch);
         res
     }
 
@@ -1407,10 +1454,14 @@ impl FullModularImage {
         let mut to_process_by_layer = BTreeMap::<usize, BTreeMap<usize, bool>>::new();
         let mut buffers_to_output = vec![];
 
+        let ready_dry_run = self
+            .ready_buffers_dry_run
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         let ready_buffers = if dry_run {
-            std::mem::take(&mut *self.ready_buffers_dry_run.lock().unwrap())
+            std::mem::take(ready_dry_run)
         } else {
-            assert!(self.ready_buffers_dry_run.lock().unwrap().is_empty());
+            assert!(ready_dry_run.is_empty());
             std::mem::take(&mut self.ready_buffers)
         };
 
