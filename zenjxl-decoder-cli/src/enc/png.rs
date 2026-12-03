@@ -210,7 +210,8 @@ pub fn to_png<Writer: Write>(
             total_channels: color_type.samples_per_pixel() as u8,
             alpha,
         },
-    );
+    )
+    .map_err(|e| eyre!("PNG pixel format: {e}"))?;
     let row_bytes = width * layout.bytes_per_pixel();
     let meta = colour_metadata(&image_data.output_profile)?;
     let (w, h) = (
