@@ -384,6 +384,7 @@ mod tests {
         }
     }
 
+    #[cfg(panic = "unwind")]
     #[test]
     fn panicking_transformer_is_discarded() {
         use std::panic::{AssertUnwindSafe, catch_unwind};

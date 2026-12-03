@@ -332,7 +332,7 @@ impl std::fmt::Debug for RecyclePool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, panic = "unwind"))]
 #[test]
 fn recycle_pool_keeps_images_after_predicate_unwinds() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
