@@ -18,11 +18,11 @@ tracing-subscriber = { version = "0.3.23", features = [
 lcms2 = { version = "6.3.0", features=["static"] }
 bytemuck = "1.25.2"
 half = "2.7.1"
-# PNG/APNG output. zenpng's zenpixels-0.5 branch encodes 8/16-bit gray, gray+alpha,
-# RGB and RGBA stills and APNG frames without reducing samples. Pinned by commit
-# until that branch is released; the workspace root patches its dependencies.
-zenpng = { git = "https://github.com/imazen/zenpng", rev = "a25ffa82da11610e86c869529fed3c12cc9ec613", default-features = false }
-zencodec = ">=0.3.0, <0.5.0"
+# PNG/APNG output. zenpng encodes 8/16-bit gray, gray+alpha, RGB and RGBA
+# stills and APNG frames without reducing samples. Pinned by commit until
+# released; the workspace root patches its dependencies.
+zenpng = { git = "https://github.com/imazen/zenpng", rev = "e8211bbee2abb87b90761725fdbb2884012a4ad8", default-features = false }
+zencodec = ">=0.2.0, <0.3.0"
 zenpixels = { version = ">=0.5.0, <0.6.0", default-features = false }
 exr = { version = "1.74.3", optional = true }
 color-eyre = "0.6.5"
