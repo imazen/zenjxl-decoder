@@ -1,10 +1,19 @@
 <!-- GENERATED FROM README.md by zenutils gen-readme-crates.sh — DO NOT EDIT. -->
 
-# zenjxl-decoder
+# <img src="https://raw.githubusercontent.com/imazen/zenjxl-decoder/main/assets/icon.svg" width="32" height="32" align="absmiddle" alt=""> zenjxl-decoder
+
+
+<a href="#license--support">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://www.imazen.io/badges/zenjxl-decoder-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://www.imazen.io/badges/zenjxl-decoder-light.svg">
+    <img alt="Imazen-Supported zenjxl-decoder spec plate" src="https://www.imazen.io/badges/zenjxl-decoder.svg">
+  </picture>
+</a>
 
 A pure-Rust **JPEG XL decoder** (ISO/IEC 18181), built for decoding untrusted bytes in a server. `#![forbid(unsafe_code)]` by default, with multi-architecture SIMD (SSE4.2/AVX2/AVX-512/NEON/WASM128) dispatched at runtime through the safe [`archmage`](https://crates.io/crates/archmage) layer.
 
-`zenjxl-decoder` is a fork of the upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs) reference decoder, which in turn tracks the C++ [`libjxl`](https://github.com/libjxl/libjxl) implementation. Upstream remains the source of truth for codec behaviour; this fork adds what a production service needs on top — enforced resource limits, cooperative cancellation, parallel decode, fallible allocation, and a handful of bug fixes that have been contributed back upstream. Maintained by [Lilith River](https://github.com/lilith) at [Imazen](https://github.com/imazen).
+`zenjxl-decoder` is a fork of the upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs) reference decoder, which in turn tracks the C++ [`libjxl`](https://github.com/libjxl/libjxl) implementation. Upstream remains the source of truth for codec behaviour. This fork extends that foundation with enforced resource limits, cooperative cancellation, parallel decode, fallible allocation, and bug fixes contributed back upstream. Maintained by [Lilith River](https://github.com/lilith) at [Imazen](https://github.com/imazen).
 
 The Rust lib name is `zenjxl_decoder`, so you `use zenjxl_decoder::...` in code. Found a conformant JXL file that decodes incorrectly (or not at all)? [Open an issue](https://github.com/imazen/zenjxl-decoder/issues/new).
 
@@ -37,8 +46,8 @@ Need only the dimensions? [`read_header(&data)`](https://docs.rs/zenjxl-decoder/
 
 ## Decoding untrusted input
 
-The default enforces Level 5. Some 16-bit and HDR streams declare that they
-need 32-bit Modular buffers and require Level 10. Select it explicitly with
+The default enforces Level 5. CMYK streams with a Black channel and streams
+that declare 32-bit Modular buffers require Level 10. Select it explicitly with
 `options.limits.max_codestream_level = JxlCodestreamLevel::Level10`
 (or CLI `--allow-level10`); caller memory and pixel limits still apply.
 
@@ -64,6 +73,12 @@ let image = decode_with(&data, options)?;
 
 ### Resource limits
 
+These caller-configurable caps also combine with the selected conformance
+level: default Level 5 accepts at most four extra channels and eight transforms
+per modular list, with nonzero animation durations of at least 1/120 second.
+Level 10 accepts at most 256 extra channels and 512 transforms per list,
+without the Level 5 duration floor.
+
 | Limit | Default | Restrictive |
 |-------|---------|-------------|
 | `max_pixels` | 2^28 (~256M) | 120M |
@@ -75,7 +90,7 @@ let image = decode_with(&data, options)?;
 | `max_reference_frames` | 4 | 2 |
 | `max_memory_bytes` | 4 GB (2 GB on 32-bit) | 1 GB |
 
-`JxlDecoderLimits` is also `#[non_exhaustive]`: start from `default()`, `restrictive()`, or `unlimited()` (every field `None` — **trusted input only**) and override individual fields with the `with_*` setters. Exceeding any limit returns `Error::LimitExceeded { resource, actual, limit }` — never a panic. The `resource` string is one of `pixels`, `memory_bytes`, `icc_size`, `icc_amplification`, `extra_channels`, `reference_frames`.
+`JxlDecoderLimits` is also `#[non_exhaustive]`: start from `default()`, `restrictive()`, or `unlimited()` (caller resource caps disabled, Level 10 format bounds retained — **trusted input only**) and override individual fields with the `with_*` setters. Limit failures return errors, including `Error::LimitExceeded { resource, actual, limit }`. Examples of `resource` names include `pixels`, `memory_bytes`, `icc_size`, `icc_amplification`, `extra_channels`, `reference_frames`, `modular transforms`, `frame rate`.
 
 ### Cancellation
 
@@ -152,7 +167,7 @@ To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with
 | `all-simd` | ✅ | All SIMD backends, dispatched at runtime via [`archmage`](https://crates.io/crates/archmage) |
 | `sse42` / `avx` / `avx512` / `neon` / `wasm128` | — | Individual SIMD targets |
 | `threads` | — | Rayon-based parallel group decode and render |
-| `cms` | — | [`moxcms`](https://crates.io/crates/moxcms) ICC-profile color transforms (required for CMYK input) |
+| `cms` | — | [`moxcms`](https://crates.io/crates/moxcms) optional ICC-profile color transforms; custom CMS backends and raw CMYK do not require this feature |
 | `jpeg` | — | Lossless JPEG reconstruction from JXL containers (pulls in `brotli`) |
 | `allow-unsafe` | — | Opt into a small set of `unsafe` fast paths guarded by safe fallbacks (the default build is `#![forbid(unsafe_code)]`) |
 
@@ -202,34 +217,29 @@ Against [codec-corpus](https://github.com/imazen/codec-corpus) (184 JXL files wi
 
 [jxl-encoder](https://github.com/imazen/jxl-encoder) — a multithreaded JPEG XL encoder in Rust, also by Imazen.
 
-## License
+## License & Support
+**Imazen-Supported:** Tier 2 — Active Development · **API (Semver):** Evolving
+
+Sustainably maintained by [Imazen](https://www.imazen.io). Our business, for the last 15 years, has been entirely focused on providing reliable OSS libraries, tools, and imaging servers to developers. Need our dual-licensed `zen*` codecs or imaging servers in closed-source or SaaS projects? One [All Products Pack](https://www.imazen.io/pricing) commercial-permissive license covers all of them (starting at $1 for qualifying startups/OSS).
 
 BSD-3-Clause, matching upstream `jxl-rs`. See [LICENSE](https://github.com/imazen/zenjxl-decoder/blob/main/LICENSE).
 
 This is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs) (BSD-3-Clause). We'd rather contribute back than maintain a parallel codebase, and are happy to release these improvements under the original BSD-3-Clause license if upstream takes over maintaining them. Open an issue or reach out.
 
-## Image tech I maintain
+## Part of the Imazen Ecosystem
 
 | | |
 |:--|:--|
-| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · **zenjxl-decoder** · [jxl-encoder] · [zenbitmaps] · [heic] · [zentiff] · [zenpdf] · [zensvg] · [zenjp2] · [zenraw] · [ultrahdr] |
-| Codec internals | [zenrav1e] · [rav1d-safe] · [zenravif] · [zenavif-parse] · [zenavif-serialize] |
-| Compression | [zenflate] · [zenzop] · [zenzstd] |
-| Processing | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] |
-| Pixels & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] |
-| Pipeline & framework | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zentract] |
-| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [zenmetrics] · [resamplescope-rs] |
-| Pickers & ML | [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] |
-| Test corpora | [codec-corpus] · [imazen-26] |
-| Products | [Imageflow] image engine ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) |
+| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · **zenjxl-decoder** · [jxl-encoder] · [zenbitmaps] · [zentiff] · [ultrahdr] |
+| Internals & compression | [rav1d-safe] · [zenavif-parse] · [zenavif-serialize] · [zenav1-svt] · [zenflate] · [zenzstd] · [zenhash] |
+| Processing & color | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · [zentone] · [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] · [zenyuv] · [lcms] |
+| Pipeline, metrics & ML | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zensim] · [zensim-regress] · [fast-ssim2] · [butteraugli] · [zenanalyze] · [zenpredict] · [zenpicker] · [zenanalyze-api] · [imazen-26] |
+| Rust foundations | [archmage] · [magetypes] · [magemath] · [enough] · [how-far] · [how-far-really] · [whereat] · [zenbench] · [winarm-cpufeatures] · [cargo-copter] · [cargo-read] |
+| Products & catalog | [Imageflow] ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) · [All 80+ crates & support tiers](https://www.imazen.io/open-source) · [All Products Pack](https://www.imazen.io/pricing) |
 
-<sub>¹ pure-Rust, `#![forbid(unsafe_code)]` codecs, as of 2026</sub>
+<sub>¹ 100% safe, pure-Rust codecs</sub>
 
-### General Rust awesomeness
-
-[zenbench] · [archmage] · [magetypes] · [enough] · [whereat] · [cargo-copter] · [zenutils]
-
-[Open source](https://www.imazen.io/open-source) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
+[Imazen Open Source](https://www.imazen.io/open-source) · [All Products Pack ($1+)](https://www.imazen.io/pricing) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 
 [zenjpeg]: https://github.com/imazen/zenjpeg
 [zenpng]: https://github.com/imazen/zenpng
@@ -239,21 +249,15 @@ This is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs) (BSD-3-Claus
 [zenjxl]: https://github.com/imazen/zenjxl
 [jxl-encoder]: https://github.com/imazen/jxl-encoder
 [zenbitmaps]: https://github.com/imazen/zenbitmaps
-[heic]: https://github.com/imazen/heic
 [zentiff]: https://github.com/imazen/zenextras
-[zenpdf]: https://github.com/imazen/zenextras
-[zensvg]: https://github.com/imazen/zenextras
-[zenjp2]: https://github.com/imazen/zenextras
-[zenraw]: https://github.com/imazen/zenraw
 [ultrahdr]: https://github.com/imazen/ultrahdr
-[zenrav1e]: https://github.com/imazen/zenrav1e
 [rav1d-safe]: https://github.com/imazen/rav1d-safe
-[zenravif]: https://github.com/imazen/cavif-rs
 [zenavif-parse]: https://github.com/imazen/zenavif
 [zenavif-serialize]: https://github.com/imazen/zenavif
+[zenav1-svt]: https://github.com/imazen/zenav1-svt
 [zenflate]: https://github.com/imazen/zenflate
-[zenzop]: https://github.com/imazen/zenzop
 [zenzstd]: https://github.com/imazen/zenzstd
+[zenhash]: https://github.com/imazen/zenhash
 [zenresize]: https://github.com/imazen/zenresize
 [zenquant]: https://github.com/imazen/zenquant
 [zenblend]: https://github.com/imazen/zenblend
@@ -265,31 +269,33 @@ This is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs) (BSD-3-Claus
 [linear-srgb]: https://github.com/imazen/linear-srgb
 [garb]: https://github.com/imazen/garb
 [zenyuv]: https://github.com/imazen/zenjpeg
+[lcms]: https://github.com/imazen/lcms
 [zenpipe]: https://github.com/imazen/zenpipe
 [zencodec]: https://github.com/imazen/zencodec
 [zencodecs]: https://github.com/imazen/zenpipe
 [zenlayout]: https://github.com/imazen/zenpipe
 [zennode]: https://github.com/imazen/zennode
 [zenwasm]: https://github.com/imazen/zenwasm
-[zentract]: https://github.com/imazen/zentract
 [zensim]: https://github.com/imazen/zensim
+[zensim-regress]: https://github.com/imazen/zensim
 [fast-ssim2]: https://github.com/imazen/fast-ssim2
 [butteraugli]: https://github.com/imazen/butteraugli
-[zenmetrics]: https://github.com/imazen/zenmetrics
-[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
 [zenanalyze]: https://github.com/imazen/zenanalyze
 [zenpredict]: https://github.com/imazen/zenanalyze
 [zenpicker]: https://github.com/imazen/zenanalyze
 [zenanalyze-api]: https://github.com/imazen/zenanalyze
-[codec-corpus]: https://github.com/imazen/codec-corpus
 [imazen-26]: https://github.com/imazen/imazen-26
-[zenbench]: https://github.com/imazen/zenbench
 [archmage]: https://github.com/imazen/archmage
 [magetypes]: https://github.com/imazen/archmage
+[magemath]: https://github.com/imazen/archmage
 [enough]: https://github.com/imazen/enough
+[how-far]: https://github.com/imazen/how-far
+[how-far-really]: https://github.com/imazen/how-far
 [whereat]: https://github.com/lilith/whereat
+[zenbench]: https://github.com/imazen/zenbench
+[winarm-cpufeatures]: https://github.com/imazen/winarm-cpufeatures
 [cargo-copter]: https://github.com/imazen/cargo-copter
-[zenutils]: https://github.com/imazen/zenutils
+[cargo-read]: https://github.com/imazen/cargo-read
 [Imageflow]: https://github.com/imazen/imageflow
 [Imageflow Server]: https://github.com/imazen/imageflow-dotnet-server
 [ImageResizer]: https://github.com/imazen/resizer
