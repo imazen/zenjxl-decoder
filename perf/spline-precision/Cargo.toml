@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-zenbench = "0.1.11"
+zenbench = "0.1.12"
 candidate = { package = "zenjxl-decoder", path = "../../zenjxl-decoder", default-features = false }
 baseline = { package = "zenjxl-decoder", git = "https://github.com/imazen/zenjxl-decoder", rev = "6d060afb26462780c3690c771d7d3674dbd23ebf", default-features = false }
 
