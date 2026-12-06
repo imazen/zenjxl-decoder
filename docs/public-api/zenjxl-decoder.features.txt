@@ -13,7 +13,7 @@
 #   free functions                              5
 #   inherent methods                            5
 #   enum variants                               2
-#   trait roster entries (type × trait)         3
+#   trait roster entries (type × trait)         5
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
@@ -36,7 +36,7 @@ pub fn reconstruct_jpeg_with(&[u8], api::JxlDecoderOptions) -> api::Result<core:
 
 ## trait impls (1 types)
 
-api::MoxCms: Clone, Default, api::JxlCms
+api::MoxCms: Clone, Default, Forget, Move, api::JxlCms
 
 ## auto traits
 

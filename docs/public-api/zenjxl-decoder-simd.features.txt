@@ -11,7 +11,7 @@
 #
 #   pub types (struct/enum/trait/alias)         3
 #   inherent methods                            8
-#   trait roster entries (type × trait)        12
+#   trait roster entries (type × trait)        18
 #   auto-trait-complete types                   3
 #
 # per-module pub lines:
@@ -33,9 +33,9 @@ pub fn Sse42Descriptor::token(&self) -> archmage::tokens::generated::x86::X64V2T
 
 ## trait impls (3 types)
 
-Avx512Descriptor: Clone, Copy, Debug, SimdDescriptor
-AvxDescriptor: Clone, Copy, Debug, SimdDescriptor
-Sse42Descriptor: Clone, Copy, Debug, SimdDescriptor
+Avx512Descriptor: Clone, Copy, Debug, Forget, Move, SimdDescriptor
+AvxDescriptor: Clone, Copy, Debug, Forget, Move, SimdDescriptor
+Sse42Descriptor: Clone, Copy, Debug, Forget, Move, SimdDescriptor
 
 ## auto traits
 
