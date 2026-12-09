@@ -206,10 +206,7 @@ pub fn to_png<Writer: Write>(
     let (layout, alpha) = sample_layout(color_type, sixteen)?;
     let format = PixelFormat::new(
         layout,
-        ColorSpace::Untagged {
-            total_channels: color_type.samples_per_pixel() as u8,
-            alpha,
-        },
+        ColorSpace::untagged(color_type.samples_per_pixel() as u8, alpha),
     )
     .map_err(|e| eyre!("PNG pixel format: {e}"))?;
     let row_bytes = width * layout.bytes_per_pixel();

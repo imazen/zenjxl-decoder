@@ -21,7 +21,7 @@ half = "2.7.1"
 # PNG/APNG output. zenpng encodes 8/16-bit gray, gray+alpha, RGB and RGBA
 # stills and APNG frames without reducing samples. Pinned by commit until
 # released; the workspace root patches its dependencies.
-zenpng = { git = "https://github.com/imazen/zenpng", rev = "f4503a696431177fd38c9300b37b538dc2a0f029", default-features = false }
+zenpng = { git = "https://github.com/imazen/zenpng", rev = "5abbf4a873c3b1a6c6463e92d35be234e3ce876f", default-features = false }
 zencodec = ">=0.2.0, <0.3.0"
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
 exr = { version = "1.74.3", optional = true }
