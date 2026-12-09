@@ -21,7 +21,7 @@ The Rust lib name is `zenjxl_decoder`, so you `use zenjxl_decoder::...` in code.
 
 ```toml
 [dependencies]
-zenjxl-decoder = "0.3.10"
+zenjxl-decoder = "0.4.0"
 ```
 
 ```rust
@@ -148,7 +148,7 @@ The `threads` feature (on by default in the bundled `zenjxl-decoder-cli`) parall
 
 ```toml
 [dependencies]
-zenjxl-decoder = { version = "0.3.10", features = ["threads"] }
+zenjxl-decoder = { version = "0.4.0", features = ["threads"] }
 ```
 
 To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with_parallel(false)`.
