@@ -1,5 +1,15 @@
 # Decoder investigation notes
 
+## Resolved: native JPEG XL local layers (2026-12-06)
+
+With coalescing disabled, the decoder exposes regular local F32 layers from
+the pre-composition render stage. It retains composed references for
+sequential replay and reports local geometry even beyond the canvas. Native
+CMYK retains its source profile and black channel. Unsupported transforms,
+representations, progressive flush and visible-frame seeks return typed
+errors. Header work remains subject to the selected level and the caller's
+existing frame-header budget, including previews and replay.
+
 ## Known Bugs: inverse Modular squeeze wide intermediates (resolved 2026-11-30)
 
 The inverse squeeze kernel formerly wrapped `residual + tendency` to i32

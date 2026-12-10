@@ -16,7 +16,7 @@
 #   pub macros                                  5
 #   free functions                             10
 #   inherent methods                           80
-#   trait roster entries (type × trait)        20
+#   trait roster entries (type × trait)        24
 #   auto-trait-complete types                   2
 #
 # per-module pub lines:
@@ -162,8 +162,8 @@ core::num::wrapping::Wrapping<i32>: I32SimdVec
 core::num::wrapping::Wrapping<u32>: U32SimdVec
 f32: F32SimdVec, From<float16::f16>
 f64: From<float16::f16>
-float16::f16: Clone, Copy, Debug, Default, Display, Eq, Hash, PartialEq
-scalar::ScalarDescriptor: Clone, Copy, Debug, SimdDescriptor
+float16::f16: Clone, Copy, Debug, Default, Display, Eq, Forget, Hash, Move, PartialEq
+scalar::ScalarDescriptor: Clone, Copy, Debug, Forget, Move, SimdDescriptor
 u16: U16SimdVec
 u8: U8SimdVec
 

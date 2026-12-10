@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 740 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,cms,jpeg,moxcms,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 749 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,cms,jpeg,moxcms,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 113 lines (127 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -17,17 +17,17 @@
 #   free functions                             10
 #   inherent methods                          215
 #   struct fields                             152
-#   enum variants                             227
+#   enum variants                             229
 #   re-exports                                  3
-#   trait roster entries (type × trait)       182
+#   trait roster entries (type × trait)       286
 #   auto-trait-complete types                  42
 #   auto-trait exceptions                      10
 #
 # per-module pub lines:
 #   (root)                            9
-#   api                             664
+#   api                             666
 
-## items (669 lines)
+## items (671 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -76,7 +76,7 @@ pub api::Error::FloatNaNOrInf
 pub api::Error::HFBlockOutOfBounds
 pub api::Error::HfQuantFactorTooSmall(f32)
 pub api::Error::ICCOutputNoCMS
-pub api::Error::IOError(std::io::error::Error)
+pub api::Error::IOError(core::io::error::Error)
 pub api::Error::IccEndOfStream
 pub api::Error::IccInvalidTagString(alloc::string::String)
 pub api::Error::IccInvalidWhitePoint(f32, f32, alloc::string::String)
@@ -203,6 +203,8 @@ pub api::Error::TreeMultiplierTooLarge(u32, u32)
 pub api::Error::TreeSplitOnEmptyRange(u8, i32, i32, i32)
 pub api::Error::TreeTooLarge(usize, usize)
 pub api::Error::TreeTooTall(usize, usize)
+pub api::Error::UncoalescedOutputRequirement(&'static str)
+pub api::Error::UncoalescedOutputUnsupported
 pub api::Error::UnexpectedCodestreamBoxEnd
 pub api::Error::UnexpectedLz77Repeat
 pub api::Error::WrongBufferCount(usize, usize)
@@ -539,7 +541,7 @@ pub api::JxlDecoderOptions::reject_progressive: bool
 pub api::JxlDecoderOptions::render_spot_colors: bool
 pub api::JxlDecoderOptions::scan_frames_only: bool
 pub api::JxlDecoderOptions::skip_preview: bool
-pub api::JxlDecoderOptions::stop: alloc::sync::Arc<dyn enough::Stop>
+pub api::JxlDecoderOptions::stop: alloc::rcs::arc::Arc<dyn enough::Stop>
 pub fn api::JxlDecoderOptions::with_adjust_orientation(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_cms(self, alloc::boxed::Box<dyn api::JxlCms>) -> Self
 pub fn api::JxlDecoderOptions::with_coalescing(self, bool) -> Self
@@ -554,7 +556,7 @@ pub fn api::JxlDecoderOptions::with_reject_progressive(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_render_spot_colors(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_scan_frames_only(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_skip_preview(self, bool) -> Self
-pub fn api::JxlDecoderOptions::with_stop(self, alloc::sync::Arc<dyn enough::Stop>) -> Self
+pub fn api::JxlDecoderOptions::with_stop(self, alloc::rcs::arc::Arc<dyn enough::Stop>) -> Self
 pub struct api::JxlExtraChannel
 pub api::JxlExtraChannel::alpha_associated: bool
 pub api::JxlExtraChannel::bits_per_sample: u32
@@ -682,9 +684,9 @@ pub const api::ImageDataType::DATA_TYPE_ID: api::DataTypeTag
 pub fn api::ImageDataType::from_f64(f64) -> Self
 pub fn api::ImageDataType::to_f64(self) -> f64
 pub trait api::JxlBitstreamInput
-pub fn api::JxlBitstreamInput::available_bytes(&mut self) -> core::result::Result<usize, std::io::error::Error>
-pub fn api::JxlBitstreamInput::read(&mut self, &mut [core::io::io_slice::IoSliceMut<'_>]) -> core::result::Result<usize, std::io::error::Error>
-pub fn api::JxlBitstreamInput::skip(&mut self, usize) -> core::result::Result<usize, std::io::error::Error>
+pub fn api::JxlBitstreamInput::available_bytes(&mut self) -> core::result::Result<usize, core::io::error::Error>
+pub fn api::JxlBitstreamInput::read(&mut self, &mut [core::io::io_slice::IoSliceMut<'_>]) -> core::result::Result<usize, core::io::error::Error>
+pub fn api::JxlBitstreamInput::skip(&mut self, usize) -> core::result::Result<usize, core::io::error::Error>
 pub trait api::JxlCms: core::marker::Send
 pub fn api::JxlCms::initialize_transforms(&self, usize, usize, api::JxlColorProfile, api::JxlColorProfile, f32) -> api::Result<(usize, alloc::vec::Vec<alloc::boxed::Box<(dyn api::JxlCmsTransformer + core::marker::Send + core::marker::Sync)>>)>
 pub trait api::JxlCmsTransformer
@@ -699,65 +701,72 @@ pub fn decode_with(&[u8], api::JxlDecoderOptions) -> api::Result<api::JxlImage, 
 pub fn read_header(&[u8]) -> api::Result<api::JxlImageInfo> [also: api]
 pub fn read_header_with(&[u8], api::JxlDecoderLimits) -> api::Result<api::JxlImageInfo> [also: api]
 
-## trait impls (60 types)
+## trait impls (67 types)
 
 &[u8]: api::JxlBitstreamInput
-api::DataTypeTag: Clone, Copy, Debug, Eq, PartialEq
-api::Endianness: Clone, Copy, Debug, Eq, PartialEq
-api::Error: Debug, Display, Error, From<alloc::collections::TryReserveError>, From<enough::reason::StopReason>, From<std::io::error::Error>
-api::ErrorClass: Clone, Copy, Debug, Eq, Hash, PartialEq
-api::ExtraChannel: Clone, Copy, Debug, Eq, PartialEq, num_traits::cast::FromPrimitive
-api::FrameIndexBox: Clone, Debug, Eq, PartialEq
-api::FrameIndexEntry: Clone, Debug, Eq, PartialEq
-api::GainMapBundle: Clone, Debug, Eq, PartialEq
-api::Image<T>: Debug
+alloc::io::buffered::bufreader::BufReader<R>: api::JxlBitstreamInput
+api::DataTypeTag: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+api::Endianness: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+api::Error: Debug, Display, Error, Forget, From<alloc::collections::TryReserveError>, From<core::io::error::Error>, From<enough::reason::StopReason>, Move
+api::ErrorClass: Clone, Copy, Debug, Eq, Forget, Hash, Move, PartialEq
+api::ExtraChannel: Clone, Copy, Debug, Eq, Forget, Move, PartialEq, num_traits::cast::FromPrimitive
+api::FrameIndexBox: Clone, Debug, Eq, Forget, Move, PartialEq
+api::FrameIndexEntry: Clone, Debug, Eq, Forget, Move, PartialEq
+api::GainMapBundle: Clone, Debug, Eq, Forget, Move, PartialEq
+api::Image<T>: Debug, Forget, Move
 api::ImageRect<'_, T>: Debug
-api::ImageRect<'a, T>: Clone, Copy
+api::ImageRect<'a, T>: Clone, Copy, Forget, Move
 api::ImageRectMut<'_, T>: Debug
-api::JxlAnimation: Clone, Debug, Eq, PartialEq
-api::JxlBasicInfo: Clone
-api::JxlBitDepth: Clone, Debug, Eq, PartialEq
-api::JxlCodestreamLevel: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
-api::JxlColorEncoding: Clone, Debug, Display, PartialEq
-api::JxlColorProfile: Clone, Debug, Display, PartialEq
-api::JxlColorType: Clone, Copy, Debug, Eq, PartialEq
-api::JxlDataFormat: Clone, Copy, Debug, Eq, PartialEq
-api::JxlDecoderLimits: Clone, Debug, Default
-api::JxlDecoderOptions: Default
-api::JxlExtraChannel: Clone, Debug, Eq, PartialEq
-api::JxlExtraChannelDetails: Clone, Debug, PartialEq
-api::JxlFrameHeader: Clone, Debug
-api::JxlLayerBlend: Clone, Debug, Eq, PartialEq
-api::JxlLayerBlendMode: Clone, Copy, Debug, Eq, PartialEq
-api::JxlLayerInfo: Clone, Debug, Eq, PartialEq
+api::ImageRectMut<'a, T>: Forget, Move
+api::JxlAnimation: Clone, Debug, Eq, Forget, Move, PartialEq
+api::JxlBasicInfo: Clone, Forget, Move
+api::JxlBitDepth: Clone, Debug, Eq, Forget, Move, PartialEq
+api::JxlCodestreamLevel: Clone, Copy, Debug, Default, Eq, Forget, Hash, Move, PartialEq
+api::JxlColorEncoding: Clone, Debug, Display, Forget, Move, PartialEq
+api::JxlColorProfile: Clone, Debug, Display, Forget, Move, PartialEq
+api::JxlColorType: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+api::JxlDataFormat: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+api::JxlDecoder<State>: Forget, Move
+api::JxlDecoderInner: Forget, Move
+api::JxlDecoderLimits: Clone, Debug, Default, Forget, Move
+api::JxlDecoderOptions: Default, Forget, Move
+api::JxlExtraChannel: Clone, Debug, Eq, Forget, Move, PartialEq
+api::JxlExtraChannelDetails: Clone, Debug, Forget, Move, PartialEq
+api::JxlFrameHeader: Clone, Debug, Forget, Move
+api::JxlImage: Forget, Move
+api::JxlImageInfo: Forget, Move
+api::JxlLayerBlend: Clone, Debug, Eq, Forget, Move, PartialEq
+api::JxlLayerBlendMode: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+api::JxlLayerInfo: Clone, Debug, Eq, Forget, Move, PartialEq
 api::JxlOutputBuffer<'_>: Debug
-api::JxlPixelFormat: Clone, Debug, Eq, PartialEq
-api::JxlPrimaries: Clone, Debug, Display, PartialEq
-api::JxlSignatureType: Debug, PartialEq
-api::JxlTransferFunction: Clone, Debug, Display, PartialEq
-api::JxlWhitePoint: Clone, Debug, Display, PartialEq
-api::Orientation: Clone, Copy, Debug, PartialEq, num_traits::cast::FromPrimitive
-api::OwnedRawImage: Debug, Drop
-api::Point: Add, Clone, Copy, Debug, Default, Div<f32>, Mul<f32>, PartialEq, Sub
-api::ProcessingResult<T, U>: Debug, PartialEq
+api::JxlOutputBuffer<'a>: Forget, Move
+api::JxlPixelFormat: Clone, Debug, Eq, Forget, Move, PartialEq
+api::JxlPrimaries: Clone, Debug, Display, Forget, Move, PartialEq
+api::JxlSignatureType: Debug, Forget, Move, PartialEq
+api::JxlTransferFunction: Clone, Debug, Display, Forget, Move, PartialEq
+api::JxlWhitePoint: Clone, Debug, Display, Forget, Move, PartialEq
+api::Orientation: Clone, Copy, Debug, Forget, Move, PartialEq, num_traits::cast::FromPrimitive
+api::OwnedRawImage: Debug, Drop, Forget, Move
+api::Point: Add, Clone, Copy, Debug, Default, Div<f32>, Forget, Move, Mul<f32>, PartialEq, Sub
+api::ProcessingResult<T, U>: Debug, Forget, Move, PartialEq
 api::RawImageRect<'_>: Debug
-api::RawImageRect<'a>: Clone, Copy
+api::RawImageRect<'a>: Clone, Copy, Forget, Move
 api::RawImageRectMut<'_>: Debug
-api::Rect: Clone, Copy, Debug
-api::RenderingIntent: Clone, Copy, Debug, Display, PartialEq, num_traits::cast::FromPrimitive
-api::ToneMapping: Clone
-api::VardctQuantizer: Clone, Copy, Debug, Eq, PartialEq
-api::VisibleFrameInfo: Clone, Debug, PartialEq
-api::VisibleFrameSeekTarget: Clone, Copy, Debug, Eq, PartialEq
-api::states::Initialized: api::states::JxlState
-api::states::WithFrameInfo: api::states::JxlState
-api::states::WithImageInfo: api::states::JxlState
+api::RawImageRectMut<'a>: Forget, Move
+api::Rect: Clone, Copy, Debug, Forget, Move
+api::RenderingIntent: Clone, Copy, Debug, Display, Forget, Move, PartialEq, num_traits::cast::FromPrimitive
+api::ToneMapping: Clone, Forget, Move
+api::VardctQuantizer: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+api::VisibleFrameInfo: Clone, Debug, Forget, Move, PartialEq
+api::VisibleFrameSeekTarget: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+api::states::Initialized: Forget, Move, api::states::JxlState
+api::states::WithFrameInfo: Forget, Move, api::states::JxlState
+api::states::WithImageInfo: Forget, Move, api::states::JxlState
 f32: api::ImageDataType
 f64: api::ImageDataType
 i16: api::ImageDataType
 i32: api::ImageDataType
 i8: api::ImageDataType
-std::io::buffered::bufreader::BufReader<R>: api::JxlBitstreamInput
 u16: api::ImageDataType
 u32: api::ImageDataType
 u8: api::ImageDataType
@@ -766,10 +775,10 @@ u8: api::ImageDataType
 
 42 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 api::Error: !RefUnwindSafe !UnwindSafe
-api::Image<T>: !RefUnwindSafe !Unpin !UnwindSafe
-api::ImageRect<'a, T>: !RefUnwindSafe !Unpin !UnwindSafe
-api::ImageRectMut<'a, T>: !RefUnwindSafe !Unpin !UnwindSafe
-api::JxlDecoder<State>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+api::Image<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+api::ImageRect<'a, T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+api::ImageRectMut<'a, T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+api::JxlDecoder<State>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 api::JxlDecoderInner: !Freeze !RefUnwindSafe !Sync !UnwindSafe
 api::JxlDecoderOptions: !RefUnwindSafe !Sync !UnwindSafe
 api::JxlOutputBuffer<'a>: !UnwindSafe
