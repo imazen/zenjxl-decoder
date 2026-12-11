@@ -10,6 +10,22 @@ results) for the 2026-08-22 audit lives in
 [`upstream-audit-2026-08-22.md`](upstream-audit-2026-08-22.md). The tools
 used are in [`scripts/upstream-audit/`](../scripts/upstream-audit/README.md).
 
+## Upstream audit — 2026-12-10 (through `7fae9ff8`)
+
+Audited `libjxl/jxl-rs` `main` through `7fae9ff8` (2026-12-09) ahead of `0.4.0`:
+
+| Upstream commit | Summary | Status in `zenjxl-decoder` |
+|---|---|---|
+| `1a5b5d31` | Fix O(k²) dictionary scan in `perform_blending` no-blending fast path | **Ported** (`cc2288a8`, with `test_none_reads_only_its_extra_channels`) |
+| `36e789de` | Reject `ExtraChannel::Reserved0..=Reserved7`; check TOC permutation ANS final state | **Ported** (`cc2288a8`, TOC ANS check already present; added `rejects_reserved_extra_channel_types`) |
+| `a86e738a` | Decode header `String` names as UTF-8 (`from_utf8_lossy`) | **Ported** (`cc2288a8`, with `header_string_reads_utf8_names`) |
+| `ae0e74a3` | Allow `ColorSpace::Unknown` when `want_icc == true` | **Ported** (`cc2288a8`, with `test_icc_with_unknown_color_space`) |
+| `06ed615e` | Add `ExtendToImageDimensionsStage` for cropped post-CT `ReferenceOnly` frames | **Ported** (`cc2288a8`, with `cropped_reference_only_post_ct_flush`) |
+| `7fae9ff8` | Document post-error drop/rewind contract on `flush_pixels` | **Ported** (`cc2288a8`) |
+| `0de63fe6` | Replace & recycle pending pipeline buffer when channel is re-sent | **Ported** (`66f020d6`, both `set_buffer_for_group` and `store_buffer_only`, with unit test) |
+| `08bb971f`, `595a05fc`, `d1aefecc`, `7f539c80`, `0222e5bd`, `39d94604`, `a4334410` | VarDCT nonzero overflow, f16 subnormals, non-444 LF smoothing, LZ77 0-rewind, global 1px squeeze tiles, mAB/XYZ HDR LUT | **Already present** (verified against source and fixtures `squeeze_1px_tiles_{wide,tall}.jxl` bit-exact vs `djxl v0.13.0`) |
+| `d051d226`, `3b67215d`, `b67e17c7`, `363b8541`, `52919dbe`, `91e82f7b`, `84eaf357`, `3a3cfb66`, `dcefbcf7`, `ec28da9a`, `9804f87e`, `a0ce4cf5`, `f807dd8d`, `19280a9c` | Decode performance optimizations (multi-leaf `GradientOnly` LUT, lock-free `SharedSnapshot`, `SignedSample`, bulk LZ77 copy, VarDCT zeroing/IDCT/LF-smoothing) | **Queued** in dedicated perf track (`perf/decode-swe-20261210`) |
+
 ## Regression delta — 2026-11-17
 
 ### Consolidated implementation status

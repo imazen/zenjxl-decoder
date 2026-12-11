@@ -100,7 +100,7 @@ without the Level 5 duration floor.
 
 ### Cancellation
 
-The `stop` field is an `Arc<dyn `[`enough::Stop`](https://docs.rs/enough)`>`. It defaults to `Arc::new(enough::Unstoppable)` — the no-op handle, checked periodically at no cost — which never cancels. The simplest way to *actually* cancel or time out is the ready-made [`Stopper`](https://crates.io/crates/almost-enough) shown above (`cargo add almost-enough`; both crates are at `0.4`). A cancelled decode surfaces `Error::Cancelled`, and the checks run inside the parallel closures too, so a cancel is noticed mid-batch.
+The `stop` field is an `Arc<dyn `[`enough::Stop`](https://docs.rs/enough)`>`. It defaults to `Arc::new(enough::Unstoppable)` — the no-op handle, checked periodically at no cost — which never cancels. The simplest way to *actually* cancel or time out is the ready-made [`Stopper`](https://crates.io/crates/almost-enough) shown above (`cargo add almost-enough`; both crates are at `0.4`). Explicit cancellation surfaces `Error::Cancelled`, while deadlines (`StopReason::TimedOut`) and future `StopReason` variants surface `Error::Stopped { reason }`; both map to `ErrorClass::Cancelled` via `Error::kind()` and expose their reason via `Error::stop_reason()`. Checks run inside the parallel closures too, so cancellation is noticed mid-batch.
 
 Prefer not to add a dependency? `Stop` and `StopReason` are re-exported from `zenjxl_decoder::api`, so you can implement the trait over an `AtomicBool` with no direct `enough` / `almost-enough` dependency:
 
@@ -222,6 +222,14 @@ Against [codec-corpus](https://github.com/imazen/codec-corpus) (184 JXL files wi
 ## Sister project
 
 [jxl-encoder](https://github.com/imazen/jxl-encoder) — a multithreaded JPEG XL encoder in Rust, also by Imazen.
+
+## Production Supply Chain
+
+Default builds (`#![forbid(unsafe_code)]`) depend only on pure-Rust crates:
+
+- **Imazen / Zen foundations:** [`archmage`](https://crates.io/crates/archmage), [`magetypes`](https://crates.io/crates/magetypes), [`enough`](https://crates.io/crates/enough), [`whereat`](https://crates.io/crates/whereat), plus workspace crates `zenjxl-decoder-simd` and `zenjxl-decoder-macros`.
+- **Core utilities:** `aligned-vec`, `array-init`, `atomic_refcell`, `bytemuck`, `byteorder`, `num-derive`, `num-traits`, `pastey`, `smallvec`, `thiserror`.
+- **Optional (feature-gated, off by default):** `moxcms` (`cms`), `brotli` (`jpeg`), `rayon` (`threads`), `tracing` (`tracing`).
 
 ## License & Support
 **Imazen-Supported:** Tier 2 — Active Development · **API (Semver):** Evolving

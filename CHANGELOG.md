@@ -8,6 +8,24 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
+### Breaking Changes
+
+- Removed `JxlProgressiveMode` and `JxlDecoderOptions::progressive_mode` (progressive handling now uses `reject_progressive` / `recover_partial_image`).
+- Added `JxlColorType::Cmyk` to the exhaustive `JxlColorType` enum.
+- Updated `OwnedRawImage::prefault_parallel` signature (takes `parallel: bool`) and removed `JxlBitstreamInput::unconsume`.
+- Restricted methods whose signatures exposed crate-private types (`JxlColorEncoding::from_internal`, `Image::new_tracked`, `Image::distinct_full_rows_mut`) to `pub(crate)` and removed unused `Image::new_with_padding_tracked`.
+- `zenjxl-decoder-simd`: marked macro-internal `from_token` `#[doc(hidden)]` and restricted `token(&self)` to `pub(crate)` so `archmage` token types are not exposed in the public API.
+
+### Highlights since 0.3.10
+
+- **Upstream `libjxl/jxl-rs` conformance & safety sync (through `7fae9ff8`):** fixed O(k²) dictionary scanning in `perform_blending` no-blending fast path (`1a5b5d31`), rejected `ExtraChannel::Reserved0..=Reserved7` in `ExtraChannelInfo::check` (`36e789de`), decoded header `String` names as UTF-8 (`a86e738a`), accepted `ColorSpace::Unknown` when `want_icc == true` (`ae0e74a3`), installed `ExtendToImageDimensionsStage` for cropped post-CT `ReferenceOnly` frames (`06ed615e`), replaced and recycled pending pipeline buffers on duplicate channel sends (`0de63fe6`), and documented the post-error drop/rewind contract on `flush_pixels` (`7fae9ff8`).
+- **Uncoalesced layer output & API additions:** added raw/local F32 uncoalesced layer output (`coalescing: false`, `JxlLayerInfo` / `JxlLayerBlend` / `JxlLayerBlendMode`), `JxlPixelFormat::cmyk_f32`, `JxlColorProfile::try_as_icc_with_intensity_target`, `Error::Stopped` + `Error::stop_reason()`, `JxlDecoderLimits::max_frame_headers`, and source extra-channel / frame-timecode metadata APIs.
+- **Lossless prefix + LZ77 decode acceleration:** added a dedicated single-Gradient row loop for prefix-coded non-RLE LZ77 modular streams, improving `jixel` fast-decode throughput by 1.80× single-threaded (RGB8) / 1.78× (RGB16) on AMD Zen 4 and 1.31× (RGB8, 29-image corpus) / 1.69× (RGB16, 6-image corpus) on Apple M6 ARM64 with bit-exact parity.
+- **VarDCT lossy DC-only bypass:** skipped dequantization, IDCT, and scatter for single-pass AC-empty 8×8 VarDCT blocks (with exact bit-level guards for `-0.0`, non-finite, and AFV range limits, plus multi-pass coefficient-persistence protection), improving 29-image q80 lossy decode throughput by 1.2–1.6% aggregate on AMD Zen 4 (up to 4.4% on flat/UI content) and 0.7% aggregate on Apple M6 ARM64 (up to 1.45% on large interiors) with bit-exact parity.
+- **Release packaging & dependency alignment:** aligned `zenjxl-decoder`, `zenjxl-decoder-simd`, and `zenjxl-decoder-macros` at `0.4.0`; removed `[patch.crates-io]` git pins; switched `zenjxl-decoder-cli` to published `zenpng 0.2.0` (`zenpixels 0.6` / `zencodec 0.2`); updated `archmage`/`magetypes` `0.9.33`, `brotli` `9.1.5`, `byteorder` `1.5.1`, `vergen-gitcl` `10.1.0` (retaining `moxcms` `0.9.1` in `Cargo.lock` for CMYK-to-sRGB lcms2 parity); trimmed `zenjxl-decoder` `.crate` package to `/src/**` and `/LICENSE*` (778 KiB).
+
 ### Changed
 
 - Tests: the conformance harnesses cover both libjxl/conformance lists, each

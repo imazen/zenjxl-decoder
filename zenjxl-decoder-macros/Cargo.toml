@@ -1,8 +1,8 @@
 [package]
 name = "zenjxl-decoder-macros"
 description = "Proc macros for the zenjxl-decoder JPEG XL decoder"
-version = "0.3.9"
-readme = "../README.md"
+version = "0.4.0"
+readme = "../README.crates.md"
 keywords = ["jpeg-xl", "decoder"]
 categories = ["multimedia::images"]
 authors = ["Luca Versari <veluca93@gmail.com>", "Lilith River <lilith@imazen.io>"]

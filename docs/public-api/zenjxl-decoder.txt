@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 749 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,cms,jpeg,moxcms,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 113 lines (127 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 739 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,cms,jpeg,moxcms,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 113 lines (125 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -15,19 +15,19 @@
 #   pub consts/statics                          4
 #   pub macros                                  1
 #   free functions                             10
-#   inherent methods                          215
+#   inherent methods                          212
 #   struct fields                             152
 #   enum variants                             229
 #   re-exports                                  3
-#   trait roster entries (type × trait)       286
+#   trait roster entries (type × trait)       182
 #   auto-trait-complete types                  42
 #   auto-trait exceptions                      10
 #
 # per-module pub lines:
 #   (root)                            9
-#   api                             666
+#   api                             663
 
-## items (671 lines)
+## items (668 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -260,7 +260,6 @@ pub api::JxlColorEncoding::RgbColorSpace::white_point: api::JxlWhitePoint
 pub api::JxlColorEncoding::XYB
 pub api::JxlColorEncoding::XYB::rendering_intent: api::RenderingIntent
 pub fn api::JxlColorEncoding::channels(&self) -> usize
-pub fn api::JxlColorEncoding::from_internal(&headers::color_encoding::ColorEncoding) -> api::Result<Self>
 pub fn api::JxlColorEncoding::get_color_encoding_description(&self) -> alloc::string::String
 pub fn api::JxlColorEncoding::linear_srgb(bool) -> Self
 pub fn api::JxlColorEncoding::maybe_create_profile(&self) -> api::Result<core::option::Option<alloc::vec::Vec<u8>>, api::Error>
@@ -386,7 +385,6 @@ pub fn api::GainMapBundle::serialize(&self) -> alloc::vec::Vec<u8>
 #[repr(transparent)] pub struct api::Image<T: api::ImageDataType>
 pub fn api::Image<T>::all_rows_mut(&mut self) -> alloc::vec::Vec<&mut [T]>
 pub fn api::Image<T>::allocation_size((usize, usize)) -> u64
-pub fn api::Image<T>::distinct_full_rows_mut<I: image::internal::DistinctRowsIndexes>(&mut self, I) -> <I as image::internal::DistinctRowsIndexes>::CastOutput
 pub fn api::Image<T>::fill(&mut self, T)
 pub fn api::Image<T>::fits_padded(&api::OwnedRawImage, (usize, usize), (usize, usize), (usize, usize)) -> bool
 pub fn api::Image<T>::from_raw(api::OwnedRawImage) -> Self
@@ -396,10 +394,8 @@ pub fn api::Image<T>::get_rect_including_padding_mut(&mut self, api::Rect) -> ap
 pub fn api::Image<T>::get_rect_mut(&mut self, api::Rect) -> api::ImageRectMut<'_, T>
 pub fn api::Image<T>::into_raw(self) -> api::OwnedRawImage
 pub fn api::Image<T>::new((usize, usize)) -> api::Result<api::Image<T>>
-pub fn api::Image<T>::new_tracked((usize, usize), &util::memory_tracker::MemoryTracker) -> api::Result<api::Image<T>>
 pub fn api::Image<T>::new_uninit((usize, usize)) -> api::Result<api::Image<T>>
 pub fn api::Image<T>::new_with_padding((usize, usize), (usize, usize), (usize, usize)) -> api::Result<api::Image<T>>
-pub fn api::Image<T>::new_with_padding_tracked((usize, usize), (usize, usize), (usize, usize), &util::memory_tracker::MemoryTracker) -> api::Result<api::Image<T>>
 pub fn api::Image<T>::new_with_value((usize, usize), T) -> api::Result<api::Image<T>>
 pub fn api::Image<T>::offset(&self) -> (usize, usize)
 pub fn api::Image<T>::padding(&self) -> (usize, usize)
@@ -612,6 +608,7 @@ pub api::JxlPixelFormat::color_data_format: core::option::Option<api::JxlDataFor
 pub api::JxlPixelFormat::color_type: api::JxlColorType
 pub api::JxlPixelFormat::extra_channel_format: alloc::vec::Vec<core::option::Option<api::JxlDataFormat>>
 pub fn api::JxlPixelFormat::cmyk8(usize) -> Self
+pub fn api::JxlPixelFormat::cmyk_f32(usize) -> Self
 pub fn api::JxlPixelFormat::rgb16(usize) -> Self
 pub fn api::JxlPixelFormat::rgb8(usize) -> Self
 pub fn api::JxlPixelFormat::rgb_f16(usize) -> Self
@@ -701,67 +698,60 @@ pub fn decode_with(&[u8], api::JxlDecoderOptions) -> api::Result<api::JxlImage, 
 pub fn read_header(&[u8]) -> api::Result<api::JxlImageInfo> [also: api]
 pub fn read_header_with(&[u8], api::JxlDecoderLimits) -> api::Result<api::JxlImageInfo> [also: api]
 
-## trait impls (67 types)
+## trait impls (60 types)
 
 &[u8]: api::JxlBitstreamInput
 alloc::io::buffered::bufreader::BufReader<R>: api::JxlBitstreamInput
-api::DataTypeTag: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-api::Endianness: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-api::Error: Debug, Display, Error, Forget, From<alloc::collections::TryReserveError>, From<core::io::error::Error>, From<enough::reason::StopReason>, Move
-api::ErrorClass: Clone, Copy, Debug, Eq, Forget, Hash, Move, PartialEq
-api::ExtraChannel: Clone, Copy, Debug, Eq, Forget, Move, PartialEq, num_traits::cast::FromPrimitive
-api::FrameIndexBox: Clone, Debug, Eq, Forget, Move, PartialEq
-api::FrameIndexEntry: Clone, Debug, Eq, Forget, Move, PartialEq
-api::GainMapBundle: Clone, Debug, Eq, Forget, Move, PartialEq
-api::Image<T>: Debug, Forget, Move
+api::DataTypeTag: Clone, Copy, Debug, Eq, PartialEq
+api::Endianness: Clone, Copy, Debug, Eq, PartialEq
+api::Error: Debug, Display, Error, From<alloc::collections::TryReserveError>, From<core::io::error::Error>, From<enough::reason::StopReason>
+api::ErrorClass: Clone, Copy, Debug, Eq, Hash, PartialEq
+api::ExtraChannel: Clone, Copy, Debug, Eq, PartialEq, num_traits::cast::FromPrimitive
+api::FrameIndexBox: Clone, Debug, Eq, PartialEq
+api::FrameIndexEntry: Clone, Debug, Eq, PartialEq
+api::GainMapBundle: Clone, Debug, Eq, PartialEq
+api::Image<T>: Debug
 api::ImageRect<'_, T>: Debug
-api::ImageRect<'a, T>: Clone, Copy, Forget, Move
+api::ImageRect<'a, T>: Clone, Copy
 api::ImageRectMut<'_, T>: Debug
-api::ImageRectMut<'a, T>: Forget, Move
-api::JxlAnimation: Clone, Debug, Eq, Forget, Move, PartialEq
-api::JxlBasicInfo: Clone, Forget, Move
-api::JxlBitDepth: Clone, Debug, Eq, Forget, Move, PartialEq
-api::JxlCodestreamLevel: Clone, Copy, Debug, Default, Eq, Forget, Hash, Move, PartialEq
-api::JxlColorEncoding: Clone, Debug, Display, Forget, Move, PartialEq
-api::JxlColorProfile: Clone, Debug, Display, Forget, Move, PartialEq
-api::JxlColorType: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-api::JxlDataFormat: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-api::JxlDecoder<State>: Forget, Move
-api::JxlDecoderInner: Forget, Move
-api::JxlDecoderLimits: Clone, Debug, Default, Forget, Move
-api::JxlDecoderOptions: Default, Forget, Move
-api::JxlExtraChannel: Clone, Debug, Eq, Forget, Move, PartialEq
-api::JxlExtraChannelDetails: Clone, Debug, Forget, Move, PartialEq
-api::JxlFrameHeader: Clone, Debug, Forget, Move
-api::JxlImage: Forget, Move
-api::JxlImageInfo: Forget, Move
-api::JxlLayerBlend: Clone, Debug, Eq, Forget, Move, PartialEq
-api::JxlLayerBlendMode: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-api::JxlLayerInfo: Clone, Debug, Eq, Forget, Move, PartialEq
+api::JxlAnimation: Clone, Debug, Eq, PartialEq
+api::JxlBasicInfo: Clone
+api::JxlBitDepth: Clone, Debug, Eq, PartialEq
+api::JxlCodestreamLevel: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
+api::JxlColorEncoding: Clone, Debug, Display, PartialEq
+api::JxlColorProfile: Clone, Debug, Display, PartialEq
+api::JxlColorType: Clone, Copy, Debug, Eq, PartialEq
+api::JxlDataFormat: Clone, Copy, Debug, Eq, PartialEq
+api::JxlDecoderLimits: Clone, Debug, Default
+api::JxlDecoderOptions: Default
+api::JxlExtraChannel: Clone, Debug, Eq, PartialEq
+api::JxlExtraChannelDetails: Clone, Debug, PartialEq
+api::JxlFrameHeader: Clone, Debug
+api::JxlLayerBlend: Clone, Debug, Eq, PartialEq
+api::JxlLayerBlendMode: Clone, Copy, Debug, Eq, PartialEq
+api::JxlLayerInfo: Clone, Debug, Eq, PartialEq
 api::JxlOutputBuffer<'_>: Debug
-api::JxlOutputBuffer<'a>: Forget, Move
-api::JxlPixelFormat: Clone, Debug, Eq, Forget, Move, PartialEq
-api::JxlPrimaries: Clone, Debug, Display, Forget, Move, PartialEq
-api::JxlSignatureType: Debug, Forget, Move, PartialEq
-api::JxlTransferFunction: Clone, Debug, Display, Forget, Move, PartialEq
-api::JxlWhitePoint: Clone, Debug, Display, Forget, Move, PartialEq
-api::Orientation: Clone, Copy, Debug, Forget, Move, PartialEq, num_traits::cast::FromPrimitive
-api::OwnedRawImage: Debug, Drop, Forget, Move
-api::Point: Add, Clone, Copy, Debug, Default, Div<f32>, Forget, Move, Mul<f32>, PartialEq, Sub
-api::ProcessingResult<T, U>: Debug, Forget, Move, PartialEq
+api::JxlPixelFormat: Clone, Debug, Eq, PartialEq
+api::JxlPrimaries: Clone, Debug, Display, PartialEq
+api::JxlSignatureType: Debug, PartialEq
+api::JxlTransferFunction: Clone, Debug, Display, PartialEq
+api::JxlWhitePoint: Clone, Debug, Display, PartialEq
+api::Orientation: Clone, Copy, Debug, PartialEq, num_traits::cast::FromPrimitive
+api::OwnedRawImage: Debug, Drop
+api::Point: Add, Clone, Copy, Debug, Default, Div<f32>, Mul<f32>, PartialEq, Sub
+api::ProcessingResult<T, U>: Debug, PartialEq
 api::RawImageRect<'_>: Debug
-api::RawImageRect<'a>: Clone, Copy, Forget, Move
+api::RawImageRect<'a>: Clone, Copy
 api::RawImageRectMut<'_>: Debug
-api::RawImageRectMut<'a>: Forget, Move
-api::Rect: Clone, Copy, Debug, Forget, Move
-api::RenderingIntent: Clone, Copy, Debug, Display, Forget, Move, PartialEq, num_traits::cast::FromPrimitive
-api::ToneMapping: Clone, Forget, Move
-api::VardctQuantizer: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-api::VisibleFrameInfo: Clone, Debug, Forget, Move, PartialEq
-api::VisibleFrameSeekTarget: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-api::states::Initialized: Forget, Move, api::states::JxlState
-api::states::WithFrameInfo: Forget, Move, api::states::JxlState
-api::states::WithImageInfo: Forget, Move, api::states::JxlState
+api::Rect: Clone, Copy, Debug
+api::RenderingIntent: Clone, Copy, Debug, Display, PartialEq, num_traits::cast::FromPrimitive
+api::ToneMapping: Clone
+api::VardctQuantizer: Clone, Copy, Debug, Eq, PartialEq
+api::VisibleFrameInfo: Clone, Debug, PartialEq
+api::VisibleFrameSeekTarget: Clone, Copy, Debug, Eq, PartialEq
+api::states::Initialized: api::states::JxlState
+api::states::WithFrameInfo: api::states::JxlState
+api::states::WithImageInfo: api::states::JxlState
 f32: api::ImageDataType
 f64: api::ImageDataType
 i16: api::ImageDataType

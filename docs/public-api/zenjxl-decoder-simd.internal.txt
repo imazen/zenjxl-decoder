@@ -11,16 +11,22 @@
 #
 #   pub macros                                  6
 #   free functions                              1
+#   inherent methods                            4
 #   re-exports                                  6
 #   trait roster entries (type × trait)         5
 #
 # per-module pub lines:
-#   (root)                           12
+#   (root)                           15
 #   float16                           1
+#   scalar                            1
 
-## items (13 lines)
+## items (17 lines)
 
+pub fn Avx512Descriptor::from_token(archmage::tokens::generated::x86::X64V4Token) -> Self
+pub fn AvxDescriptor::from_token(archmage::tokens::generated::x86::X64V3Token) -> Self
+pub fn Sse42Descriptor::from_token(archmage::tokens::generated::x86::X64V2Token) -> Self
 pub fn float16::f16::assert_fields_are_eq(&self)
+pub fn scalar::ScalarDescriptor::from_token(archmage::tokens::ScalarToken) -> Self
 pub macro bench_avx!
 pub macro bench_avx512!
 pub macro bench_sse42!

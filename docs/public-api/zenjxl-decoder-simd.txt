@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder-simd.txt 138 lines (supported surface) | zenjxl-decoder-simd.features.txt 15 added (features: all-simd,avx,avx512,neon,sse42,wasm128) | zenjxl-decoder-simd.internal.txt 18 lines (18 hidden + 0 excluded-feature)
+# files: zenjxl-decoder-simd.txt 136 lines (supported surface) | zenjxl-decoder-simd.features.txt 9 added (features: all-simd,avx,avx512,neon,sse42,wasm128) | zenjxl-decoder-simd.internal.txt 22 lines (24 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -15,16 +15,16 @@
 #   pub consts/statics                         15
 #   pub macros                                  5
 #   free functions                             10
-#   inherent methods                           80
-#   trait roster entries (type × trait)        24
+#   inherent methods                           78
+#   trait roster entries (type × trait)        20
 #   auto-trait-complete types                   2
 #
 # per-module pub lines:
 #   (root)                          124
 #   float16                          13
-#   scalar                            3
+#   scalar                            1
 
-## items (128 lines)
+## items (126 lines)
 
 pub mod zenjxl_decoder_simd
 pub mod float16
@@ -39,14 +39,12 @@ pub fn float16::f16::to_f32(self) -> f32 [also: float16::f16]
 pub fn float16::f16::to_f64(self) -> f64 [also: float16::f16]
 pub const fn float16::f16::to_le_bytes(self) -> [u8; 2] [also: (root)]
 pub mod scalar
-pub fn scalar::ScalarDescriptor::from_token(archmage::tokens::ScalarToken) -> Self
 pub macro bench_all_instruction_sets!
 pub macro shl!
 pub macro shr!
 pub macro simd_function!
 pub macro test_all_instruction_sets!
 pub struct ScalarDescriptor [also: scalar]
-pub fn scalar::ScalarDescriptor::from_token(archmage::tokens::ScalarToken) -> Self
 #[repr(transparent)] pub struct f16(_) [also: float16]
 pub trait F32SimdVec: core::marker::Sized + core::marker::Copy + core::fmt::Debug + core::marker::Send + core::marker::Sync + core::ops::arith::Add<Self, Output = Self> + core::ops::arith::Mul<Self, Output = Self> + core::ops::arith::Sub<Self, Output = Self> + core::ops::arith::Div<Self, Output = Self> + core::ops::arith::AddAssign<Self> + core::ops::arith::MulAssign<Self> + core::ops::arith::SubAssign<Self> + core::ops::arith::DivAssign<Self>
 pub type F32SimdVec::Descriptor: SimdDescriptor
@@ -162,8 +160,8 @@ core::num::wrapping::Wrapping<i32>: I32SimdVec
 core::num::wrapping::Wrapping<u32>: U32SimdVec
 f32: F32SimdVec, From<float16::f16>
 f64: From<float16::f16>
-float16::f16: Clone, Copy, Debug, Default, Display, Eq, Forget, Hash, Move, PartialEq
-scalar::ScalarDescriptor: Clone, Copy, Debug, Forget, Move, SimdDescriptor
+float16::f16: Clone, Copy, Debug, Default, Display, Eq, Hash, PartialEq
+scalar::ScalarDescriptor: Clone, Copy, Debug, SimdDescriptor
 u16: U16SimdVec
 u8: U8SimdVec
 
