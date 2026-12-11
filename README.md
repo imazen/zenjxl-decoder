@@ -100,7 +100,7 @@ without the Level 5 duration floor.
 
 ### Cancellation
 
-The `stop` field is an `Arc<dyn `[`enough::Stop`](https://docs.rs/enough)`>`. It defaults to `Arc::new(enough::Unstoppable)` — the no-op handle, checked periodically at no cost — which never cancels. The simplest way to *actually* cancel or time out is the ready-made [`Stopper`](https://crates.io/crates/almost-enough) shown above (`cargo add almost-enough`; both crates are at `0.4`). A cancelled decode surfaces `Error::Cancelled`, and the checks run inside the parallel closures too, so a cancel is noticed mid-batch.
+The `stop` field is an `Arc<dyn `[`enough::Stop`](https://docs.rs/enough)`>`. It defaults to `Arc::new(enough::Unstoppable)` — the no-op handle, checked periodically at no cost — which never cancels. The simplest way to *actually* cancel or time out is the ready-made [`Stopper`](https://crates.io/crates/almost-enough) shown above (`cargo add almost-enough`; both crates are at `0.4`). Explicit cancellation surfaces `Error::Cancelled`, while deadlines (`StopReason::TimedOut`) and future `StopReason` variants surface `Error::Stopped { reason }`; both map to `ErrorClass::Cancelled` via `Error::kind()` and expose their reason via `Error::stop_reason()`. Checks run inside the parallel closures too, so cancellation is noticed mid-batch.
 
 Prefer not to add a dependency? `Stop` and `StopReason` are re-exported from `zenjxl_decoder::api`, so you can implement the trait over an `AtomicBool` with no direct `enough` / `almost-enough` dependency:
 
@@ -173,7 +173,7 @@ To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with
 | `all-simd` | ✅ | All SIMD backends, dispatched at runtime via [`archmage`](https://crates.io/crates/archmage) |
 | `sse42` / `avx` / `avx512` / `neon` / `wasm128` | — | Individual SIMD targets |
 | `threads` | — | Rayon-based parallel group decode and render |
-| `cms` | — | [`moxcms`](https://crates.io/crates/moxcms) optional ICC-profile color transforms; custom CMS backends and raw CMYK do not require this feature |
+| `cms` | — | [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC-profile color transforms (`api::Lcms`, bit-exact port of Little CMS 2.20); custom CMS backends and raw CMYK do not require this feature |
 | `jpeg` | — | Lossless JPEG reconstruction from JXL containers (pulls in `brotli`) |
 | `allow-unsafe` | — | Opt into a small set of `unsafe` fast paths guarded by safe fallbacks (the default build is `#![forbid(unsafe_code)]`) |
 
@@ -191,7 +191,7 @@ This fork builds on `libjxl/jxl-rs` and adds the pieces a production service nee
 | Cooperative cancellation | `enough::Stop` — cancel or time out a decode from any thread |
 | Error classification | `Error::kind() -> ErrorClass` for HTTP-style bucketing without matching ~130 variants |
 | Parallel decoding | Rayon-based parallel group decode and render (opt-in via `threads`) |
-| CMS-based CMYK→RGB | ICC profile-based CMYK conversion via the optional `moxcms` backend |
+| CMS-based CMYK→RGB | ICC profile-based CMYK conversion via the optional pure-Rust `lcms` backend |
 
 ### Bug fixes (reported and contributed back upstream)
 
@@ -211,8 +211,8 @@ Against the [libjxl/conformance](https://github.com/libjxl/conformance) suite, b
 
 ```bash
 just conformance-data ~/conformance             # 1.2 GB
-CONFORMANCE_PATH=~/conformance just conformance-lcms    # CLI lcms2 provider
-CONFORMANCE_PATH=~/conformance just conformance-moxcms  # library, MoxCMS
+CONFORMANCE_PATH=~/conformance just conformance-lcms    # CLI lcms provider
+CONFORMANCE_PATH=~/conformance just conformance-cms    # library, pure-Rust lcms
 ```
 
 `spot` and `mul_no_extra_channels` are listed under Level 5 upstream but clear `modular_16bit_buffers`, which ISO/IEC 18181-1 Annex M, Table M.1 permits only at Level 10; they are refused at the default Level 5 and checked at Level 10.
@@ -222,6 +222,14 @@ Against [codec-corpus](https://github.com/imazen/codec-corpus) (184 JXL files wi
 ## Sister project
 
 [jxl-encoder](https://github.com/imazen/jxl-encoder) — a multithreaded JPEG XL encoder in Rust, also by Imazen.
+
+## Production Supply Chain
+
+Default builds (`#![forbid(unsafe_code)]`) depend only on pure-Rust crates:
+
+- **Imazen / Zen foundations:** [`archmage`](https://crates.io/crates/archmage), [`magetypes`](https://crates.io/crates/magetypes), [`enough`](https://crates.io/crates/enough), [`whereat`](https://crates.io/crates/whereat), plus workspace crates `zenjxl-decoder-simd` and `zenjxl-decoder-macros`.
+- **Core utilities:** `aligned-vec`, `array-init`, `atomic_refcell`, `bytemuck`, `byteorder`, `num-derive`, `num-traits`, `pastey`, `smallvec`, `thiserror`.
+- **Optional (feature-gated, off by default):** [`lcms`](https://crates.io/crates/lcms) (`cms`, pure-Rust Imazen port of Little CMS 2.20), `brotli` (`jpeg`), `rayon` (`threads`), `tracing` (`tracing`).
 
 ## License & Support
 **Imazen-Supported:** Tier 2 — Active Development · **API (Semver):** Evolving

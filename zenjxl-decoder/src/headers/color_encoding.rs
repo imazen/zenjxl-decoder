@@ -101,6 +101,7 @@ impl CustomXY {
         (self.x as f32 / 1_000_000.0, self.y as f32 / 1_000_000.0)
     }
 
+    #[cfg(test)]
     pub fn from_f32_coords(x: f32, y: f32) -> Self {
         Self {
             x: (x * 1_000_000.0).round() as i32,
@@ -192,10 +193,9 @@ pub struct ColorEncoding {
 
 impl ColorEncoding {
     pub fn check(&self, _: &Empty) -> Result<(), Error> {
-        if self.color_space == ColorSpace::Unknown
-            || (!self.want_icc
-                && !self.tf.have_gamma
-                && self.tf.transfer_function == TransferFunction::Unknown)
+        if !self.want_icc
+            && (self.color_space == ColorSpace::Unknown
+                || (!self.tf.have_gamma && self.tf.transfer_function == TransferFunction::Unknown))
         {
             return Err(Error::InvalidColorEncoding);
         }
@@ -364,5 +364,14 @@ mod test {
             gamma: 0,
         };
         assert!(encoding.check(&Empty {}).is_err());
+    }
+
+    #[test]
+    fn test_icc_with_unknown_color_space() {
+        // all_default = 0, want_icc = 1, color_space = Unknown (selector 2, then 4 bits = 1).
+        let mut br = BitReader::new(&[0b0001_1010]);
+        let encoding = ColorEncoding::read_unconditional(&(), &mut br, &Empty {}).unwrap();
+        assert!(encoding.want_icc);
+        assert_eq!(encoding.color_space, ColorSpace::Unknown);
     }
 }

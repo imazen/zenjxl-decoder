@@ -52,7 +52,7 @@ mod tests {
 
         #[cfg(feature = "cms")]
         let options = JxlDecoderOptions {
-            cms: Some(Box::new(crate::api::MoxCms::new())),
+            cms: Some(Box::new(crate::api::Lcms::new())),
             parallel,
             ..JxlDecoderOptions::default()
         };

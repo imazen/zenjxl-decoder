@@ -313,6 +313,28 @@ fn scatter_rows_to_image(
     }
 }
 
+#[inline(always)]
+fn dc_value_safe_for_constant_fill(dc: f32, transform_type: HfTransformType) -> bool {
+    // Route negative zero (which constant fill would preserve verbatim while
+    // generic butterfly sums normalize to +0.0) and non-finite LF values
+    // through the generic path. Positive zero (+0.0, common for neutral XYB
+    // chroma DC) is provably bit-exact across all ten 1x1 transforms even with
+    // negative quant biases because (+0.0) +/- (+/-0.0) == +0.0 in IEEE-754
+    // round-to-nearest-even. AFV also multiplies DC by 4.0 before the 0.25
+    // basis weight, overflowing when |dc| > f32::MAX / 4.0.
+    if !dc.is_finite() || dc.to_bits() == (-0.0f32).to_bits() {
+        return false;
+    }
+    let is_afv = matches!(
+        transform_type,
+        HfTransformType::AFV0
+            | HfTransformType::AFV1
+            | HfTransformType::AFV2
+            | HfTransformType::AFV3
+    );
+    !is_afv || dc.abs() <= f32::MAX / 4.0
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
@@ -340,26 +362,69 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
     num_coeffs: usize,
     qblock: &[&[i32]; 3],
     dequant_matrices: &DequantMatrices,
+    dc_only: [bool; 3],
 ) -> Result<(), Error> {
     crate::profile!(dequant_transform);
-    dequant_block::<D>(
-        d,
-        transform_type,
-        inv_global_scale,
-        raw_quant,
-        x_dm_multiplier,
-        b_dm_multiplier,
-        x_cc_mul,
-        b_cc_mul,
-        num_coeffs,
-        dequant_matrices,
-        num_blocks,
-        quant_biases,
-        qblock,
-        transform_buffer,
-    );
+    // Channels with no nonzero AC coefficients produce a constant 8x8 block
+    // (the DC value, as in libjxl / upstream jxl-rs #1035): their dequant,
+    // inverse transform, and scatter are all skipped when the LF DC value is
+    // bit-exact under constant fill. When every active channel qualifies, the
+    // shared dequant is skipped as well.
+    let active = [
+        (sbx[0] << hshift[0]) == bx && (sby[0] << vshift[0]) == by,
+        (sbx[1] << hshift[1]) == bx && (sby[1] << vshift[1]) == by,
+        (sbx[2] << hshift[2]) == bx && (sby[2] << vshift[2]) == by,
+    ];
+    let mut dc_fill = [None; 3];
+    if dc_only.iter().any(|&v| v) {
+        let lf_planes = lf_rects.as_ref().unwrap();
+        for c in 0..3 {
+            if active[c] && dc_only[c] {
+                let dc = lf_planes[c].row(0)[0];
+                if dc_value_safe_for_constant_fill(dc, transform_type) {
+                    dc_fill[c] = Some(dc);
+                }
+            }
+        }
+    }
+    if (0..3).any(|c| active[c] && dc_fill[c].is_none()) {
+        dequant_block::<D>(
+            d,
+            transform_type,
+            inv_global_scale,
+            raw_quant,
+            x_dm_multiplier,
+            b_dm_multiplier,
+            x_cc_mul,
+            b_cc_mul,
+            num_coeffs,
+            dequant_matrices,
+            num_blocks,
+            quant_biases,
+            qblock,
+            transform_buffer,
+        );
+    }
     for c in [1, 0, 2] {
-        if (sbx[c] << hshift[c]) != bx || (sby[c] << vshift[c] != by) {
+        if !active[c] {
+            continue;
+        }
+        let downsampled_rect = Rect {
+            origin: (
+                block_rect.origin.0 >> hshift[c],
+                block_rect.origin.1 >> vshift[c],
+            ),
+            size: block_rect.size,
+        };
+        if let Some(dc) = dc_fill[c] {
+            // Constant output: the DC value in every pixel, matching the
+            // inverse transform of an AC-empty block bit for bit. `lf_rects`
+            // is offset so row(0)[0] is this block's DC.
+            let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
+            let (w, h) = downsampled_rect.size;
+            for i in 0..h {
+                output_rect.row(i)[..w].fill(dc);
+            }
             continue;
         }
         let lf = &mut scratch[..];
@@ -372,13 +437,6 @@ fn dequant_and_transform_to_pixels<D: SimdDescriptor>(
             }
         }
         transform_to_pixels_impl(d, transform_type, lf, &mut transform_buffer[c]);
-        let downsampled_rect = Rect {
-            origin: (
-                block_rect.origin.0 >> hshift[c],
-                block_rect.origin.1 >> vshift[c],
-            ),
-            size: block_rect.size,
-        };
         let mut output_rect = pixels[c].get_rect_mut(downsampled_rect);
         scatter_rows_to_image(
             &mut output_rect,
@@ -418,6 +476,7 @@ simd_function!(
         num_coeffs: usize,
         qblock: &[&[i32]; 3],
         dequant_matrices: &DequantMatrices,
+        dc_only: [bool; 3],
     ) -> Result<(), Error> {
         dequant_and_transform_to_pixels(
             d,
@@ -444,6 +503,7 @@ simd_function!(
             num_coeffs,
             qblock,
             dequant_matrices,
+            dc_only,
         )
     }
 );
@@ -890,6 +950,33 @@ pub fn decode_vardct_group(
                     &coeffs[1][coeffs_offset..],
                     &coeffs[2][coeffs_offset..],
                 ];
+                // A channel is constant-fillable (`dc_only`, in the upstream
+                // jxl-rs #1035 shape) when the single 8x8 block has no nonzero AC
+                // coefficients. The `uses_local_coeffs` gate is load-bearing:
+                // `pass_info` holds only the passes of *this* render, so a
+                // progressive render of a multi-pass frame can have
+                // `single_pass` set while coefficients from earlier passes
+                // already sit in the persistent `hf_coefficients` buffer —
+                // the per-pass `num_nzeros` map of the current pass does not
+                // reflect them (upstream #1035 disables the bypass for those
+                // renders the same way). With local (non-persistent)
+                // coefficients the buffer is zeroed per block in this very
+                // decode, so the single pass's counts are exact.
+                let dc_only = if single_pass && uses_local_coeffs && num_blocks == 1 {
+                    let nnz = &pass_info[0].num_nzeros;
+                    let nz = [
+                        nnz[0].row(sby[0])[sbx[0]],
+                        nnz[1].row(sby[1])[sbx[1]],
+                        nnz[2].row(sby[2])[sbx[2]],
+                    ];
+                    [
+                        nz[0] == 0 && (nz[1] == 0 || x_cc_mul == 0.0),
+                        nz[1] == 0,
+                        nz[2] == 0 && (nz[1] == 0 || b_cc_mul == 0.0),
+                    ]
+                } else {
+                    [false; 3]
+                };
                 let dequant_matrices = &hf_global.dequant_matrices;
                 dequant_and_transform_to_pixels_dispatch(
                     quant_biases,
@@ -915,6 +1002,7 @@ pub fn decode_vardct_group(
                     num_coeffs,
                     &qblock,
                     dequant_matrices,
+                    dc_only,
                 )?;
             }
             coeffs_offset += num_coeffs;
@@ -929,4 +1017,346 @@ pub fn decode_vardct_group(
             .check_final_state(&hf_global.passes[*pass].histograms, br)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ONE_BLOCK_TRANSFORMS: [HfTransformType; 10] = [
+        HfTransformType::DCT,
+        HfTransformType::IDENTITY,
+        HfTransformType::DCT2X2,
+        HfTransformType::DCT4X4,
+        HfTransformType::DCT8X4,
+        HfTransformType::DCT4X8,
+        HfTransformType::AFV0,
+        HfTransformType::AFV1,
+        HfTransformType::AFV2,
+        HfTransformType::AFV3,
+    ];
+
+    #[allow(clippy::too_many_arguments)]
+    fn assert_dc_only_matches_generic(
+        label: &str,
+        transform_type: HfTransformType,
+        lf_dcs: [f32; 3],
+        qblock: [&[i32; BLOCK_SIZE]; 3],
+        dc_only: [bool; 3],
+        quant_biases: [f32; 4],
+        x_cc_mul: f32,
+        b_cc_mul: f32,
+        hshift: [usize; 3],
+        vshift: [usize; 3],
+        bx: usize,
+        by: usize,
+        dequant_matrices: &DequantMatrices,
+    ) {
+        let sbx = [bx >> hshift[0], bx >> hshift[1], bx >> hshift[2]];
+        let sby = [by >> vshift[0], by >> vshift[1], by >> vshift[2]];
+        let block_rect = Rect {
+            origin: (bx * BLOCK_DIM, by * BLOCK_DIM),
+            size: (BLOCK_DIM, BLOCK_DIM),
+        };
+        let lf_imgs = [
+            Image::<f32>::new_with_value((4, 4), lf_dcs[0]).unwrap(),
+            Image::<f32>::new_with_value((4, 4), lf_dcs[1]).unwrap(),
+            Image::<f32>::new_with_value((4, 4), lf_dcs[2]).unwrap(),
+        ];
+        let lf_rects = Some([
+            lf_imgs[0].get_rect(Rect {
+                origin: (sbx[0], sby[0]),
+                size: (1, 1),
+            }),
+            lf_imgs[1].get_rect(Rect {
+                origin: (sbx[1], sby[1]),
+                size: (1, 1),
+            }),
+            lf_imgs[2].get_rect(Rect {
+                origin: (sbx[2], sby[2]),
+                size: (1, 1),
+            }),
+        ]);
+        let qrefs = [&qblock[0][..], &qblock[1][..], &qblock[2][..]];
+
+        let run = |dc_only_arg: [bool; 3]| -> [Image<f32>; 3] {
+            let mut pixels = [
+                Image::<f32>::new_with_value((32, 32), -999.0).unwrap(),
+                Image::<f32>::new_with_value((32, 32), -999.0).unwrap(),
+                Image::<f32>::new_with_value((32, 32), -999.0).unwrap(),
+            ];
+            let mut scratch = vec![0.0f32; 64];
+            let mut transform_buffer = [
+                vec![123.0f32; BLOCK_SIZE],
+                vec![456.0f32; BLOCK_SIZE],
+                vec![789.0f32; BLOCK_SIZE],
+            ];
+            dequant_and_transform_to_pixels_dispatch(
+                &quant_biases,
+                1.0,
+                1.0,
+                &mut pixels,
+                &mut scratch,
+                1.0 / 256.0,
+                &mut transform_buffer,
+                hshift,
+                vshift,
+                by,
+                sby,
+                bx,
+                sbx,
+                x_cc_mul,
+                b_cc_mul,
+                4,
+                &lf_rects,
+                transform_type,
+                block_rect,
+                1,
+                BLOCK_SIZE,
+                &qrefs,
+                dequant_matrices,
+                dc_only_arg,
+            )
+            .unwrap();
+            pixels
+        };
+
+        let fast = run(dc_only);
+        let generic = run([false; 3]);
+        for c in 0..3 {
+            let (w, h) = fast[c].size();
+            for y in 0..h {
+                for x in 0..w {
+                    let fb = fast[c].row(y)[x].to_bits();
+                    let gb = generic[c].row(y)[x].to_bits();
+                    assert_eq!(
+                        fb,
+                        gb,
+                        "{label} ({transform_type:?}) ch={c} ({x},{y}): fast={} ({fb:#010x}) generic={} ({gb:#010x})",
+                        fast[c].row(y)[x],
+                        generic[c].row(y)[x],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dc_only_bypass_matches_generic_bits_all_one_block_transforms() {
+        let dequant_matrices = DequantMatrices::default_library();
+        let zero_q = [0i32; BLOCK_SIZE];
+        let mut nonzero_q = [0i32; BLOCK_SIZE];
+        nonzero_q[1] = 3;
+        nonzero_q[8] = -2;
+        nonzero_q[17] = 5;
+
+        // Sanity-check the numeric eligibility predicate directly.
+        assert!(dc_value_safe_for_constant_fill(0.5, HfTransformType::DCT));
+        assert!(dc_value_safe_for_constant_fill(
+            f32::MAX,
+            HfTransformType::DCT
+        ));
+        assert!(dc_value_safe_for_constant_fill(
+            f32::MAX / 4.0,
+            HfTransformType::AFV0
+        ));
+        assert!(!dc_value_safe_for_constant_fill(
+            (f32::MAX / 4.0).next_up(),
+            HfTransformType::AFV0
+        ));
+        assert!(!dc_value_safe_for_constant_fill(
+            f32::MAX,
+            HfTransformType::AFV3
+        ));
+        assert!(dc_value_safe_for_constant_fill(0.0, HfTransformType::DCT));
+        assert!(dc_value_safe_for_constant_fill(0.0, HfTransformType::AFV0));
+        assert!(!dc_value_safe_for_constant_fill(-0.0, HfTransformType::DCT));
+        assert!(!dc_value_safe_for_constant_fill(
+            -0.0,
+            HfTransformType::AFV0
+        ));
+        assert!(!dc_value_safe_for_constant_fill(
+            f32::NAN,
+            HfTransformType::DCT
+        ));
+        assert!(!dc_value_safe_for_constant_fill(
+            f32::INFINITY,
+            HfTransformType::DCT
+        ));
+
+        let dc_cases: [(&str, [f32; 3]); 10] = [
+            ("ordinary", [0.375, -0.625, 12.5]),
+            ("subnormal", [f32::from_bits(1), -f32::from_bits(1), 1e-40]),
+            ("pos_zero", [0.0, 0.0, 0.0]),
+            ("neg_zero", [-0.0, -0.0, -0.0]),
+            ("mixed_zero", [-0.0, 0.25, 0.0]),
+            ("nan", [f32::NAN, 0.5, -0.5]),
+            ("inf", [f32::INFINITY, f32::NEG_INFINITY, 1.0]),
+            ("afv_max_safe", [f32::MAX / 4.0, -(f32::MAX / 4.0), 1.0]),
+            (
+                "afv_just_above",
+                [
+                    (f32::MAX / 4.0).next_up(),
+                    -((f32::MAX / 4.0).next_up()),
+                    1.0,
+                ],
+            ),
+            ("f32_max", [f32::MAX, -f32::MAX, f32::MIN_POSITIVE]),
+        ];
+        let bias_cases: [(&str, [f32; 4]); 3] = [
+            ("zero_bias", [0.0, 0.0, 0.0, 0.0]),
+            ("pos_bias", [0.5, 0.5, 0.5, 0.145]),
+            ("neg_bias", [-0.75, -0.5, -0.25, 0.1]),
+        ];
+
+        for transform_type in ONE_BLOCK_TRANSFORMS {
+            assert_eq!(covered_blocks_x(transform_type), 1);
+            assert_eq!(covered_blocks_y(transform_type), 1);
+
+            for (dc_name, dcs) in dc_cases {
+                for (bias_name, biases) in bias_cases {
+                    assert_dc_only_matches_generic(
+                        &format!("{dc_name}/{bias_name}"),
+                        transform_type,
+                        dcs,
+                        [&zero_q, &zero_q, &zero_q],
+                        [true, true, true],
+                        biases,
+                        0.35,
+                        -0.25,
+                        [0, 0, 0],
+                        [0, 0, 0],
+                        1,
+                        1,
+                        &dequant_matrices,
+                    );
+                }
+            }
+
+            // Explicit +0.0 with negative biases and both positive/negative CfL multipliers.
+            for (cfl_name, x_cc, b_cc) in [
+                ("pos_cfl", 0.35, 0.25),
+                ("neg_cfl", -0.35, -0.25),
+                ("zero_cfl", 0.0, 0.0),
+            ] {
+                assert_dc_only_matches_generic(
+                    &format!("pos_zero_neg_bias_{cfl_name}"),
+                    transform_type,
+                    [0.0, 0.0, 0.0],
+                    [&zero_q, &zero_q, &zero_q],
+                    [true, true, true],
+                    [-0.75, -0.5, -0.25, -0.1],
+                    x_cc,
+                    b_cc,
+                    [0, 0, 0],
+                    [0, 0, 0],
+                    1,
+                    1,
+                    &dequant_matrices,
+                );
+            }
+
+            // Mixed CfL cases (only a subset of channels constant-filled).
+            assert_dc_only_matches_generic(
+                "mixed_y_ac_x_cfl_zero",
+                transform_type,
+                [0.25, -0.5, 0.75],
+                [&zero_q, &nonzero_q, &zero_q],
+                [true, false, false],
+                [0.5, 0.5, 0.5, 0.145],
+                0.0,
+                0.35,
+                [0, 0, 0],
+                [0, 0, 0],
+                0,
+                0,
+                &dequant_matrices,
+            );
+            assert_dc_only_matches_generic(
+                "mixed_y_ac_b_cfl_zero",
+                transform_type,
+                [0.25, -0.5, 0.75],
+                [&zero_q, &nonzero_q, &zero_q],
+                [false, false, true],
+                [-0.5, -0.5, -0.5, 0.145],
+                -0.35,
+                0.0,
+                [0, 0, 0],
+                [0, 0, 0],
+                0,
+                0,
+                &dequant_matrices,
+            );
+            assert_dc_only_matches_generic(
+                "mixed_x_ac_yb_dc_only",
+                transform_type,
+                [0.25, -0.5, 0.75],
+                [&nonzero_q, &zero_q, &zero_q],
+                [false, true, true],
+                [0.5, 0.5, 0.5, 0.145],
+                0.35,
+                -0.25,
+                [0, 0, 0],
+                [0, 0, 0],
+                0,
+                0,
+                &dequant_matrices,
+            );
+            assert_dc_only_matches_generic(
+                "mixed_b_ac_xy_dc_only",
+                transform_type,
+                [0.25, -0.5, 0.75],
+                [&zero_q, &zero_q, &nonzero_q],
+                [true, true, false],
+                [0.5, 0.5, 0.5, 0.145],
+                0.35,
+                -0.25,
+                [0, 0, 0],
+                [0, 0, 0],
+                0,
+                0,
+                &dequant_matrices,
+            );
+        }
+
+        // Subsampling modes (4:2:0, 4:2:2, and luma-subsampled) across even and odd blocks.
+        for (sub_name, hshift, vshift) in [
+            ("420", [1, 0, 1], [1, 0, 1]),
+            ("422", [1, 0, 1], [0, 0, 0]),
+            ("y_sub", [0, 1, 0], [0, 0, 0]),
+        ] {
+            for (bx, by) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 2)] {
+                assert_dc_only_matches_generic(
+                    &format!("sub_{sub_name}_{bx}_{by}_all_dc"),
+                    HfTransformType::DCT,
+                    [0.25, -0.5, 0.75],
+                    [&zero_q, &zero_q, &zero_q],
+                    [true, true, true],
+                    [0.5, 0.5, 0.5, 0.145],
+                    0.0,
+                    0.0,
+                    hshift,
+                    vshift,
+                    bx,
+                    by,
+                    &dequant_matrices,
+                );
+                assert_dc_only_matches_generic(
+                    &format!("sub_{sub_name}_{bx}_{by}_mixed"),
+                    HfTransformType::DCT,
+                    [-0.0, 0.5, 0.75],
+                    [&zero_q, &nonzero_q, &zero_q],
+                    [true, false, true],
+                    [-0.5, 0.5, -0.5, 0.145],
+                    0.0,
+                    0.0,
+                    hshift,
+                    vshift,
+                    bx,
+                    by,
+                    &dequant_matrices,
+                );
+            }
+        }
+    }
 }

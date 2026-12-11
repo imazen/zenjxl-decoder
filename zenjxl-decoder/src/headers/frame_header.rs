@@ -604,6 +604,10 @@ impl FrameHeader {
         self.have_crop || !replace_all
     }
 
+    pub fn needs_extend(&self, image_size: (usize, usize)) -> bool {
+        self.have_crop && (self.x0 != 0 || self.y0 != 0 || self.size_upsampled() != image_size)
+    }
+
     /// The dimensions of this frame, as coded in the codestream, excluding padding pixels.
     pub fn size(&self) -> (usize, usize) {
         let (width, height) = self.size_upsampled();

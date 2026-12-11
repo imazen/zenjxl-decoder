@@ -338,3 +338,71 @@ fn upstream_parallel_progressive_flushes() {
         );
     });
 }
+
+/// Exact regression for the progressive multi-pass coefficient-persistence
+/// interaction: a render that sees only one pass of a multi-pass frame must
+/// not treat the per-pass nonzero-AC counts as the block totals — coefficients
+/// from earlier passes persist in `hf_coefficients` across re-renders. This is
+/// the `progressive_ac.jxl` prefix=397567/chunk=2175 case that exposed it.
+#[test]
+fn progressive_ac_prefix_regression() {
+    let data = crate::util::test::fixture_bytes("progressive_ac.jxl");
+    assert!(
+        data.len() >= 397_567,
+        "progressive_ac.jxl shorter than expected prefix: {}",
+        data.len()
+    );
+    let data = &data[..397_567];
+    let reference = decode_partial(data, usize::MAX, false, false, |_, _, _| {}).unwrap();
+    let assert_exact_recovered = |label: &str, candidate: &PartialFrames| {
+        assert_eq!(
+            reference.frames.len(),
+            candidate.frames.len(),
+            "{label}: frame count differs"
+        );
+        let mut recovered = 0usize;
+        for (fi, (rf, cf)) in reference.frames.iter().zip(&candidate.frames).enumerate() {
+            assert_eq!(
+                rf.len(),
+                cf.len(),
+                "{label} frame {fi}: plane count differs"
+            );
+            for (pi, (rp, cp)) in rf.iter().zip(cf).enumerate() {
+                assert_eq!(
+                    rp.size(),
+                    cp.size(),
+                    "{label} frame {fi} plane {pi}: size differs"
+                );
+                for y in 0..rp.size().1 {
+                    let rrow = rp.row(y);
+                    let crow = cp.row(y);
+                    for (x, (&rv, &cv)) in rrow.iter().zip(crow).enumerate() {
+                        assert_eq!(
+                            rv.to_bits(),
+                            cv.to_bits(),
+                            "{label} frame {fi} plane {pi} ({x},{y}): ref={rv:?} ({:#010x}) cand={cv:?} ({:#010x})",
+                            rv.to_bits(),
+                            cv.to_bits()
+                        );
+                        if !rv.is_nan() {
+                            assert!(
+                                rv.is_finite(),
+                                "{label} frame {fi} plane {pi} ({x},{y}): non-finite {rv:?}"
+                            );
+                            recovered += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(recovered > 0, "{label}: recovered zero finite pixels");
+    };
+
+    let candidate = decode_partial(data, 2175, false, false, |_, _, _| {}).unwrap();
+    assert_exact_recovered("progressive_ac 397567/2175", &candidate);
+    #[cfg(feature = "threads")]
+    {
+        let candidate = decode_partial(data, 2175, true, false, |_, _, _| {}).unwrap();
+        assert_exact_recovered("progressive_ac 397567/2175 par", &candidate);
+    }
+}

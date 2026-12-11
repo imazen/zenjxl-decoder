@@ -101,13 +101,14 @@ fn transpose_8x8_core(
 pub struct AvxDescriptor(archmage::X64V3Token);
 
 impl AvxDescriptor {
+    #[doc(hidden)]
     #[inline(always)]
     pub fn from_token(token: archmage::X64V3Token) -> Self {
         Self(token)
     }
 
     #[inline(always)]
-    pub fn token(&self) -> archmage::X64V3Token {
+    pub(crate) fn token(&self) -> archmage::X64V3Token {
         self.0
     }
 

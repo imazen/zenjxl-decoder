@@ -22,7 +22,7 @@
 //!    succeeds. Reference the issue in the doc comment.
 
 #[cfg(feature = "cms")]
-use crate::api::MoxCms;
+use crate::api::Lcms;
 use crate::api::{
     JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
     ProcessingResult, states,
@@ -48,7 +48,7 @@ fn decode_jxl(path: &std::path::Path) -> Result<(usize, usize, usize, Vec<u8>), 
 
     #[cfg(feature = "cms")]
     let options = JxlDecoderOptions {
-        cms: Some(Box::new(MoxCms::new())),
+        cms: Some(Box::new(Lcms::new())),
         ..JxlDecoderOptions::default()
     };
     #[cfg(not(feature = "cms"))]

@@ -4,17 +4,18 @@
 // license that can be found in the LICENSE file.
 
 use anyhow::Result;
-use vergen_gitcl::{Emitter, GitclBuilder, RustcBuilder};
+use vergen_gitcl::{Emitter, Gitcl, Rustc};
 
 fn main() {
     generate_build_info().unwrap();
 }
 
 fn generate_build_info() -> Result<()> {
-    let gitcl = GitclBuilder::default().describe(true, true, None).build()?;
-    let rustc = RustcBuilder::default().semver(true).build()?;
+    let gitcl = Gitcl::builder().describe(true, true, None).build();
+    let rustc = Rustc::builder().semver(true).build();
 
     Emitter::default()
+        .default_on_error()
         .add_instructions(&gitcl)?
         .add_instructions(&rustc)?
         .emit()

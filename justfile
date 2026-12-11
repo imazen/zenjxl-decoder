@@ -298,7 +298,7 @@ downstream-cms-check:
     cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
     cargo test --locked -p zenjxl-decoder-cli --lib -- --test-threads=1
     cargo test --locked -p zenjxl-decoder-cli --no-default-features --lib -- --test-threads=1
-    cargo test --locked -p zenjxl-decoder --all-features --lib -- cms_contract moxcms_wrapper custom_cms_receives_documented_reflectance --test-threads=1
+    cargo test --locked -p zenjxl-decoder --all-features --lib -- cms_contract lcms_wrapper custom_cms_receives_documented_reflectance --test-threads=1
     cargo test --locked -p zenjxl-decoder --no-default-features --lib -- cms_contract custom_cms_receives_documented_reflectance --test-threads=1
 
 # Caller holds heavy.lock and run-heavy. Both WASI feature configurations execute.
@@ -559,7 +559,7 @@ conformance-lcms:
     cargo test --locked --release -p zenjxl-decoder-cli --test conformance_lcms -- --ignored --nocapture
 
 # Both corpus lists through the library harness (MoxCMS). Caller sets CONFORMANCE_PATH.
-conformance-moxcms:
+conformance-cms:
     cargo test --locked --release -p zenjxl-decoder --features cms,threads,jpeg --lib -- run_all_conformance --ignored --nocapture --test-threads=1
 
 # PNG/APNG output read back by the png crate, and the Level 5 refusal of

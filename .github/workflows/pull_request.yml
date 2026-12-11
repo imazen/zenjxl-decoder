@@ -29,12 +29,14 @@ concurrency:
 
 jobs:
   source_checks:
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
     - run: ./ci/pull_request_checks.sh
 
   authors:
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -42,6 +44,7 @@ jobs:
     - run: ./ci/author_check.sh
 
   coverage:
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7

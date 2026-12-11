@@ -29,6 +29,7 @@ concurrency:
 
 jobs:
   arbtest-extended:
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

@@ -15,7 +15,7 @@
 #   free functions                             43
 #   inherent methods                           16
 #   enum variants                              27
-#   trait roster entries (type × trait)        22
+#   trait roster entries (type × trait)        20
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
@@ -124,7 +124,7 @@ pub __bench_kernels::transform_map::HfTransformType::IDENTITY = 1
 
 ## trait impls (16 types)
 
-__bench_kernels::transform_map::HfTransformType: Clone, Copy, Debug, Forget, Move, PartialEq, TrivialClone
+__bench_kernels::transform_map::HfTransformType: Clone, Copy, Debug, PartialEq, TrivialClone
 api::DataTypeTag: TrivialClone
 api::Endianness: TrivialClone
 api::ErrorClass: TrivialClone

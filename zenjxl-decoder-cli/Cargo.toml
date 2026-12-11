@@ -10,18 +10,17 @@ publish = false
 default-run = "zenjxl-decoder-cli"
 
 [dependencies]
-jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false }
+jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false, features = ["cms"] }
 clap = { version = "4.6.9", features = ["derive"] }
 tracing-subscriber = { version = "0.3.23", features = [
   "env-filter",
 ], optional = true }
-lcms2 = { version = "6.3.0", features=["static"] }
+lcms = "0.1.2"
 bytemuck = "1.25.2"
 half = "2.7.1"
 # PNG/APNG output. zenpng encodes 8/16-bit gray, gray+alpha, RGB and RGBA
-# stills and APNG frames without reducing samples. Pinned by commit until
-# released; the workspace root patches its dependencies.
-zenpng = { git = "https://github.com/imazen/zenpng", rev = "5abbf4a873c3b1a6c6463e92d35be234e3ce876f", default-features = false }
+# stills and APNG frames without reducing samples.
+zenpng = { version = "0.2.0", default-features = false }
 zencodec = ">=0.2.0, <0.3.0"
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false }
 exr = { version = "1.74.3", optional = true }
@@ -29,17 +28,17 @@ color-eyre = "0.6.5"
 rayon = { version = "1.12.0", optional = true }
 
 [dev-dependencies]
-jxl_macros = { package = "zenjxl-decoder-macros", path = "../zenjxl-decoder-macros", features = ["test"], version = "=0.3.9" }
+jxl_macros = { package = "zenjxl-decoder-macros", path = "../zenjxl-decoder-macros", features = ["test"], version = "=0.4.0" }
 criterion = { version = "0.8.2", features = ["html_reports"] }
 # Independent PNG/APNG decoder used as a test oracle for zenpng output.
 png = "0.18.1"
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # JPEG reconstruction for the conformance harness (tests only).
-jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false, features = ["jpeg"] }
+jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false, features = ["cms", "jpeg"] }
 
 [build-dependencies]
-anyhow = "1.0.104"
-vergen-gitcl = { version = "9.1.0", features = ["rustc"] }
+anyhow = "1.0.105"
+vergen-gitcl = { version = "10.1.0", features = ["rustc"] }
 
 [features]
 tracing-subscriber = ["dep:tracing-subscriber", "jxl/tracing"]

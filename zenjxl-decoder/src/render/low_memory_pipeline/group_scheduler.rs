@@ -287,14 +287,21 @@ impl InputBuffer {
         std::array::from_fn(|c| self.data[c].take())
     }
 
+    #[cfg(feature = "threads")]
     pub(super) fn has_buffer(&self, chan: usize) -> bool {
         self.data[chan].is_some()
     }
 
-    pub(super) fn set_buffer(&mut self, chan: usize, buf: OwnedRawImage) {
-        assert!(self.data[chan].is_none());
-        self.data[chan] = Some(buf);
-        self.ready_channels += 1;
+    /// Stores a buffer for `chan`. If a pending buffer was already stored for
+    /// this channel (e.g., noise re-sent on a subsequent flush while another
+    /// channel is still missing, or cascading modular transforms), replaces it
+    /// and returns the old buffer without incrementing `ready_channels`.
+    pub(super) fn set_buffer(&mut self, chan: usize, buf: OwnedRawImage) -> Option<OwnedRawImage> {
+        let old = self.data[chan].replace(buf);
+        if old.is_none() {
+            self.ready_channels += 1;
+        }
+        old
     }
 
     pub(super) fn new(num_channels: usize) -> Self {
@@ -1047,5 +1054,23 @@ mod tests {
             "trailing strip must start where the leading one ends"
         );
         assert_eq!(trail, (26, 42));
+    }
+
+    /// Upstream jxl-rs `0de63fe6`: replacing a pending channel buffer (e.g.,
+    /// noise re-sent on a subsequent flush while a modular channel is still
+    /// missing) returns the previous buffer for recycling without double-
+    /// counting `ready_channels`.
+    #[test]
+    fn input_buffer_set_buffer_replaces_pending_without_double_counting() {
+        let mut buf = InputBuffer::new(3);
+        let first = OwnedRawImage::new((4, 1)).unwrap();
+        let second = OwnedRawImage::new((8, 1)).unwrap();
+        assert!(buf.set_buffer(1, first).is_none());
+        assert_eq!(buf.ready_channels, 1);
+        let replaced = buf.set_buffer(1, second);
+        assert!(replaced.is_some());
+        assert_eq!(replaced.unwrap().byte_size(), (4, 1));
+        assert_eq!(buf.ready_channels, 1);
+        assert_eq!(buf.data[1].as_ref().unwrap().byte_size(), (8, 1));
     }
 }

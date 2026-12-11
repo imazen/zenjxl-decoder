@@ -289,6 +289,15 @@ impl JxlPixelFormat {
             extra_channel_format: vec![None; num_extra_channels],
         }
     }
+
+    /// Creates a CMYK f32 pixel format (native-endian reflectance in `[0.0, 1.0]`).
+    pub fn cmyk_f32(num_extra_channels: usize) -> Self {
+        Self {
+            color_type: JxlColorType::Cmyk,
+            color_data_format: Some(JxlDataFormat::f32()),
+            extra_channel_format: vec![None; num_extra_channels],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -470,6 +479,17 @@ mod test {
     fn cmyk8_shape() {
         let fmt = JxlPixelFormat::cmyk8(1);
         assert_eq!(fmt.color_type, JxlColorType::Cmyk);
+        assert_eq!(fmt.color_type.samples_per_pixel(), 4);
+        assert!(!fmt.color_type.has_alpha());
+        assert!(!fmt.color_type.is_grayscale());
+        assert_eq!(fmt.extra_channel_format, vec![None]);
+    }
+
+    #[test]
+    fn cmyk_f32_shape() {
+        let fmt = JxlPixelFormat::cmyk_f32(1);
+        assert_eq!(fmt.color_type, JxlColorType::Cmyk);
+        assert_eq!(fmt.color_data_format, Some(super::JxlDataFormat::f32()));
         assert_eq!(fmt.color_type.samples_per_pixel(), 4);
         assert!(!fmt.color_type.has_alpha());
         assert!(!fmt.color_type.is_grayscale());

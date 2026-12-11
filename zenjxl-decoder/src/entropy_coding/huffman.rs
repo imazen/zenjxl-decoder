@@ -31,7 +31,7 @@ impl Debug for TableEntry {
 }
 
 #[derive(Debug)]
-pub(super) struct Table {
+pub(crate) struct Table {
     entries: Vec<TableEntry>,
 }
 

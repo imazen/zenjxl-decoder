@@ -18,12 +18,13 @@ use std::ops::{
 pub struct Sse42Descriptor(archmage::X64V2Token);
 
 impl Sse42Descriptor {
+    #[doc(hidden)]
     #[inline]
     pub fn from_token(token: archmage::X64V2Token) -> Self {
         Self(token)
     }
     #[inline(always)]
-    pub fn token(&self) -> archmage::X64V2Token {
+    pub(crate) fn token(&self) -> archmage::X64V2Token {
         self.0
     }
 }

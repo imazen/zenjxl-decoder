@@ -26,7 +26,7 @@
 #![allow(dead_code, unused_imports)] // Conformance infrastructure — used only with `cms` feature + --ignored tests
 
 #[cfg(feature = "cms")]
-use crate::api::MoxCms;
+use crate::api::Lcms;
 #[cfg(feature = "cms")]
 use crate::api::{JxlCms, JxlColorProfile};
 use crate::api::{
@@ -431,7 +431,7 @@ fn decode_jxl_to_f32(
 
     // Don't render spot colors into RGB — conformance references have raw channel data
     let options = JxlDecoderOptions {
-        cms: Some(Box::new(MoxCms::new())),
+        cms: Some(Box::new(Lcms::new())),
         render_spot_colors: false,
         ..JxlDecoderOptions::default()
     };
@@ -595,7 +595,7 @@ fn transform_pixels_to_icc(
     target_icc: &[u8],
     preserve_alpha: bool, // If true, preserve alpha channel when transforming RGBA to RGB
 ) -> Result<(usize, Vec<f32>), String> {
-    let cms = MoxCms::new();
+    let cms = Lcms::new();
 
     let target_profile = JxlColorProfile::Icc(target_icc.to_vec());
 

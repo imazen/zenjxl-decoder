@@ -485,7 +485,7 @@ impl JxlColorEncoding {
         Ok(())
     }
 
-    pub fn from_internal(internal: &ColorEncoding) -> Result<Self> {
+    pub(crate) fn from_internal(internal: &ColorEncoding) -> Result<Self> {
         let rendering_intent = internal.rendering_intent;
         if internal.color_space == ColorSpace::XYB {
             if rendering_intent != RenderingIntent::Perceptual {

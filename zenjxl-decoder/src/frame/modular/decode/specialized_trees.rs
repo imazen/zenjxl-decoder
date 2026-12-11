@@ -465,6 +465,14 @@ pub struct SingleGradientOnly {
 }
 
 impl SingleGradientOnly {
+    #[cfg(test)]
+    pub(crate) fn for_test(clustered_ctx: usize) -> Self {
+        Self {
+            clustered_ctx,
+            single_value: None,
+        }
+    }
+
     pub(super) fn clustered_ctx(&self) -> usize {
         self.clustered_ctx
     }

@@ -44,7 +44,7 @@
 //! # Features
 //!
 //! - `threads` -- rayon-based parallel group decode and render.
-//! - `cms` -- [`moxcms`](https://crates.io/crates/moxcms) ICC profile transforms
+//! - `cms` -- [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC profile transforms
 //!   (required for CMYK input).
 //! - `jpeg` -- lossless JPEG reconstruction from JXL containers.
 //! - `all-simd` / `sse42` / `avx` / `avx512` / `neon` / `wasm128` -- SIMD backends.

@@ -8,22 +8,133 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ## [Unreleased]
 
+### Queued breaking changes
+<!-- Breaking changes that will ship together in the next 0.x minor release.
+     Add items here as you discover them. Do NOT ship these piecemeal. -->
+- Consider upstream jxl-rs `d7ecec1`'s `set_pixel_format(..) -> Result`,
+  which rejects format changes after the first frame header. Not needed for
+  safety here: format changes between frames decode correctly
+  (`pixel_format_can_change_between_frames`), so this would only be for
+  upstream API parity, and it would remove per-frame format switching.
+
+## [0.4.0] - 2026-12-10
+
+### Migrating from 0.3.10
+
+Verified against crates.io `0.3.10` with `cargo public-api diff` (default and
+all features) and `cargo semver-checks`. Default features (`all-simd`) and the
+MSRV (1.89) are unchanged.
+
+**Errors carry a source location.** The `Result` alias is now
+`Result<T, At<Error>>` ([`whereat`](https://docs.rs/whereat)) instead of
+`Result<T, Error>`, for every fallible API including `decode`/`decode_with`
+and `JxlCms`/`JxlCmsTransformer` implementations.
+
+```rust
+// 0.3.10
+match zenjxl_decoder::decode(&bytes) {
+    Err(Error::OutOfBounds(_)) => { /* truncated */ }
+    ...
+}
+// 0.4.0
+match zenjxl_decoder::decode(&bytes) {
+    Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => { /* truncated */ }
+    ...
+}
+```
+
+Borrow the cause with `e.error()` or take it with `e.decompose().0`. A custom
+`JxlCms` returns its `Error` through `?` or `.into()` (`From<E> for At<E>`).
+`Error::kind()` returns the new coarse `ErrorClass` (`InvalidBitstream`,
+`LimitExceeded`, `OutOfMemory`, `Cancelled`, `Unsupported`, …). Match on it
+when you only need the category.
+
+**Signature and type changes**
+
+| 0.3.10 | 0.4.0 |
+|---|---|
+| `flush_pixels(..) -> Result<()>` (both decoder states, `JxlDecoderInner`) | `-> Result<bool>`: `true` when new pixels were written since the previous call |
+| `JxlColorType` had 6 variants | adds `Cmyk`; exhaustive `match`es need an arm |
+| `JxlColorType::add_alpha() -> Self` | `-> Option<Self>` (`None` for `Cmyk`) |
+| `trait JxlCms` | `trait JxlCms: Send` (no `Sync` bound) |
+| `OwnedRawImage::prefault_parallel()` | `prefault_parallel(parallel: bool)` |
+| `api::MoxCms`, features `cms` (moxcms) and `moxcms` | `api::Lcms` behind `cms` (pure-Rust [`lcms`](https://crates.io/crates/lcms) 0.1.2); the `moxcms` feature is gone |
+| `JxlDecoderOptions::progressive_mode`, `JxlProgressiveMode` | removed (nothing read them); use `reject_progressive` to refuse progressive files |
+| `JxlBitstreamInput::unconsume` | removed (the decoder never called it); use `file_length()` to find where a file ends |
+| `JxlColorEncoding::from_internal`, `Image::new_tracked`, `Image::new_with_padding_tracked`, `Image::distinct_full_rows_mut` | removed from the public API (their signatures used crate-private types) |
+| `zenjxl-decoder-simd`: `{Sse42,Avx,Avx512}Descriptor::token()`, `*Descriptor::from_token()` | `token()` crate-private; `from_token()` `#[doc(hidden)]` (macro-internal) |
+
+**Behavior changes that still compile**
+
+- **Level 5 limits by default.** `JxlDecoderLimits::default()` and
+  `restrictive()` now enforce JPEG XL Level 5 (Annex M) bounds: image and
+  frame size, extra channels, MA trees, transforms, spline/patch area and
+  more. Level 10 files fail with an `ErrorClass::LimitExceeded` error. Opt in
+  with `JxlDecoderLimits::default().with_max_codestream_level(JxlCodestreamLevel::Level10)`;
+  `unlimited()` selects Level 10. CMYK (Black extra channel) requires Level 10.
+- **Timeouts are `Error::Stopped { reason }`.** 0.3.10 mapped every stop
+  reason to `Error::Cancelled`. Explicit cancellation still returns
+  `Cancelled`; a deadline now returns `Stopped`. Use
+  `e.error().kind() == ErrorClass::Cancelled` or `stop_reason()` to catch both.
+- **Damaged containers end instead of stalling.** A complete last codestream
+  box whose codestream is short returns `Error::UnexpectedCodestreamBoxEnd`
+  instead of asking for more input forever. To render what was decoded, set
+  `recover_partial_image` and call `flush_pixels` when `codestream_ended()`.
+- **`coalescing(false)` is enforced.** 0.3.10 accepted and ignored it. It now
+  yields local F32 layers (`frame_layer_info()`) or returns
+  `UncoalescedOutputUnsupported` / `UncoalescedOutputRequirement` for
+  combinations it cannot honour. These include orientation adjustment, previews,
+  premultiplication, an intensity target, a CMS, and seeking.
+- **`reconstruct_jpeg` reports unwritable reconstruction data** as
+  `Error::InvalidJbrd` instead of `Ok(None)`.
+- **`JxlPixelFormat::rgba8/rgba16/rgba_f16/rgba_f32(n)`** mark their `n` extra
+  channels as not requested (`None`). Pass only the color buffer, or set
+  `extra_channel_format` explicitly.
+- **Pixel output changes:** raw CMYK output is no longer multiplied by K (it
+  matches libjxl v0.12). Several conformance fixes listed below change pixels
+  toward libjxl: noise rounding, inverse-XYB arithmetic, spline spacing and
+  cropped/referenced frames. Output through a CMS now comes from `lcms` rather
+  than moxcms, so CMS-converted samples can differ slightly from 0.3.10.
+  CMYK→sRGB matches djxl v0.12 byte for byte.
+- **Names** (frame and extra-channel) decode as UTF-8 (lossy) instead of Latin-1.
+- `restrictive()` now admits 120 MP images (was 100 MP) and 16 MiB ICC
+  profiles (was 1 MiB).
+- `JxlDecoder<State>` and `JxlDecoderOptions` are now `Send`.
+
+Packaging: the published `zenjxl-decoder` crate no longer contains `tests/`
+or `benches/`. Test fixtures download on demand through `codec-corpus`.
+
+### Highlights since 0.3.10
+
+- **Upstream `libjxl/jxl-rs` conformance & safety sync (through `7fae9ff8`):** fixed O(k²) dictionary scanning in `perform_blending` no-blending fast path (`1a5b5d31`), rejected `ExtraChannel::Reserved0..=Reserved7` in `ExtraChannelInfo::check` (`36e789de`), decoded header `String` names as UTF-8 (`a86e738a`), accepted `ColorSpace::Unknown` when `want_icc == true` (`ae0e74a3`), installed `ExtendToImageDimensionsStage` for cropped post-CT `ReferenceOnly` frames (`06ed615e`), replaced and recycled pending pipeline buffers on duplicate channel sends (`0de63fe6`), and documented the post-error drop/rewind contract on `flush_pixels` (`7fae9ff8`).
+- **Uncoalesced layer output & API additions:** added raw/local F32 uncoalesced layer output (`coalescing: false`, `JxlLayerInfo` / `JxlLayerBlend` / `JxlLayerBlendMode`), `JxlPixelFormat::cmyk_f32`, `JxlColorProfile::try_as_icc_with_intensity_target`, `Error::Stopped` + `Error::stop_reason()`, `JxlDecoderLimits::max_frame_headers`, and source extra-channel / frame-timecode metadata APIs.
+- **Lossless prefix + LZ77 decode acceleration:** added a dedicated single-Gradient row loop for prefix-coded non-RLE LZ77 modular streams, improving `jixel` fast-decode throughput by 1.80× single-threaded (RGB8) / 1.78× (RGB16) on AMD Zen 4 and 1.31× (RGB8, 29-image corpus) / 1.69× (RGB16, 6-image corpus) on Apple M6 ARM64 with bit-exact parity.
+- **VarDCT lossy DC-only bypass:** skipped dequantization, IDCT, and scatter for single-pass AC-empty 8×8 VarDCT blocks (with exact bit-level guards for `-0.0`, non-finite, and AFV range limits, plus multi-pass coefficient-persistence protection), improving 29-image q80 lossy decode throughput by 1.2–1.6% aggregate on AMD Zen 4 (up to 4.4% on flat/UI content) and 0.7% aggregate on Apple M6 ARM64 (up to 1.45% on large interiors) with bit-exact parity.
+- **Pure-Rust `lcms` color management:** migrated both `zenjxl-decoder` (`cms` feature, `api::Lcms`, sharing one immutable `lcms::api::Plan` across workers) and `zenjxl-decoder-cli` (replacing C `lcms2`) to Imazen's `#![forbid(unsafe_code)]` [`lcms`](https://crates.io/crates/lcms) `0.1.2` (bit-exact port of Little CMS 2.20), matching `djxl`'s CMYK reference bytes identically with zero C dependencies.
+- **Release packaging & dependency alignment:** aligned `zenjxl-decoder`, `zenjxl-decoder-simd`, and `zenjxl-decoder-macros` at `0.4.0`; removed `[patch.crates-io]` git pins; switched `zenjxl-decoder-cli` to published `zenpng 0.2.0` (`zenpixels 0.6` / `zencodec 0.2`); updated `archmage`/`magetypes` `0.9.33`, `brotli` `9.1.5`, `byteorder` `1.5.1`, `vergen-gitcl` `10.1.0`; trimmed `zenjxl-decoder` `.crate` package to `/src/**` and `/LICENSE*` (778 KiB).
+
+### Details
+
+The sections below were recorded batch by batch during development and keep
+their original commit references. Entries that mention MoxCMS or LCMS2 describe
+the CMS providers of that time; both are replaced by `lcms` in this release.
+
 ### Changed
 
 - Tests: the conformance harnesses cover both libjxl/conformance lists, each
   at its level (`spot` and `mul_no_extra_channels` at Level 10 per ISO/IEC
   18181-1 Annex M, Table M.1, with a regular test of their Level 5 refusal).
-  New `zenjxl-decoder-cli/tests/conformance_lcms.rs` decodes with lcms2 and
+  New `zenjxl-decoder-cli/tests/conformance_lcms.rs` decodes with the CLI's
+  CMS provider (pure-Rust `lcms` since this release) and
   checks `test.json` metadata, embedded `original.icc` and `reconstructed.jpg`
   byte for byte (40/40 cases). CI runs conformance on pushes to `main` in
   `conformance.yml`, including the Level 10 list and the strict harness.
 
-- Upgrade `archmage` and `magetypes` to `0.9.33` (including `fuzz/Cargo.lock`,
-  retaining `moxcms` 0.9.1 in `Cargo.lock`).
+- Upgrade `archmage` and `magetypes` to `0.9.33` (including `fuzz/Cargo.lock`).
 - Bump compatible stable dependencies (`enough` 0.4.5, `almost-enough` 0.4.5,
   `thiserror` 2.0.21, `smallvec` 1.16.6, `brotli` 9.1.3, `zenbench` 0.1.11,
   `zenutils-apidoc` 0.1.1, and CLI/macro dependencies) and refresh `Cargo.lock`
-  and `fuzz/Cargo.lock` (retaining `moxcms` 0.9.1 in `Cargo.lock`).
+  and `fuzz/Cargo.lock`.
 - Pass `CROSS_CONTAINER_OPTS="--security-opt seccomp=unconfined"` in the
   `test-i686` CI job.
 
@@ -43,8 +154,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   the safe i32 vector range, preserving the specified result when the residual
   plus tendency crosses the signed 32-bit boundary.
 
-- CLI: write PNG and APNG output through zenpng (zenpixels-0.5 branch,
-  `a25ffa82`, pinned by git with matching workspace patches; CLI MSRV 1.93).
+- CLI: write PNG and APNG output through `zenpng` 0.2.0 (CLI MSRV 1.93).
   The former `png` 0.18.1 `StreamWriter` path put a sequence number into
   every IDAT chunk of animated output, which independent decoders reject.
   Samples keep their decoded depth and colour under zero alpha; sRGB output
@@ -325,20 +435,6 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   repo was out of scope; it belongs in `jxl-encoder/docs/JXL_ENCODER_LEARNINGS.md`.
 - `docs/UPSTREAM_SYNC.md` records libjxl/jxl-rs#956 against the #752 row, and
   which of the five out-of-order `jxlp` defects are fork-only.
-
-### QUEUED BREAKING CHANGES
-- Require `JxlCms: Send` so decoder states can migrate between workers. Non-Send providers need adaptation; no `Sync` bound is added to providers (`fb429d4f`, approved PR60).
-<!-- Breaking changes that will ship together in the next 0.x minor release.
-     Add items here as you discover them. Do NOT ship these piecemeal. -->
-- Raw coalescing behavior remains under review in draft PR75 for issue 57.
-  `coalescing` / `with_coalescing()` already exist on main, where false is
-  currently ignored. The draft implements qualified local F32 output and refuses unsupported
-  representations and operations. General raw-layer support is not complete.
-- Consider upstream jxl-rs `d7ecec1`'s `set_pixel_format(..) -> Result`,
-  which rejects format changes after the first frame header. Not needed for
-  safety here: format changes between frames decode correctly
-  (`pixel_format_can_change_between_frames`), so this would only be for
-  upstream API parity, and it would remove per-frame format switching.
 
 ### Changed
 

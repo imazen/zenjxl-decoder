@@ -53,11 +53,13 @@ impl MemoryTracker {
     }
 
     /// Returns true if this tracker has a limit configured.
+    #[cfg(test)]
     pub fn has_limit(&self) -> bool {
         self.inner.is_some()
     }
 
     /// Returns the current allocated bytes.
+    #[cfg(test)]
     pub fn allocated(&self) -> u64 {
         self.inner
             .as_ref()
@@ -66,6 +68,7 @@ impl MemoryTracker {
     }
 
     /// Returns the limit, or None if unlimited.
+    #[cfg(test)]
     pub fn limit(&self) -> Option<u64> {
         self.inner.as_ref().map(|i| i.limit)
     }

@@ -37,6 +37,7 @@ pub mod render_edges;
 pub mod streaming;
 pub mod synthetic;
 pub mod upstream_2026_11;
+pub mod upstream_2026_12;
 
 mod before_ct_blending;
 mod cms_contract;

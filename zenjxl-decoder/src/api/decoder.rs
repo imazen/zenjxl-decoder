@@ -351,6 +351,9 @@ impl JxlDecoder<WithImageInfo> {
     /// Returns `true` if any new pixels were written to `buffers` since the
     /// previous call to `flush_pixels`; `false` if nothing new was rendered.
     ///
+    /// If this returns an `Err`, the decoder is left in an unspecified state and
+    /// must be dropped (or rewound via [`Self::rewind`]) before further use.
+    ///
     /// Note: see `process` for alignment requirements for the buffer data.
     pub fn flush_pixels(&mut self, buffers: &mut [JxlOutputBuffer<'_>]) -> Result<bool> {
         self.inner.flush_pixels(buffers)
@@ -488,6 +491,9 @@ impl JxlDecoder<WithFrameInfo> {
     ///
     /// Returns `true` if any new pixels were written to `buffers` since the
     /// previous call to `flush_pixels`; `false` if nothing new was rendered.
+    ///
+    /// If this returns an `Err`, the decoder is left in an unspecified state and
+    /// must be dropped before further use.
     ///
     /// Note: see `process` for alignment requirements for the buffer data.
     pub fn flush_pixels(&mut self, buffers: &mut [JxlOutputBuffer<'_>]) -> Result<bool> {
@@ -4700,5 +4706,75 @@ pub(crate) mod tests {
         assert_eq!(last.origin, (1860, 950));
         assert_eq!(last.size, (1024, 576));
         assert!(last.is_last);
+    }
+
+    /// Upstream jxl-rs `06ed615e`: a cropped post-CT `ReferenceOnly` frame must
+    /// install `ExtendToImageDimensionsStage` so saving to the full-canvas
+    /// reference slot does not fail or panic during partial flushes.
+    #[test]
+    fn cropped_reference_only_post_ct_flush() {
+        const DATA: &[u8] = &[
+            255, 10, 79, 4, 93, 0, 32, 38, 28, 224, 0, 250, 82, 0, 0, 116, 0, 0, 0, 0, 12, 0, 0, 0,
+            0, 3, 255, 3, 3, 3, 3, 3, 3, 3, 3, 3, 13, 10, 135, 10, 0, 3, 0, 3, 3, 3, 255, 255, 255,
+            3, 3, 3, 3, 3, 3,
+        ];
+        for use_simple_pipeline in [false, true] {
+            let mut input = DATA;
+            let ProcessingResult::Complete { result: mut dec } =
+                JxlDecoder::new(JxlDecoderOptions::default())
+                    .process(&mut input)
+                    .unwrap()
+            else {
+                panic!("image header incomplete");
+            };
+            dec.set_use_simple_pipeline(use_simple_pipeline);
+            let mut raw = vec![0u8; 64 * 64 * 3 * 4];
+            let mut bufs = [JxlOutputBuffer::new(&mut raw, 64, 64 * 3 * 4)];
+            match dec.process(&mut input).unwrap() {
+                ProcessingResult::NeedsMoreInput { mut fallback, .. } => {
+                    assert!(!fallback.flush_pixels(&mut bufs).unwrap());
+                    assert!(!fallback.flush_pixels(&mut bufs).unwrap());
+                }
+                ProcessingResult::Complete { result: frame } => {
+                    match frame.process(&mut input, &mut bufs).unwrap() {
+                        ProcessingResult::NeedsMoreInput { mut fallback, .. } => {
+                            assert!(!fallback.flush_pixels(&mut bufs).unwrap());
+                            assert!(!fallback.flush_pixels(&mut bufs).unwrap());
+                        }
+                        ProcessingResult::Complete { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn header_string_reads_utf8_names() {
+        use crate::bit_reader::BitReader;
+        use crate::headers::encodings::{Empty, UnconditionalCoder};
+
+        // U32Coder::Select(0, Bits(4), BitsOffset{5,16}, BitsOffset{10,48}):
+        // selector=1 (2 bits: 01), 4-bit length=5 (0101) => 6 bits = 0b0101_01 (0x15),
+        // followed by UTF-8 bytes for "café" = [0x63, 0x61, 0x66, 0xc3, 0xa9].
+        let payload = "café".as_bytes();
+        assert_eq!(payload.len(), 5);
+        let mut bits: u64 = 0b01 | ((payload.len() as u64) << 2);
+        let mut bit_len = 6;
+        let mut bytes = Vec::new();
+        for &b in payload {
+            bits |= (b as u64) << bit_len;
+            bit_len += 8;
+            while bit_len >= 8 {
+                bytes.push((bits & 0xff) as u8);
+                bits >>= 8;
+                bit_len -= 8;
+            }
+        }
+        if bit_len > 0 {
+            bytes.push((bits & 0xff) as u8);
+        }
+        let mut br = BitReader::new(&bytes);
+        let decoded = String::read_unconditional(&(), &mut br, &Empty {}).unwrap();
+        assert_eq!(decoded, "café");
     }
 }
