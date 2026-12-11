@@ -17,7 +17,7 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   (`pixel_format_can_change_between_frames`), so this would only be for
   upstream API parity, and it would remove per-frame format switching.
 
-## [0.4.0] - 2026-12-10
+## [0.4.0] - 2026-12-11
 
 ### Migrating from 0.3.10
 
