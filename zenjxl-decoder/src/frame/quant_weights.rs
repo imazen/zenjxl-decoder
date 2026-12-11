@@ -1104,6 +1104,15 @@ impl DequantMatrices {
         Ok(weights.into_boxed_slice())
     }
 
+    #[cfg(test)]
+    pub(crate) fn default_library() -> Self {
+        Self {
+            tables: [const { None }; QuantTable::CARDINALITY],
+            #[cfg(feature = "jpeg")]
+            raw_qtable: None,
+        }
+    }
+
     pub fn matrix(&self, quant_kind: HfTransformType, c: usize) -> &[f32] {
         let qt_idx = QuantTable::for_strategy(quant_kind) as usize;
         let table = self.tables[qt_idx]
