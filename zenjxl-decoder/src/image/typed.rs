@@ -146,7 +146,7 @@ impl<T: ImageDataType> Image<T> {
     /// Creates a new image after checking the memory tracker budget.
     /// The image tracks its allocation and releases the budget on drop.
     #[instrument(ret, err)]
-    pub fn new_tracked(size: (usize, usize), tracker: &MemoryTracker) -> Result<Image<T>> {
+    pub(crate) fn new_tracked(size: (usize, usize), tracker: &MemoryTracker) -> Result<Image<T>> {
         let alloc_size = Self::allocation_size(size);
         tracker.try_allocate(alloc_size)?;
         // Guard ensures budget is rolled back if the allocation below fails.
@@ -154,26 +154,6 @@ impl<T: ImageDataType> Image<T> {
         let mut img = Self::new(size)?;
         img.raw.set_tracker(tracker.clone(), alloc_size);
         guard.disarm(); // Ownership transferred to OwnedRawImage's Drop.
-        Ok(img)
-    }
-
-    /// Creates a new image with padding after checking the memory tracker budget.
-    /// The image tracks its allocation and releases the budget on drop.
-    #[instrument(ret, err)]
-    pub fn new_with_padding_tracked(
-        size: (usize, usize),
-        offset: (usize, usize),
-        padding: (usize, usize),
-        tracker: &MemoryTracker,
-    ) -> Result<Image<T>> {
-        let total_width = size.0.saturating_add(offset.0).saturating_add(padding.0);
-        let total_height = size.1.saturating_add(offset.1).saturating_add(padding.1);
-        let alloc_size = Self::allocation_size((total_width, total_height));
-        tracker.try_allocate(alloc_size)?;
-        let guard = MemoryGuard::new(tracker.clone(), alloc_size);
-        let mut img = Self::new_with_padding(size, offset, padding)?;
-        img.raw.set_tracker(tracker.clone(), alloc_size);
-        guard.disarm();
         Ok(img)
     }
 
@@ -269,7 +249,7 @@ impl<T: ImageDataType> Image<T> {
     /// the row at index 0 will be the first row of the *padding*, unlike with all the other row
     /// accessors.
     #[inline(always)]
-    pub fn distinct_full_rows_mut<I: DistinctRowsIndexes>(
+    pub(crate) fn distinct_full_rows_mut<I: DistinctRowsIndexes>(
         &mut self,
         rows: I,
     ) -> I::CastOutput<'_, T> {

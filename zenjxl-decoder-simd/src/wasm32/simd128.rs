@@ -18,6 +18,7 @@ use super::super::{F32SimdVec, I32SimdVec, SimdDescriptor, SimdMask, U8SimdVec, 
 pub struct Wasm128Descriptor(());
 
 impl Wasm128Descriptor {
+    #[doc(hidden)]
     #[inline]
     pub fn from_token(_token: archmage::Wasm128Token) -> Self {
         Self(())

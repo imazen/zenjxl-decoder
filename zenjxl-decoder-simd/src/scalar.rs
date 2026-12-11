@@ -13,6 +13,7 @@ use super::{F32SimdVec, I32SimdVec, SimdDescriptor, SimdMask, U8SimdVec, U16Simd
 pub struct ScalarDescriptor;
 
 impl ScalarDescriptor {
+    #[doc(hidden)]
     #[inline]
     pub fn from_token(_token: archmage::ScalarToken) -> Self {
         Self

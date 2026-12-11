@@ -101,6 +101,7 @@ impl CustomXY {
         (self.x as f32 / 1_000_000.0, self.y as f32 / 1_000_000.0)
     }
 
+    #[cfg(test)]
     pub fn from_f32_coords(x: f32, y: f32) -> Self {
         Self {
             x: (x * 1_000_000.0).round() as i32,

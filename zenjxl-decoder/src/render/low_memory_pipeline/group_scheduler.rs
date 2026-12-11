@@ -287,6 +287,7 @@ impl InputBuffer {
         std::array::from_fn(|c| self.data[c].take())
     }
 
+    #[cfg(feature = "threads")]
     pub(super) fn has_buffer(&self, chan: usize) -> bool {
         self.data[chan].is_some()
     }

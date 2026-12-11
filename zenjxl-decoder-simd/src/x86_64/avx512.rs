@@ -19,13 +19,14 @@ use std::ops::{
 pub struct Avx512Descriptor(archmage::X64V4Token);
 
 impl Avx512Descriptor {
+    #[doc(hidden)]
     #[inline]
     pub fn from_token(token: archmage::X64V4Token) -> Self {
         Self(token)
     }
 
     #[inline(always)]
-    pub fn token(&self) -> archmage::X64V4Token {
+    pub(crate) fn token(&self) -> archmage::X64V4Token {
         self.0
     }
 

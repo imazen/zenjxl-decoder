@@ -20,12 +20,13 @@ use super::super::{F32SimdVec, I32SimdVec, SimdDescriptor, SimdMask, U8SimdVec, 
 pub struct NeonDescriptor(archmage::NeonToken);
 
 impl NeonDescriptor {
+    #[doc(hidden)]
     #[inline]
     pub fn from_token(token: archmage::NeonToken) -> Self {
         Self(token)
     }
     #[inline(always)]
-    pub fn token(&self) -> archmage::NeonToken {
+    pub(crate) fn token(&self) -> archmage::NeonToken {
         self.0
     }
 }
