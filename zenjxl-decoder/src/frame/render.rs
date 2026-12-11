@@ -2311,8 +2311,12 @@ impl Frame {
                 &decoder_state.file_header,
                 decoder_state.reference_frames.clone(),
             )?);
-            // TODO(veluca): we might not need to add an extend stage if the image size is
-            // compatible with the frame size.
+        }
+        let image_size = (
+            decoder_state.file_header.size.xsize() as usize,
+            decoder_state.file_header.size.ysize() as usize,
+        );
+        if frame_header.needs_extend(image_size) {
             pipeline = pipeline.add_extend_stage(ExtendToImageDimensionsStage::new(
                 frame_header,
                 &decoder_state.file_header,

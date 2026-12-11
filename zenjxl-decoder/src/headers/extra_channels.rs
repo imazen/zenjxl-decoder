@@ -101,8 +101,60 @@ impl ExtraChannelInfo {
     fn check(&self, _: &Empty) -> Result<(), Error> {
         if self.dim_shift > 3 {
             Err(Error::DimShiftTooLarge(self.dim_shift))
+        } else if (ExtraChannel::Reserved0 as u32..=ExtraChannel::Reserved7 as u32)
+            .contains(&(self.ec_type as u32))
+        {
+            Err(Error::InvalidEnum(
+                self.ec_type as u32,
+                "ExtraChannel".to_string(),
+            ))
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_reserved_extra_channel_types() {
+        for reserved in [
+            ExtraChannel::Reserved0,
+            ExtraChannel::Reserved1,
+            ExtraChannel::Reserved2,
+            ExtraChannel::Reserved3,
+            ExtraChannel::Reserved4,
+            ExtraChannel::Reserved5,
+            ExtraChannel::Reserved6,
+            ExtraChannel::Reserved7,
+        ] {
+            let info = ExtraChannelInfo::new(
+                false,
+                reserved,
+                BitDepth::f32(),
+                0,
+                String::new(),
+                false,
+                None,
+                None,
+            );
+            assert!(
+                matches!(info.check(&Empty {}), Err(Error::InvalidEnum(_, _))),
+                "expected InvalidEnum for {reserved:?}"
+            );
+        }
+        let ok = ExtraChannelInfo::new(
+            false,
+            ExtraChannel::Unknown,
+            BitDepth::f32(),
+            0,
+            String::new(),
+            false,
+            None,
+            None,
+        );
+        assert!(ok.check(&Empty {}).is_ok());
     }
 }

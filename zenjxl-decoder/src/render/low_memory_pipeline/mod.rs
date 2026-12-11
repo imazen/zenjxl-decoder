@@ -568,21 +568,22 @@ impl RenderPipeline for LowMemoryRenderPipeline {
         buffer_splitter: &mut BufferSplitter,
     ) -> Result<()> {
         if self.shared.channel_is_used[channel] {
-            // Cascading transforms (squeeze, palette) may re-produce output
-            // for a channel/group already stored but not yet rendered (waiting
-            // for other channels). Skip the duplicate — the first buffer is
-            // valid and ready_channels is already incremented.
-            if self.input_buffers[group_id].has_buffer(channel) {
-                return Ok(());
-            }
             debug!(
                 "filling data for group {}, channel {}, using type {:?}",
                 group_id,
                 channel,
                 T::DATA_TYPE_ID,
             );
-            self.input_buffers[group_id].set_buffer(channel, buf.into_raw());
+            let replaced = self.input_buffers[group_id].set_buffer(channel, buf.into_raw());
             self.shared.group_chan_complete[group_id][channel] = complete;
+            if let Some(old) = replaced {
+                // Replacing a pending buffer (e.g., noise re-sent on a
+                // subsequent flush while another channel is still missing, or
+                // cascading modular transforms) keeps ready_channels unchanged
+                // and does not make the group newly ready.
+                self.store_scratch_buffer(channel, 0, old);
+                return Ok(());
+            }
 
             if !self.store_only {
                 self.render_with_new_group(group_id, buffer_splitter)?;
@@ -877,7 +878,9 @@ impl LowMemoryRenderPipeline {
         complete: bool,
         buf: Image<T>,
     ) {
-        self.input_buffers[group_id].set_buffer(channel, buf.into_raw());
+        if let Some(old) = self.input_buffers[group_id].set_buffer(channel, buf.into_raw()) {
+            self.store_scratch_buffer(channel, 0, old);
+        }
         self.shared.group_chan_complete[group_id][channel] = complete;
     }
 
