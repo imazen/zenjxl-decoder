@@ -205,7 +205,7 @@ Against the [libjxl/conformance](https://github.com/libjxl/conformance) suite, b
 
 ```bash
 just conformance-data ~/conformance             # 1.2 GB
-CONFORMANCE_PATH=~/conformance just conformance-lcms    # CLI lcms2 provider
+CONFORMANCE_PATH=~/conformance just conformance-lcms    # CLI lcms provider
 CONFORMANCE_PATH=~/conformance just conformance-cms    # library, pure-Rust lcms
 ```
 
