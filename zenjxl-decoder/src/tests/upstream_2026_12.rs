@@ -25,6 +25,9 @@ fn input(name: &str) -> Vec<u8> {
 /// stays pending then receives its noise again on the next render. That must
 /// neither panic nor double-count the channel. Upstream only requires "no
 /// panic" here (the file is truncated); both renderers are exercised.
+///
+/// This fork already skipped duplicate sends instead of asserting, so the
+/// test also passes before the port; it guards the replacement path.
 #[test]
 fn partial_render_resends_noise() {
     let data = input("partial_render_resend_noise.jxl");
@@ -40,6 +43,9 @@ fn partial_render_resends_noise() {
 /// through that grid used to index past empty input tiles. Both fixtures are
 /// lossless gradients encoded by libjxl with 128px groups. The two renderers
 /// and streamed input must agree bit for bit.
+///
+/// Passes before and after the port: this fork never promotes global squeeze
+/// outputs to the HF grid, so the 1px tiles do not arise here.
 #[test]
 fn squeeze_1px_grid_tiles() {
     for name in ["squeeze_1px_tiles_wide.jxl", "squeeze_1px_tiles_tall.jxl"] {
