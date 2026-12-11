@@ -82,6 +82,18 @@ pub struct Histograms {
     codes: Codes,
 }
 
+/// Prefix-code tables and hybrid-uint configs for LZ77 literal decoding:
+/// literals through `table`/`uint`, copy lengths through `len_uint`, and copy
+/// distances through `dist_table`/`dist_uint`. The caller is responsible for
+/// checking that the symbol reader is in the non-RLE LZ77 state.
+pub(crate) struct PrefixLz77Parts<'a> {
+    pub(crate) table: &'a Table,
+    pub(crate) dist_table: &'a Table,
+    pub(crate) uint: HybridUint,
+    pub(crate) len_uint: HybridUint,
+    pub(crate) dist_uint: HybridUint,
+}
+
 #[derive(Debug)]
 pub struct Lz77State {
     min_symbol: u32,
@@ -364,9 +376,9 @@ impl SymbolReader {
         }
     }
 
-    /// Access parts needed by the specialized ANS+LZ77 single-gradient loop.
+    /// Access parts needed by the specialized single-gradient LZ77 loops.
     #[inline(always)]
-    pub(crate) fn as_lz77_ans_parts(
+    pub(crate) fn as_lz77_parts(
         &mut self,
     ) -> Option<(&mut Lz77State, u32, &mut bool, &mut bool, &mut u32)> {
         let SymbolReaderState::Lz77(lz) = &mut self.state else {
@@ -975,6 +987,24 @@ impl Histograms {
         self.lz_dist_cluster as usize
     }
 
+    /// The prefix tables and configs for LZ77 decoding of `cluster`, or
+    /// `None` for ANS-coded streams and streams without LZ77. The caller is
+    /// responsible for distinguishing non-RLE LZ77 from the RLE special case.
+    pub(crate) fn prefix_lz77_parts(&self, cluster: usize) -> Option<PrefixLz77Parts<'_>> {
+        let Codes::Huffman(codes) = &self.codes else {
+            return None;
+        };
+        let len_uint = *self.lz77_length_uint.as_ref()?;
+        let dist_cluster = self.lz_dist_cluster();
+        Some(PrefixLz77Parts {
+            table: codes.table(cluster),
+            dist_table: codes.table(dist_cluster),
+            uint: self.uint_configs[cluster],
+            len_uint,
+            dist_uint: self.uint_configs[dist_cluster],
+        })
+    }
+
     pub(crate) fn uses_prefix_codes(&self) -> bool {
         matches!(self.codes, Codes::Huffman(_))
     }
@@ -1174,13 +1204,28 @@ pub struct Checkpoint<const N: usize> {
 #[cfg(test)]
 impl Histograms {
     pub(crate) fn lz77_byte_histogram() -> Self {
+        Self::lz77_byte_histogram_with_configs(
+            240,
+            3,
+            HybridUint::new(8, 0, 0),
+            HybridUint::new(8, 0, 0),
+        )
+    }
+
+    pub(crate) fn lz77_byte_histogram_with_configs(
+        min_symbol: u32,
+        min_length: u32,
+        uint: HybridUint,
+        len_uint: HybridUint,
+    ) -> Self {
         let mut histograms = Self::reverse_octet(41);
         histograms.lz77_params = Lz77Params {
             enabled: true,
-            min_symbol: Some(240),
-            min_length: Some(3),
+            min_symbol: Some(min_symbol),
+            min_length: Some(min_length),
         };
-        histograms.lz77_length_uint = Some(HybridUint::new(8, 0, 0));
+        histograms.lz77_length_uint = Some(len_uint);
+        histograms.uint_configs[0] = uint;
         histograms
     }
 }

@@ -9,7 +9,9 @@ use crate::{
     bit_reader::BitReader,
     entropy_coding::{
         ans::{AnsCodes, Bucket},
-        decode::{Histograms, Lz77State, PlainCursor, SymbolReader, unpack_signed},
+        decode::{
+            Histograms, Lz77State, PlainCursor, PrefixLz77Parts, SymbolReader, unpack_signed,
+        },
         fused_prefix::FusedPrefixLut,
         hybrid_uint::HybridUint,
     },
@@ -360,7 +362,7 @@ fn try_decode_single_gradient_ans(
     }
 
     #[cfg(test)]
-    if tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed) {
+    if tests::is_prefix_lz77_disabled() {
         return false;
     }
     let Some(ans) = histograms.ans_codes() else {
@@ -429,7 +431,7 @@ fn decode_single_gradient_ans_lz77_inner<
 ) {
     let mut fb = br.take_fast();
     let (lz, mut ans_state, lz77_repeat, arithmetic_overflow, err_nbits_acc) =
-        reader.as_lz77_ans_parts().unwrap();
+        reader.as_lz77_parts().unwrap();
     let min_symbol = lz.min_symbol();
     let min_length = lz.min_length();
     let mut copy_pos = lz.copy_pos();
@@ -593,6 +595,232 @@ fn decode_single_gradient_ans_lz77_inner<
     br.put_fast(fb);
 }
 
+/// Dedicated tight row loop for a single-Gradient leaf decoded with prefix
+/// codes and non-RLE LZ77. This is the lossless shape written by jixel's
+/// fast encoder: `Speed::Fast` uses Huffman codes, while
+/// `DecodingSpeed::Fastest` suppresses meta-adaptive trees and leaves one
+/// Gradient leaf per channel. The generic reader pays the LZ77 state machine,
+/// `Codes` dispatch, and hybrid-uint indirection for every sample; this loop
+/// keeps the bit cursor and copy state in registers like the ANS counterpart
+/// above.
+#[archmage::attune(_v3, dispatch)]
+fn decode_single_gradient_prefix_lz77_inner<const UINT_KIND: u8>(
+    channel: &mut ModularChannel,
+    parts: PrefixLz77Parts<'_>,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+) {
+    let PrefixLz77Parts {
+        table,
+        dist_table,
+        uint,
+        len_uint,
+        dist_uint,
+    } = parts;
+    let mut fb = br.take_fast();
+    let (lz, _ans_state, lz77_repeat, arithmetic_overflow, err_nbits_acc) =
+        reader.as_lz77_parts().unwrap();
+    let min_symbol = lz.min_symbol();
+    let min_length = lz.min_length();
+    let mut copy_pos = lz.copy_pos();
+    let mut num_to_copy = lz.num_to_copy();
+    let mut num_decoded = lz.num_decoded();
+    let mut nbits_acc = 0u32;
+
+    let (width, height) = channel.data.size();
+
+    macro_rules! decode_lit {
+        ($tok:expr) => {{
+            match UINT_KIND {
+                1 => HybridUint::read_config_420_fast($tok, &mut fb, &mut nbits_acc),
+                2 => HybridUint::read_config_n00_fast::<0>($tok, &mut fb, &mut nbits_acc),
+                _ => uint.read_fast($tok, &mut fb, &mut nbits_acc),
+            }
+        }};
+    }
+
+    for y in 0..height {
+        let [row, top] = channel.data.distinct_full_rows_mut([y + 2, y + 1]);
+        let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        if y == 0 {
+            let mut left = 0i32;
+            let mut x = 0usize;
+            while x < width {
+                if num_to_copy > 0 {
+                    let run = (num_to_copy as usize).min(width - x);
+                    let window = lz.window_mut();
+                    for p in &mut row[x..x + run] {
+                        let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
+                        copy_pos += 1;
+                        window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                        num_decoded += 1;
+                        left = left.wrapping_add(unpack_signed(sym));
+                        *p = left;
+                    }
+                    num_to_copy -= run as u32;
+                    x += run;
+                    continue;
+                }
+                fb.refill_optimistic();
+                let token = table.read_fast(&mut fb);
+                if let Some(lz_token) = token.checked_sub(min_symbol) {
+                    if num_decoded == 0 {
+                        *lz77_repeat = true;
+                        row[x] = left;
+                        x += 1;
+                        continue;
+                    }
+                    let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
+                    let Some(count) = count.checked_add(min_length) else {
+                        warn!(count, min_length, "LZ77 num_to_copy overflow");
+                        *arithmetic_overflow = true;
+                        row[x] = left;
+                        x += 1;
+                        continue;
+                    };
+                    fb.refill_optimistic();
+                    let dist_tok = dist_table.read_fast(&mut fb);
+                    let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
+                    lz.set_copy_progress(copy_pos, 0, num_decoded);
+                    lz.apply_copy(dist_sym, count);
+                    copy_pos = lz.copy_pos();
+                    num_to_copy = lz.num_to_copy();
+                    num_decoded = lz.num_decoded();
+                } else {
+                    let sym = decode_lit!(token);
+                    let window = lz.window_mut();
+                    window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                    num_decoded += 1;
+                    left = left.wrapping_add(unpack_signed(sym));
+                    row[x] = left;
+                    x += 1;
+                }
+            }
+            continue;
+        }
+
+        let top = &top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
+        let mut left = top[0];
+        let mut top_left = top[0];
+        let mut x = 0usize;
+        while x < width {
+            if num_to_copy > 0 {
+                let run = (num_to_copy as usize).min(width - x);
+                let window = lz.window_mut();
+                for (p, &above) in row[x..x + run].iter_mut().zip(&top[x..x + run]) {
+                    let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
+                    copy_pos += 1;
+                    window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                    num_decoded += 1;
+                    let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                    left = guess.wrapping_add(unpack_signed(sym));
+                    *p = left;
+                    top_left = above;
+                }
+                num_to_copy -= run as u32;
+                x += run;
+                continue;
+            }
+            fb.refill_optimistic();
+            let token = table.read_fast(&mut fb);
+            if let Some(lz_token) = token.checked_sub(min_symbol) {
+                if num_decoded == 0 {
+                    *lz77_repeat = true;
+                    let above = top[x];
+                    let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                    left = guess;
+                    row[x] = left;
+                    top_left = above;
+                    x += 1;
+                    continue;
+                }
+                let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
+                let Some(count) = count.checked_add(min_length) else {
+                    warn!(count, min_length, "LZ77 num_to_copy overflow");
+                    *arithmetic_overflow = true;
+                    let above = top[x];
+                    let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                    left = guess;
+                    row[x] = left;
+                    top_left = above;
+                    x += 1;
+                    continue;
+                };
+                fb.refill_optimistic();
+                let dist_tok = dist_table.read_fast(&mut fb);
+                let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
+                lz.set_copy_progress(copy_pos, 0, num_decoded);
+                lz.apply_copy(dist_sym, count);
+                copy_pos = lz.copy_pos();
+                num_to_copy = lz.num_to_copy();
+                num_decoded = lz.num_decoded();
+            } else {
+                let sym = decode_lit!(token);
+                let window = lz.window_mut();
+                window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                num_decoded += 1;
+                let above = top[x];
+                let guess = clamped_gradient(left as i64, above as i64, top_left as i64) as i32;
+                left = guess.wrapping_add(unpack_signed(sym));
+                row[x] = left;
+                top_left = above;
+                x += 1;
+            }
+        }
+    }
+
+    lz.set_copy_progress(copy_pos, num_to_copy, num_decoded);
+    *err_nbits_acc |= nbits_acc;
+    br.put_fast(fb);
+}
+
+fn try_decode_single_gradient_prefix_lz77(
+    channel: &mut ModularChannel,
+    cluster: usize,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+    histograms: &Histograms,
+) -> bool {
+    #[cfg(test)]
+    if tests::is_prefix_lz77_disabled() {
+        return false;
+    }
+    let Some(parts) = histograms.prefix_lz77_parts(cluster) else {
+        return false;
+    };
+    if reader.as_lz77_parts().is_none() {
+        return false;
+    }
+    // FastBits tracks an optimistic EOF deficit in an i32. Each output sample
+    // can consume at most two 46-bit Huffman+hybrid-uint reads (a copy-length
+    // token plus its distance token), so this conservative sample bound keeps
+    // the saturated deficit exact even at the end of a maximally malformed
+    // channel. Larger channels stay on the generic reader, whose counter is
+    // wider on 64-bit targets.
+    let (width, height) = channel.data.size();
+    let Some(samples) = width.checked_mul(height) else {
+        return false;
+    };
+    if samples > i32::MAX as usize / 92 {
+        return false;
+    }
+    let uint_kind: u8 = if parts.uint.is_config_420() {
+        1
+    } else if parts.uint.is_config_n00(0) {
+        2
+    } else {
+        0
+    };
+    match uint_kind {
+        1 => decode_single_gradient_prefix_lz77_inner::<1>(channel, parts, reader, br),
+        2 => decode_single_gradient_prefix_lz77_inner::<2>(channel, parts, reader, br),
+        _ => decode_single_gradient_prefix_lz77_inner::<0>(channel, parts, reader, br),
+    }
+    #[cfg(test)]
+    tests::record_prefix_lz77_use();
+    true
+}
+
 fn try_decode_single_gradient_ans_lz77(
     channel: &mut ModularChannel,
     cluster: usize,
@@ -601,7 +829,7 @@ fn try_decode_single_gradient_ans_lz77(
     histograms: &Histograms,
 ) -> bool {
     #[cfg(test)]
-    if tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed) {
+    if tests::is_prefix_lz77_disabled() {
         return false;
     }
     let Some(ans) = histograms.ans_codes() else {
@@ -610,7 +838,7 @@ fn try_decode_single_gradient_ans_lz77(
     let Some(&len_uint) = histograms.lz77_length_uint() else {
         return false;
     };
-    if reader.as_lz77_ans_parts().is_none() {
+    if reader.as_lz77_parts().is_none() {
         return false;
     }
     let dist_cluster = histograms.lz_dist_cluster();
@@ -1530,6 +1758,17 @@ fn decode_modular_channel_inner(
             {
                 return Ok(());
             }
+            if t.single_value().is_none()
+                && try_decode_single_gradient_prefix_lz77(
+                    buffers[chan],
+                    t.clustered_ctx(),
+                    reader,
+                    br,
+                    &tree.histograms,
+                )
+            {
+                return Ok(());
+            }
             decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms)
         }
         TreeSpecialCase::General(t) => {
@@ -1543,8 +1782,9 @@ fn decode_modular_channel_inner(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
 
     static PREFIX_TEST_LOCK: Mutex<()> = Mutex::new(());
     /// Test-only switch that sends every channel through the regular reader.
@@ -1559,6 +1799,34 @@ mod tests {
     /// Channels decoded through `WpOnlyLookupConfig420::decode_channel`.
     pub(super) static WP_ROWS_USES: AtomicUsize = AtomicUsize::new(0);
 
+    thread_local! {
+        static DISABLE_PREFIX_LZ77: Cell<bool> = const { Cell::new(false) };
+        static PREFIX_LZ77_USES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn is_prefix_lz77_disabled() -> bool {
+        DISABLE_PREFIX_LZ77.with(Cell::get)
+    }
+
+    pub(super) fn record_prefix_lz77_use() {
+        PREFIX_LZ77_USES.with(|uses| uses.set(uses.get() + 1));
+    }
+
+    struct DisablePrefixLz77Guard(bool);
+
+    impl DisablePrefixLz77Guard {
+        fn new(disabled: bool) -> Self {
+            let prev = DISABLE_PREFIX_LZ77.with(|flag| flag.replace(disabled));
+            Self(prev)
+        }
+    }
+
+    impl Drop for DisablePrefixLz77Guard {
+        fn drop(&mut self) {
+            DISABLE_PREFIX_LZ77.with(|flag| flag.set(self.0));
+        }
+    }
+
     /// Decodes `data` with the switch off and on and compares the frames.
     fn fast_matches_generic(name: &str, data: &[u8], switch: &AtomicBool, uses: &AtomicUsize) {
         use crate::api::decoder::tests::decode;
@@ -1572,11 +1840,408 @@ mod tests {
         let generic = decode(data, usize::MAX, false, false, None);
         switch.store(false, Ordering::Relaxed);
         let (_, generic) = generic.unwrap();
-        assert_eq!(fast.len(), generic.len());
-        for (f, g) in fast[0].iter().zip(&generic[0]) {
-            assert_eq!(f.size(), g.size());
+        assert_eq!(fast.len(), generic.len(), "{name}: frame count differs");
+        assert_eq!(
+            fast[0].len(),
+            generic[0].len(),
+            "{name}: plane count differs"
+        );
+        for (plane, (f, g)) in fast[0].iter().zip(&generic[0]).enumerate() {
+            assert_eq!(f.size(), g.size(), "{name}: plane {plane} size differs");
             for y in 0..f.size().1 {
-                assert!(f.row(y) == g.row(y), "{name}: row {y} differs");
+                assert_eq!(
+                    f.row(y).len(),
+                    g.row(y).len(),
+                    "{name}: plane {plane} row {y} length differs"
+                );
+                for (x, (&fv, &gv)) in f.row(y).iter().zip(g.row(y)).enumerate() {
+                    assert_eq!(
+                        fv.to_bits(),
+                        gv.to_bits(),
+                        "{name}: plane {plane} row {y} sample {x} differs"
+                    );
+                }
+            }
+        }
+    }
+
+    fn hex_bytes(text: &str) -> Vec<u8> {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(compact.len() % 2, 0);
+        compact
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    #[derive(Default)]
+    struct TestBitWriter {
+        bytes: Vec<u8>,
+        bit_pos: u8,
+    }
+
+    impl TestBitWriter {
+        fn push_bits(&mut self, value: u64, count: usize) {
+            for bit in 0..count {
+                if self.bit_pos == 0 {
+                    self.bytes.push(0);
+                }
+                if ((value >> bit) & 1) != 0 {
+                    *self.bytes.last_mut().unwrap() |= 1u8 << self.bit_pos;
+                }
+                self.bit_pos = (self.bit_pos + 1) & 7;
+            }
+        }
+
+        fn push_huff_byte(&mut self, value: u8) {
+            self.push_bits(u64::from(value.reverse_bits()), 8);
+        }
+
+        fn finish(self) -> Vec<u8> {
+            self.bytes
+        }
+    }
+
+    /// Six literals, then a fourteen-sample distance-one copy beginning at
+    /// row 0, x 6 of an 8x2 channel. Ten copied samples remain in the first
+    /// channel and four continue into the second channel; twelve literals
+    /// finish the second channel.
+    fn row_and_channel_boundary_bitstream() -> Vec<u8> {
+        let mut bits = TestBitWriter::default();
+        for value in [2, 4, 6, 8, 10, 12] {
+            bits.push_huff_byte(value);
+        }
+        bits.push_huff_byte(251); // LZ77 length token 11: 11 + min_length(3) = 14 samples.
+        bits.push_huff_byte(0); // Distance symbol 0: copy the previous residual.
+        for value in [20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42] {
+            bits.push_huff_byte(value);
+        }
+        bits.finish()
+    }
+
+    struct SyntheticOutcome {
+        planes: Vec<Vec<Vec<i32>>>,
+        total_bits_read: usize,
+        final_state: String,
+    }
+
+    fn decode_prefix_lz77_synthetic(
+        histograms: &crate::entropy_coding::decode::Histograms,
+        data: &[u8],
+        width: usize,
+        height: usize,
+        channels: usize,
+        use_fast: bool,
+    ) -> SyntheticOutcome {
+        use crate::bit_reader::BitReader;
+        use crate::entropy_coding::decode::SymbolReader;
+        use crate::frame::modular::ModularChannel;
+        use crate::frame::modular::decode::specialized_trees::SingleGradientOnly;
+        use crate::headers::bit_depth::BitDepth;
+
+        let mut br = BitReader::new(data);
+        let mut reader = SymbolReader::new(histograms, &mut br, None).unwrap();
+        let bit_depth = BitDepth::integer_samples(8);
+        let mut images = Vec::new();
+        for _ in 0..channels {
+            images.push(ModularChannel::new((width, height), bit_depth).unwrap());
+        }
+
+        for channel in &mut images {
+            if use_fast {
+                assert!(
+                    super::try_decode_single_gradient_prefix_lz77(
+                        channel,
+                        0,
+                        &mut reader,
+                        &mut br,
+                        histograms,
+                    ),
+                    "expected prefix LZ77 fast path to run"
+                );
+            } else {
+                let mut buffers = [channel];
+                super::decode_modular_channel_impl(
+                    &mut buffers,
+                    0,
+                    SingleGradientOnly::for_test(0),
+                    &mut reader,
+                    &mut br,
+                    histograms,
+                )
+                .unwrap();
+            }
+        }
+
+        let final_state = match reader.check_final_state(histograms, &mut br) {
+            Ok(()) => "ok".to_owned(),
+            Err(err) => format!("{:?}", err.error()),
+        };
+        let planes = images
+            .iter()
+            .map(|image| {
+                let (width, height) = image.data.size();
+                (0..height)
+                    .map(|y| image.data.row(y)[..width].to_vec())
+                    .collect()
+            })
+            .collect();
+        SyntheticOutcome {
+            planes,
+            total_bits_read: br.total_bits_read(),
+            final_state,
+        }
+    }
+
+    fn assert_synthetic_outcomes_equal(
+        context: &str,
+        fast: &SyntheticOutcome,
+        generic: &SyntheticOutcome,
+    ) {
+        assert_eq!(fast.planes, generic.planes, "{context}: samples differ");
+        assert_eq!(
+            fast.total_bits_read, generic.total_bits_read,
+            "{context}: bit positions differ"
+        );
+        assert_eq!(
+            fast.final_state, generic.final_state,
+            "{context}: final reader states differ"
+        );
+    }
+
+    #[test]
+    fn prefix_lz77_copy_state_crosses_row_and_channel_boundaries() {
+        let histograms = crate::entropy_coding::decode::Histograms::lz77_byte_histogram();
+        let data = row_and_channel_boundary_bitstream();
+        let fast = decode_prefix_lz77_synthetic(&histograms, &data, 8, 2, 2, true);
+        let generic = decode_prefix_lz77_synthetic(&histograms, &data, 8, 2, 2, false);
+        assert_synthetic_outcomes_equal("row/channel boundary", &fast, &generic);
+        assert_eq!(fast.final_state, "ok");
+        assert_eq!(fast.total_bits_read, 20 * 8);
+    }
+
+    #[test]
+    fn prefix_lz77_truncated_input_matches_reader_path() {
+        let histograms = crate::entropy_coding::decode::Histograms::lz77_byte_histogram();
+        let data = row_and_channel_boundary_bitstream();
+        for len in 0..data.len() {
+            let truncated = &data[..len];
+            let fast = decode_prefix_lz77_synthetic(&histograms, truncated, 8, 2, 2, true);
+            let generic = decode_prefix_lz77_synthetic(&histograms, truncated, 8, 2, 2, false);
+            assert_synthetic_outcomes_equal(&format!("truncated to {len}"), &fast, &generic);
+        }
+    }
+
+    fn assert_error_flag_case(
+        name: &str,
+        histograms: &crate::entropy_coding::decode::Histograms,
+        data: &[u8],
+        expected_error: &str,
+    ) {
+        let fast = decode_prefix_lz77_synthetic(histograms, data, 8, 1, 1, true);
+        let generic = decode_prefix_lz77_synthetic(histograms, data, 8, 1, 1, false);
+        assert_synthetic_outcomes_equal(name, &fast, &generic);
+        assert!(
+            fast.final_state.contains(expected_error),
+            "{name}: expected {expected_error}, got {}",
+            fast.final_state
+        );
+    }
+
+    #[test]
+    fn prefix_lz77_deferred_error_flags_match_reader_path() {
+        use crate::entropy_coding::decode::Histograms;
+        use crate::entropy_coding::hybrid_uint::HybridUint;
+
+        let histograms = Histograms::lz77_byte_histogram();
+        let mut bits = TestBitWriter::default();
+        bits.push_huff_byte(240); // Copy command before the first decoded symbol.
+        for _ in 0..7 {
+            bits.push_huff_byte(2);
+        }
+        assert_error_flag_case(
+            "unexpected LZ77 repeat",
+            &histograms,
+            &bits.finish(),
+            "UnexpectedLz77Repeat",
+        );
+
+        let histograms = Histograms::lz77_byte_histogram_with_configs(
+            240,
+            3,
+            HybridUint::new(0, 0, 0),
+            HybridUint::new(8, 0, 0),
+        );
+        let mut bits = TestBitWriter::default();
+        bits.push_huff_byte(100); // Literal hybrid uint requests 99 raw extra bits (99 & 31 = 3).
+        bits.push_bits(0x7, 3);
+        for _ in 0..7 {
+            bits.push_huff_byte(0);
+        }
+        assert_error_flag_case(
+            "integer too large",
+            &histograms,
+            &bits.finish(),
+            "IntegerTooLarge(32)",
+        );
+
+        let histograms = Histograms::lz77_byte_histogram_with_configs(
+            128,
+            3,
+            HybridUint::new(8, 0, 0),
+            HybridUint::new(0, 0, 0),
+        );
+        let mut bits = TestBitWriter::default();
+        bits.push_huff_byte(0);
+        bits.push_huff_byte(160); // Length token 32 requests exactly 31 extra bits.
+        bits.push_bits(0x7fff_ffff, 31); // count = u32::MAX; min_length addition overflows.
+        for _ in 0..6 {
+            bits.push_huff_byte(0);
+        }
+        assert_error_flag_case(
+            "copy length overflow",
+            &histograms,
+            &bits.finish(),
+            "ArithmeticOverflow",
+        );
+    }
+
+    fn decode_sequential_f32(data: &[u8]) -> Vec<Vec<crate::image::Image<f32>>> {
+        use crate::api::{
+            JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
+            ProcessingResult, states,
+        };
+        use crate::image::{Image, Rect};
+
+        let mut options = JxlDecoderOptions::default().with_parallel(false);
+        options.limits.max_memory_bytes = None;
+        let mut input = data;
+        let ProcessingResult::Complete {
+            result: mut decoder,
+        } = JxlDecoder::<states::Initialized>::new(options)
+            .process(&mut input)
+            .unwrap()
+        else {
+            panic!("unexpected NeedsMoreInput while reading image info");
+        };
+        let (width, height) = decoder.basic_info().size;
+        let default_format = decoder.current_pixel_format();
+        let format = JxlPixelFormat {
+            color_type: default_format.color_type,
+            color_data_format: Some(JxlDataFormat::f32()),
+            extra_channel_format: default_format
+                .extra_channel_format
+                .iter()
+                .map(|_| Some(JxlDataFormat::f32()))
+                .collect(),
+        };
+        let num_channels = format.color_type.samples_per_pixel();
+        let num_extra = format.extra_channel_format.len();
+        decoder.set_pixel_format(format);
+
+        let mut frames = Vec::new();
+        loop {
+            let ProcessingResult::Complete { result: decoder_fi } =
+                decoder.process(&mut input).unwrap()
+            else {
+                panic!("unexpected NeedsMoreInput while reading frame info");
+            };
+            let mut planes =
+                vec![Image::new_with_value((width * num_channels, height), f32::NAN).unwrap()];
+            for _ in 0..num_extra {
+                planes.push(Image::new_with_value((width, height), f32::NAN).unwrap());
+            }
+            let mut output_bufs: Vec<JxlOutputBuffer<'_>> = planes
+                .iter_mut()
+                .map(|img| {
+                    let rect = Rect {
+                        size: img.size(),
+                        origin: (0, 0),
+                    };
+                    JxlOutputBuffer::from_image_rect_mut(img.get_rect_mut(rect).into_raw())
+                })
+                .collect();
+            let ProcessingResult::Complete { result: next } =
+                decoder_fi.process(&mut input, &mut output_bufs).unwrap()
+            else {
+                panic!("unexpected NeedsMoreInput while decoding frame");
+            };
+            for plane in &planes {
+                for y in 0..plane.size().1 {
+                    for (x, &v) in plane.row(y).iter().enumerate() {
+                        assert!(!v.is_nan(), "NaN at ({x}, {y})");
+                    }
+                }
+            }
+            frames.push(planes);
+            if !next.has_more_frames() {
+                break;
+            }
+            decoder = next;
+        }
+        frames
+    }
+
+    /// jixel `Speed::Fast` + `DecodingSpeed::Fastest` lossless (128x64
+    /// RGB8): prefix codes, non-RLE LZ77, and one Gradient leaf per channel.
+    /// The dedicated row loop must match the generic LZ77 reader exactly.
+    #[test]
+    fn prefix_lz77_single_gradient_matches_reader_path() {
+        let data = hex_bytes(include_str!(
+            "../../../../tests/testdata/prefix_lz77_fastds0.jxl.hex"
+        ));
+        let (fast, fast_uses) = {
+            let _guard = DisablePrefixLz77Guard::new(false);
+            PREFIX_LZ77_USES.with(|uses| uses.set(0));
+            let decoded = decode_sequential_f32(&data);
+            (decoded, PREFIX_LZ77_USES.with(Cell::get))
+        };
+        assert!(
+            fast_uses > 0,
+            "prefix_lz77_fastds0: fast path was not exercised"
+        );
+        let (generic, generic_uses) = {
+            let _guard = DisablePrefixLz77Guard::new(true);
+            PREFIX_LZ77_USES.with(|uses| uses.set(0));
+            let decoded = decode_sequential_f32(&data);
+            (decoded, PREFIX_LZ77_USES.with(Cell::get))
+        };
+        assert_eq!(
+            generic_uses, 0,
+            "prefix_lz77_fastds0: fast path ran while disabled"
+        );
+        assert_eq!(
+            fast.len(),
+            generic.len(),
+            "prefix_lz77_fastds0: frame count differs"
+        );
+        for (frame_idx, (fast_planes, generic_planes)) in fast.iter().zip(&generic).enumerate() {
+            assert_eq!(
+                fast_planes.len(),
+                generic_planes.len(),
+                "prefix_lz77_fastds0: frame {frame_idx} plane count differs"
+            );
+            for (plane, (f, g)) in fast_planes.iter().zip(generic_planes).enumerate() {
+                assert_eq!(
+                    f.size(),
+                    g.size(),
+                    "prefix_lz77_fastds0: frame {frame_idx} plane {plane} size differs"
+                );
+                for y in 0..f.size().1 {
+                    assert_eq!(
+                        f.row(y).len(),
+                        g.row(y).len(),
+                        "prefix_lz77_fastds0: frame {frame_idx} plane {plane} row {y} length differs"
+                    );
+                    for (x, (&fv, &gv)) in f.row(y).iter().zip(g.row(y)).enumerate() {
+                        assert_eq!(
+                            fv.to_bits(),
+                            gv.to_bits(),
+                            "prefix_lz77_fastds0: frame {frame_idx} plane {plane} row {y} sample {x} differs"
+                        );
+                    }
+                }
             }
         }
     }
@@ -1596,7 +2261,9 @@ mod tests {
 
     #[test]
     fn fused_prefix_matches_plain_cursor() {
-        let _lock = PREFIX_TEST_LOCK.lock().unwrap();
+        let _lock = PREFIX_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/plain-cursor");
         for name in ["gradient_rgb8.jxl", "gradient_gray16.jxl"] {
@@ -1613,7 +2280,9 @@ mod tests {
     #[test]
     fn plain_cursor_matches_reader_path() {
         use crate::api::decoder::tests::decode;
-        let _lock = PREFIX_TEST_LOCK.lock().unwrap();
+        let _lock = PREFIX_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata/plain-cursor");
         for name in ["gradient_rgb8.jxl", "gradient_gray16.jxl", "zero_rgb8.jxl"] {
