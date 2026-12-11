@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   PR:
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.sanitizer }}-${{ github.ref }}

@@ -15,6 +15,7 @@ permissions:
   issues: write
 jobs:
   BatchFuzzing:
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

@@ -53,6 +53,7 @@ jobs:
   # per-target sanitizer codegen.
   targets:
     name: Fuzz targets compile (${{ matrix.workspace }})
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -92,7 +93,7 @@ jobs:
     # Push, cron and manual dispatch only. On a PR the `targets` job above is
     # the gate; running nightly sanitizer builds plus a timed campaign per PR
     # would burn the queue for a signal ClusterFuzzLite's PR job already gives.
-    if: github.event_name != 'pull_request'
+    if: github.repository_owner == 'imazen' && github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -151,6 +152,7 @@ jobs:
 
   regression:
     name: Fuzz regression
+    if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
