@@ -33,7 +33,7 @@ use jxl::api::{
     JxlBitDepth, JxlCodestreamLevel, JxlColorProfile, JxlColorType, JxlDataFormat, JxlDecoder,
     JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, ProcessingResult, states,
 };
-use lcms2::{Intent, PixelFormat, Profile, Transform};
+use lcms::api::{Format, Intent, Plan, Profile};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zenjxl_decoder_cli::cms::Lcms2Cms;
@@ -331,18 +331,17 @@ fn check_metadata(decoded: &Decoded, test: &serde_json::Value) -> Vec<String> {
 /// Convert the colour channels of every frame from `from` to `to`
 /// (upstream `scripts/lcms2.py`: f64, perceptual, default flags).
 fn convert_colour(decoded: &mut Decoded, from: &[u8], to: &[u8]) -> Result<(), String> {
-    let from = Profile::new_icc(from).map_err(|e| format!("decoded ICC: {e}"))?;
-    let to = Profile::new_icc(to).map_err(|e| format!("reference ICC: {e}"))?;
+    let from = Profile::open(from).map_err(|e| format!("decoded ICC: {e}"))?;
+    let to = Profile::open(to).map_err(|e| format!("reference ICC: {e}"))?;
     let n = decoded.color_channels;
     let format = if n == 1 {
-        PixelFormat::GRAY_DBL
+        Format::GRAY_DBL
     } else {
-        PixelFormat::RGB_DBL
+        Format::RGB_DBL
     };
-    // Byte slices are accepted for any pixel format (lcms2 crate contract).
-    let transform: Transform<u8, u8> =
-        Transform::new(&from, format, &to, format, Intent::Perceptual)
-            .map_err(|e| format!("lcms2 transform: {e}"))?;
+    let plan = Plan::build(&from, &to, format, format, Intent::Perceptual, 0)
+        .map_err(|e| format!("lcms transform: {e}"))?;
+    let mut scratch = plan.scratch();
     let channels = decoded.channels;
     for frame in &mut decoded.frames {
         let src: Vec<u8> = frame
@@ -350,7 +349,7 @@ fn convert_colour(decoded: &mut Decoded, from: &[u8], to: &[u8]) -> Result<(), S
             .flat_map(|px| px[..n].iter().flat_map(|&v| f64::from(v).to_ne_bytes()))
             .collect();
         let mut dst = vec![0u8; src.len()];
-        transform.transform_pixels(&src, &mut dst);
+        plan.apply(&mut scratch, &src, &mut dst);
         for (px, out) in frame
             .chunks_exact_mut(channels)
             .zip(dst.chunks_exact(n * 8))

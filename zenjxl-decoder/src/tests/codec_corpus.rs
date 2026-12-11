@@ -12,7 +12,7 @@
 //! is wrong and must be fixed.
 
 #[cfg(feature = "cms")]
-use crate::api::MoxCms;
+use crate::api::Lcms;
 use crate::api::{
     JxlColorProfile, JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer,
     JxlPixelFormat, ProcessingResult, states,
@@ -40,7 +40,7 @@ fn decode_jxl_to_pixels_with_options(
 
     #[cfg(feature = "cms")]
     let options = JxlDecoderOptions {
-        cms: Some(Box::new(MoxCms::new())),
+        cms: Some(Box::new(Lcms::new())),
         ..JxlDecoderOptions::default()
     };
     #[cfg(not(feature = "cms"))]
@@ -590,7 +590,7 @@ mod tests {
         let data = std::fs::read(path).expect("committed cmyk_layers.jxl fixture");
 
         let options = JxlDecoderOptions {
-            cms: Some(Box::new(MoxCms::new())),
+            cms: Some(Box::new(Lcms::new())),
             ..JxlDecoderOptions::default().with_limits(
                 crate::api::JxlDecoderLimits::default()
                     .with_max_codestream_level(crate::api::JxlCodestreamLevel::Level10),
@@ -1014,7 +1014,7 @@ mod tests {
         let mut input = data.as_slice();
 
         let options = JxlDecoderOptions {
-            cms: Some(Box::new(MoxCms::new())),
+            cms: Some(Box::new(Lcms::new())),
             ..JxlDecoderOptions::default().with_limits(
                 crate::api::JxlDecoderLimits::default()
                     .with_max_codestream_level(crate::api::JxlCodestreamLevel::Level10),

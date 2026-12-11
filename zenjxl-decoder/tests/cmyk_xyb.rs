@@ -213,33 +213,33 @@ fn xyb_cmyk_without_cms_does_not_apply_black_channel() {
 /// ICC conversion on top of the XYB->sRGB output.
 #[cfg(feature = "cms")]
 #[test]
-fn xyb_cmyk_with_moxcms_does_not_double_convert() {
-    use zenjxl_decoder::api::MoxCms;
+fn xyb_cmyk_with_lcms_does_not_double_convert() {
+    use zenjxl_decoder::api::Lcms;
 
     // Previously turned Cyan [6, 255, 255] into [41, 255, 255] and Mix
     // [129, 188, 225] into [178, 210, 228].
     let (w, _, rgb) = decode_low_level_u8(
         XYB_CMYK_SWATCHES_JXL,
-        level10_options().with_cms(Box::new(MoxCms)),
+        level10_options().with_cms(Box::new(Lcms)),
         JxlColorType::Rgb,
     );
     assert_swatches_near(
         swatch_centers_rgb(&rgb, w, 3),
         DJXL_XYB_CMYK_SWATCHES,
         2,
-        "xyb low-level MoxCms",
+        "xyb low-level Lcms",
     );
 
     let img = zenjxl_decoder::decode_with(
         XYB_CMYK_SWATCHES_JXL,
-        level10_options().with_cms(Box::new(MoxCms)),
+        level10_options().with_cms(Box::new(Lcms)),
     )
     .unwrap();
     assert_swatches_near(
         swatch_centers_rgb(&img.data, img.width, 4),
         DJXL_XYB_CMYK_SWATCHES,
         2,
-        "xyb convenience MoxCms",
+        "xyb convenience Lcms",
     );
 }
 
@@ -347,27 +347,28 @@ fn lossless_cmyk_convenience_without_cms_folds_black() {
 /// through the embedded CMYK ICC profile.
 #[cfg(feature = "cms")]
 #[test]
-fn lossless_cmyk_convenience_with_moxcms_applies_icc() {
-    use zenjxl_decoder::api::MoxCms;
+fn lossless_cmyk_convenience_with_lcms_applies_icc() {
+    use zenjxl_decoder::api::Lcms;
 
     let img = zenjxl_decoder::decode_with(
         LOSSLESS_CMYK_SWATCHES_JXL,
-        level10_options().with_cms(Box::new(MoxCms)),
+        level10_options().with_cms(Box::new(Lcms)),
     )
     .unwrap();
+    // Reference `djxl` (libjxl / Little CMS) swatch centers.
     let want = [
         [255, 255, 255],
         [0, 255, 255],
         [255, 0, 255],
         [255, 255, 0],
         [0, 0, 0],
-        [129, 177, 212],
+        [129, 188, 225],
     ];
     assert_swatches_near(
         swatch_centers_rgb(&img.data, img.width, 4),
         want,
         2,
-        "lossless convenience MoxCms",
+        "lossless convenience Lcms",
     );
 }
 

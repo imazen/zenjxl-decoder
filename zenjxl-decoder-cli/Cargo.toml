@@ -10,12 +10,12 @@ publish = false
 default-run = "zenjxl-decoder-cli"
 
 [dependencies]
-jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false }
+jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false, features = ["cms"] }
 clap = { version = "4.6.9", features = ["derive"] }
 tracing-subscriber = { version = "0.3.23", features = [
   "env-filter",
 ], optional = true }
-lcms2 = { version = "6.3.0", features=["static"] }
+lcms = "0.1.2"
 bytemuck = "1.25.2"
 half = "2.7.1"
 # PNG/APNG output. zenpng encodes 8/16-bit gray, gray+alpha, RGB and RGBA
@@ -34,7 +34,7 @@ criterion = { version = "0.8.2", features = ["html_reports"] }
 png = "0.18.1"
 serde_json = "1.0.157"
 # JPEG reconstruction for the conformance harness (tests only).
-jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false, features = ["jpeg"] }
+jxl = { package = "zenjxl-decoder", path = "../zenjxl-decoder", version = "=0.4.0", default-features = false, features = ["cms", "jpeg"] }
 
 [build-dependencies]
 anyhow = "1.0.105"

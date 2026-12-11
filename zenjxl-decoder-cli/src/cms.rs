@@ -3,186 +3,19 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//! Color Management System implementation using lcms2.
+//! Color Management System provider for the CLI, delegating to `zenjxl-decoder`'s
+//! pure-Rust [`jxl::api::Lcms`] backend.
 
-use jxl::api::{Error, Result};
-use jxl::api::{JxlCms, JxlCmsTransformer, JxlColorProfile};
-use lcms2::{
-    ColorSpaceSignatureExt, DisallowCache, Flags, Intent, PixelFormat, Profile, ThreadContext,
-    Transform,
-};
-
-/// CMS implementation using Little CMS (lcms2).
-pub struct Lcms2Cms;
-
-impl JxlCms for Lcms2Cms {
-    fn initialize_transforms(
-        &self,
-        n: usize,
-        _max_pixels_per_transform: usize,
-        input: JxlColorProfile,
-        output: JxlColorProfile,
-        intensity_target: f32,
-    ) -> Result<(usize, Vec<Box<dyn JxlCmsTransformer + Send + Sync>>)> {
-        // Convert profiles to ICC
-        let input_icc = input
-            .try_as_icc_with_intensity_target(intensity_target)?
-            .ok_or_else(|| Error::CmsError("Cannot create ICC for input profile".into()))?;
-        let output_icc = output
-            .try_as_icc_with_intensity_target(intensity_target)?
-            .ok_or_else(|| Error::CmsError("Cannot create ICC for output profile".into()))?;
-
-        // Parse profiles once to determine channel counts
-        let temp_input_profile = Profile::new_icc(input_icc.as_slice())
-            .map_err(|e| Error::CmsError(format!("lcms2 failed to parse input ICC: {e}")))?;
-        let temp_output_profile = Profile::new_icc(output_icc.as_slice())
-            .map_err(|e| Error::CmsError(format!("lcms2 failed to parse output ICC: {e}")))?;
-
-        let input_channels = temp_input_profile.color_space().channels() as usize;
-        let output_channels = temp_output_profile.color_space().channels() as usize;
-
-        let input_format = channels_to_pixel_format(input_channels);
-        let output_format = channels_to_pixel_format(output_channels);
-
-        // Create transforms using ThreadContext for thread safety (implements Send).
-        // Use u8 pixel type with PixelFormat describing the actual f32 data layout.
-        let mut transforms: Vec<Box<dyn JxlCmsTransformer + Send + Sync>> = Vec::with_capacity(n);
-
-        for _ in 0..n {
-            let context = ThreadContext::new();
-
-            // Create profiles with the thread context
-            let input_profile = Profile::new_icc_context(&context, input_icc.as_slice())
-                .map_err(|e| Error::CmsError(format!("lcms2 failed to parse input ICC: {e}")))?;
-            let output_profile = Profile::new_icc_context(&context, output_icc.as_slice())
-                .map_err(|e| Error::CmsError(format!("lcms2 failed to parse output ICC: {e}")))?;
-
-            let transform: Transform<u8, u8, ThreadContext, DisallowCache> =
-                Transform::new_flags_context(
-                    &context,
-                    &input_profile,
-                    input_format,
-                    &output_profile,
-                    output_format,
-                    Intent::RelativeColorimetric,
-                    Flags::NO_CACHE | Flags::BLACKPOINT_COMPENSATION | Flags::HIGHRES_PRECALC,
-                )
-                .map_err(|e| Error::CmsError(format!("lcms2 failed to create transform: {e}")))?;
-
-            transforms.push(Box::new(Lcms2Transformer {
-                transform,
-                _context: std::sync::Mutex::new(context),
-                input_channels,
-                output_channels,
-                cmyk_input: Vec::new(),
-            }));
-        }
-
-        Ok((output_channels, transforms))
-    }
-}
-
-/// Maps channel count to lcms2 PixelFormat for f32 data.
-fn channels_to_pixel_format(channels: usize) -> PixelFormat {
-    match channels {
-        1 => PixelFormat::GRAY_FLT,
-        3 => PixelFormat::RGB_FLT,
-        4 => PixelFormat::CMYK_FLT,
-        _ => PixelFormat::RGB_FLT, // Default to RGB
-    }
-}
-
-/// Transformer implementation using lcms2 with ThreadContext for thread safety.
-struct Lcms2Transformer {
-    // Drop the transform before its context. lcms2's context type parameter
-    // is a marker; the transform does not retain the actual ThreadContext.
-    transform: Transform<u8, u8, ThreadContext, DisallowCache>,
-    // ThreadContext is Send but not Sync. Keep exclusive ownership behind a
-    // mutex to retain the callback object's existing Send + Sync contract.
-    _context: std::sync::Mutex<ThreadContext>,
-    input_channels: usize,
-    output_channels: usize,
-    cmyk_input: Vec<f32>,
-}
-
-impl JxlCmsTransformer for Lcms2Transformer {
-    fn do_transform(&mut self, input: &[f32], output: &mut [f32]) -> Result<()> {
-        let num_pixels = input.len() / self.input_channels;
-
-        // Verify output buffer size
-        let expected_output_len = num_pixels * self.output_channels;
-        if output.len() < expected_output_len {
-            return Err(Error::CmsError(format!(
-                "Output buffer too small: expected {expected_output_len}, got {}",
-                output.len()
-            ))
-            .into());
-        }
-
-        // JxlCmsTransformer supplies reflectance (1 = no ink).
-        // LCMS CMYK_FLT instead represents ink as percentages (0..100).
-        let input = if self.input_channels == 4 {
-            self.cmyk_input.clear();
-            self.cmyk_input.try_reserve(input.len()).map_err(|error| {
-                Error::CmsError(format!("Cannot allocate CMYK transform input: {error}"))
-            })?;
-            self.cmyk_input
-                .extend(input.iter().map(|value| 100.0 - 100.0 * value));
-            self.cmyk_input.as_slice()
-        } else {
-            input
-        };
-        // Convert f32 slices to byte slices using bytemuck for safe casting
-        let input_bytes: &[u8] = bytemuck::cast_slice(input);
-        let output_bytes: &mut [u8] = bytemuck::cast_slice_mut(output);
-
-        self.transform.transform_pixels(input_bytes, output_bytes);
-
-        // LCMS writes ink percentages too; JxlCmsTransformer returns reflectance.
-        if self.output_channels == 4 {
-            for value in &mut output[..expected_output_len] {
-                *value = 1.0 - *value / 100.0;
-            }
-        }
-
-        Ok(())
-    }
-
-    fn do_transform_inplace(&mut self, inout: &mut [f32]) -> Result<()> {
-        // For in-place transform, input and output channel counts must match
-        if self.input_channels != self.output_channels {
-            return Err(Error::CmsError(
-                "In-place transform requires matching channel counts".into(),
-            )
-            .into());
-        }
-
-        if self.input_channels == 4 {
-            for value in inout.iter_mut() {
-                *value = 100.0 - 100.0 * *value;
-            }
-        }
-
-        // Convert f32 slice to byte slice
-        let inout_bytes: &mut [u8] = bytemuck::cast_slice_mut(inout);
-
-        self.transform.transform_in_place(inout_bytes);
-
-        if self.output_channels == 4 {
-            for value in inout.iter_mut() {
-                *value = 1.0 - *value / 100.0;
-            }
-        }
-
-        Ok(())
-    }
-}
+pub use jxl::api::Lcms as Lcms2Cms;
+pub use jxl::api::Lcms;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jxl::api::RenderingIntent;
-    use jxl::api::{JxlColorEncoding, JxlPrimaries, JxlTransferFunction, JxlWhitePoint};
+    use jxl::api::{
+        JxlCms, JxlColorEncoding, JxlColorProfile, JxlPrimaries, JxlTransferFunction,
+        JxlWhitePoint, RenderingIntent,
+    };
 
     fn srgb_profile() -> JxlColorProfile {
         JxlColorProfile::Simple(JxlColorEncoding::RgbColorSpace {
@@ -320,7 +153,7 @@ mod tests {
     fn owned_context_transform_migrates_between_threads() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Lcms2Cms>();
-        assert_send_sync::<Lcms2Transformer>();
+        assert_send_sync::<Box<dyn jxl::api::JxlCmsTransformer + Send + Sync>>();
 
         let (_, mut transforms) = Lcms2Cms
             .initialize_transforms(1, 16, srgb_profile(), linear_srgb_profile(), 255.0)

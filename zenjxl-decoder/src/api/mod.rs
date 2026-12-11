@@ -17,7 +17,7 @@ pub(crate) mod decoder;
 mod inner;
 mod input;
 #[cfg(feature = "cms")]
-mod moxcms_wrapper;
+mod lcms_wrapper;
 mod options;
 mod signature;
 mod xyb_constants;
@@ -33,7 +33,7 @@ pub use enough::{Stop, StopReason, Unstoppable};
 pub use inner::*;
 pub use input::*;
 #[cfg(feature = "cms")]
-pub use moxcms_wrapper::*;
+pub use lcms_wrapper::*;
 pub use options::*;
 pub use signature::*;
 

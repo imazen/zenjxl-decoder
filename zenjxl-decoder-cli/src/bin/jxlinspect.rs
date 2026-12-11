@@ -72,20 +72,18 @@ fn parse_jxl_with_options(path: &Path, options: JxlDecoderOptions) -> Result<()>
     }
     println!();
     match decoder_with_image_info.output_color_profile() {
-        JxlColorProfile::Icc(icc) => match lcms2::Profile::new_icc(icc.as_slice()) {
+        JxlColorProfile::Icc(icc) => match lcms::api::Profile::open(icc.as_slice()) {
             Err(_) => println!("with unparseable ICC profile"),
-            Ok(profile) => {
-                match profile.info(lcms2::InfoType::Description, lcms2::Locale::none()) {
-                    None => println!("with undescribed {}-byte ICC profile", icc.len()),
-                    Some(description) => {
-                        println!(
-                            "with {}-byte ICC profile (description: {})",
-                            icc.len(),
-                            description
-                        )
-                    }
+            Ok(profile) => match profile.info(lcms::api::InfoType::Description) {
+                None => println!("with undescribed {}-byte ICC profile", icc.len()),
+                Some(description) => {
+                    println!(
+                        "with {}-byte ICC profile (description: {})",
+                        icc.len(),
+                        description
+                    )
                 }
-            }
+            },
         },
         JxlColorProfile::Simple(color_encoding) => match color_encoding {
             JxlColorEncoding::GrayscaleColorSpace {

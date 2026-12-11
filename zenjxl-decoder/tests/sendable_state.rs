@@ -17,7 +17,7 @@ const INPUT: &[u8] = include_bytes!("testdata/send-state-animation.jxl");
 fn decoder_migrates_between_workers_at_every_frame_boundary() {
     let options = JxlDecoderOptions::default();
     #[cfg(feature = "cms")]
-    let options = options.with_cms(Box::new(zenjxl_decoder::api::MoxCms));
+    let options = options.with_cms(Box::new(zenjxl_decoder::api::Lcms));
     let mut decoder = std::thread::spawn(move || {
         let mut input = INPUT;
         let ProcessingResult::Complete { mut result } =
