@@ -456,11 +456,11 @@ impl JxlDecoderInner {
         self.box_parser.xmp.take()
     }
 
-    /// Returns the raw payload of the first bounded `hCdR` HDR content-description
-    /// container box (at most 64 bytes), if present.
+    /// Returns the raw payload of the first recognized `hCdR` HDR content-description
+    /// container box (4, 24, or 28 bytes per ST 2086 / CTA-861), if present.
     ///
-    /// Returns `None` for bare codestreams, files without an `hCdR` box, or
-    /// boxes exceeding the 64-byte cap.
+    /// Returns `None` for bare codestreams, files without a recognized `hCdR`
+    /// box, or boxes whose payload length is not 4, 24, or 28 bytes.
     pub fn hcdr(&self) -> Option<&[u8]> {
         self.box_parser.hcdr.as_deref()
     }

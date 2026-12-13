@@ -244,8 +244,8 @@ impl<S: JxlState> JxlDecoder<S> {
         self.inner.take_xmp()
     }
 
-    /// Returns the raw payload of the first bounded `hCdR` HDR content-description
-    /// container box (at most 64 bytes), if present.
+    /// Returns the raw payload of the first recognized `hCdR` HDR content-description
+    /// container box (4, 24, or 28 bytes per ST 2086 / CTA-861), if present.
     ///
     /// Note: the `hCdR` box may appear after the codestream in the container.
     /// To capture trailing boxes, call `process` once more after the last

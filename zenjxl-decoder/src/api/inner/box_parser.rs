@@ -616,7 +616,7 @@ impl BoxParser {
                         MetadataFill::More => {}
                         MetadataFill::Complete => {
                             let payload = std::mem::take(buf);
-                            if self.hcdr.is_none() && payload.len() <= MAX_HCDR_BOX {
+                            if self.hcdr.is_none() && is_valid_hcdr_len(payload.len()) {
                                 self.hcdr = Some(payload);
                             }
                             self.state = ParseState::BoxNeeded;
@@ -867,7 +867,7 @@ impl BoxParser {
                                 self.state = ParseState::BufferingHcdr(u64::MAX, Vec::new());
                                 self.box_buffer.consume(min_len + extra_len);
                                 continue;
-                            } else if content_len > MAX_HCDR_BOX as u64 {
+                            } else if !usize::try_from(content_len).is_ok_and(is_valid_hcdr_len) {
                                 self.state = ParseState::SkippableBox(content_len);
                             } else {
                                 self.state = ParseState::BufferingHcdr(content_len, Vec::new());
@@ -1039,9 +1039,16 @@ fn strip_exif_offset(buf: &mut Vec<u8>) -> bool {
 
 /// Same 16 MB ceiling used by raw and compressed metadata boxes (`Exif`, `xml `, `brob`).
 const MAX_METADATA_BOX: usize = 16 * 1024 * 1024;
-/// Bounded ceiling for `hCdR` HDR content-description boxes (standard ST 2086 /
-/// CTA-861 payloads are 4, 24, or 28 bytes).
-const MAX_HCDR_BOX: usize = 64;
+/// Bounded ceiling for `hCdR` HDR content-description boxes (ST 2086 / CTA-861
+/// payloads are strictly 4, 24, or 28 bytes).
+const MAX_HCDR_BOX: usize = 28;
+
+/// Returns `true` if `len` matches a recognized ST 2086 / CTA-861 `hCdR`
+/// payload length (`4` = CLL only, `24` = mastering only, `28` = both).
+#[inline]
+const fn is_valid_hcdr_len(len: usize) -> bool {
+    matches!(len, 4 | 24 | 28)
+}
 
 enum MetadataFill {
     More,

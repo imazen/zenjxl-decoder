@@ -1566,9 +1566,11 @@ mod per_step_stop_tests {
             assert_eq!(inner.hcdr(), None);
         }
 
-        // 2. Pre-codestream hCdR is captured at header parse, across 1-byte chunks.
+        // 2. Pre-codestream unrecognized hCdR (12 bytes) is skipped so a following
+        //    recognized 28-byte hCdR is captured at header parse across 1-byte chunks.
         {
             let mut file = container_prefix();
+            file.extend_from_slice(&wrap_box(b"hCdR", &[0xEE; 12], false));
             file.extend_from_slice(&wrap_box(b"hCdR", &hcdr_payload, false));
             file.extend_from_slice(&wrap_box(b"jxlc", &bare, false));
 
@@ -1594,13 +1596,16 @@ mod per_step_stop_tests {
         }
 
         // 3. Trailing finite & size-0 (EOF) hCdR captured when draining after frame,
-        // including exact 64-byte cap boundary and 1-byte chunks.
+        // including 4/24/28 recognized lengths and skipping unrecognized/oversized boxes.
         for (payload, unsized_eof, expect_some) in [
+            (vec![0x01, 0x02, 0x03, 0x04], false, true),
+            (vec![0x11; 24], true, true),
             (hcdr_payload.clone(), false, true),
             (hcdr_payload.clone(), true, true),
-            (vec![0xAB; 64], true, true),
-            (vec![0xCD; 65], false, false),
-            (vec![0xCD; 65], true, false),
+            (vec![0xEE; 12], false, false),
+            (vec![0xEE; 12], true, false),
+            (vec![0xCD; 29], false, false),
+            (vec![0xCD; 29], true, false),
         ] {
             let mut file = container_prefix();
             file.extend_from_slice(&wrap_box(b"jxlc", &bare, false));
