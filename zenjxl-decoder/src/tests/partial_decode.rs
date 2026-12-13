@@ -191,10 +191,17 @@ fn compare_prefix_frames(
 fn upstream_partial_prefix_sweep() {
     let fixtures = crate::util::test::all_jxl_fixtures();
     assert!(!fixtures.is_empty());
+    // Distribute extended per-test budgets (e.g. Post merge ARBTEST_BUDGET_MS=10000)
+    // across all fixtures so this sweep does not multiply the budget by 166x,
+    // while keeping at least the normal 100ms floor per fixture.
+    let per_fixture_ms = std::env::var("ARBTEST_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|total_ms| (total_ms.saturating_mul(5) / fixtures.len().max(1) as u64).max(100));
     for path in fixtures {
         let data = std::fs::read(&path).unwrap();
         assert!(!data.is_empty(), "{}", path.display());
-        arbtest::arbtest(|u| {
+        let mut arb = arbtest::arbtest(|u| {
             let prefix = u.int_in_range(1..=data.len())?;
             let chunk = u.int_in_range(1..=4096)?;
             let context = format!("{} prefix={prefix} chunk={chunk}", path.display());
@@ -212,6 +219,10 @@ fn upstream_partial_prefix_sweep() {
             }
             Ok(())
         });
+        if let Some(ms) = per_fixture_ms {
+            arb = arb.budget_ms(ms);
+        }
+        arb.run();
     }
 }
 
