@@ -1527,4 +1527,189 @@ mod per_step_stop_tests {
         assert!(p1.load(Ordering::Relaxed) > 0);
         assert!(p2.load(Ordering::Relaxed) > 0);
     }
+
+    fn wrap_box(ty: &[u8; 4], payload: &[u8], unsized_eof: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let size = if unsized_eof {
+            0u32
+        } else {
+            (payload.len() + 8) as u32
+        };
+        out.extend_from_slice(&size.to_be_bytes());
+        out.extend_from_slice(ty);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn container_prefix() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\0\0\0\x0cJXL \r\n\x87\n");
+        // ftyp box: major brand "jxl ", minor version 0, compatible brand "jxl "
+        out.extend_from_slice(&wrap_box(b"ftyp", b"jxl \0\0\0\0jxl ", false));
+        out
+    }
+
+    #[test]
+    fn hcdr_box_accessor_handles_pre_trailing_unsized_chunked_and_oversized() {
+        let bare = crate::util::test::fixture_bytes("3x3_srgb_lossless.jxl");
+        let hcdr_payload: Vec<u8> = (1u8..=28).collect();
+
+        // 1. Bare codestream reports is_container() == false and hcdr() == None.
+        {
+            let mut inner = JxlDecoderInner::new(JxlDecoderOptions::default());
+            let mut s = bare.as_slice();
+            assert!(matches!(
+                inner.process(&mut s, None).unwrap(),
+                ProcessingResult::Complete { .. }
+            ));
+            assert!(!inner.is_container());
+            assert_eq!(inner.hcdr(), None);
+        }
+
+        // 2. Pre-codestream hCdR is captured at header parse, across 1-byte chunks.
+        {
+            let mut file = container_prefix();
+            file.extend_from_slice(&wrap_box(b"hCdR", &hcdr_payload, false));
+            file.extend_from_slice(&wrap_box(b"jxlc", &bare, false));
+
+            let mut inner = JxlDecoderInner::new(JxlDecoderOptions::default());
+            let mut pos = 0;
+            loop {
+                let end = (pos + 1).min(file.len());
+                let mut chunk = ChunkWithEof {
+                    bytes: &file[pos..end],
+                    eof: end == file.len(),
+                };
+                match inner.process(&mut chunk, None).unwrap() {
+                    ProcessingResult::Complete { .. } => break,
+                    ProcessingResult::NeedsMoreInput { .. } => {
+                        pos = end - chunk.bytes.len();
+                    }
+                }
+            }
+            assert!(inner.is_container());
+            assert_eq!(inner.hcdr(), Some(hcdr_payload.as_slice()));
+            assert_eq!(inner.take_hcdr(), Some(hcdr_payload.clone()));
+            assert_eq!(inner.hcdr(), None);
+        }
+
+        // 3. Trailing finite & size-0 (EOF) hCdR captured when draining after frame,
+        // including exact 64-byte cap boundary and 1-byte chunks.
+        for (payload, unsized_eof, expect_some) in [
+            (hcdr_payload.clone(), false, true),
+            (hcdr_payload.clone(), true, true),
+            (vec![0xAB; 64], true, true),
+            (vec![0xCD; 65], false, false),
+            (vec![0xCD; 65], true, false),
+        ] {
+            let mut file = container_prefix();
+            file.extend_from_slice(&wrap_box(b"jxlc", &bare, false));
+            file.extend_from_slice(&wrap_box(b"hCdR", &payload, unsized_eof));
+
+            let mut inner = JxlDecoderInner::new(JxlDecoderOptions::default());
+            let mut pos = 0;
+            // Header
+            loop {
+                let end = (pos + 1).min(file.len());
+                let mut chunk = ChunkWithEof {
+                    bytes: &file[pos..end],
+                    eof: end == file.len(),
+                };
+                let res = inner.process(&mut chunk, None).unwrap();
+                pos = end - chunk.bytes.len();
+                if matches!(res, ProcessingResult::Complete { .. }) {
+                    break;
+                }
+            }
+            assert!(inner.is_container());
+            assert_eq!(inner.hcdr(), None);
+            let info = inner.basic_info().unwrap().clone();
+            let (w, h) = info.size;
+            inner.set_pixel_format(JxlPixelFormat {
+                color_type: JxlColorType::Rgb,
+                color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+                extra_channel_format: vec![None; info.extra_channels.len()],
+            });
+            // Frame header
+            loop {
+                let end = (pos + 1).min(file.len());
+                let mut chunk = ChunkWithEof {
+                    bytes: &file[pos..end],
+                    eof: end == file.len(),
+                };
+                let res = inner.process(&mut chunk, None).unwrap();
+                pos = end - chunk.bytes.len();
+                if matches!(res, ProcessingResult::Complete { .. }) {
+                    break;
+                }
+            }
+            // Frame pixels
+            let mut out = vec![0u8; w * h * 3];
+            loop {
+                let end = (pos + 1).min(file.len());
+                let mut chunk = ChunkWithEof {
+                    bytes: &file[pos..end],
+                    eof: end == file.len(),
+                };
+                let mut bufs = [JxlOutputBuffer::new(&mut out, h, w * 3)];
+                let res = inner.process(&mut chunk, Some(&mut bufs)).unwrap();
+                pos = end - chunk.bytes.len();
+                if matches!(res, ProcessingResult::Complete { .. }) {
+                    break;
+                }
+            }
+            // Trailer drain
+            loop {
+                let end = (pos + 1).min(file.len());
+                let mut chunk = ChunkWithEof {
+                    bytes: &file[pos..end],
+                    eof: end == file.len(),
+                };
+                let res = inner.process(&mut chunk, None).unwrap();
+                pos = end - chunk.bytes.len();
+                if matches!(res, ProcessingResult::Complete { .. }) {
+                    break;
+                }
+            }
+            if expect_some {
+                assert_eq!(
+                    inner.hcdr(),
+                    Some(payload.as_slice()),
+                    "len={} unsized={unsized_eof}",
+                    payload.len()
+                );
+            } else {
+                assert_eq!(
+                    inner.hcdr(),
+                    None,
+                    "oversized len={} unsized={unsized_eof} must be skipped",
+                    payload.len()
+                );
+            }
+        }
+    }
+
+    struct ChunkWithEof<'a> {
+        bytes: &'a [u8],
+        eof: bool,
+    }
+
+    impl crate::api::JxlBitstreamInput for ChunkWithEof<'_> {
+        fn is_eof(&self) -> bool {
+            self.eof
+        }
+        fn available_bytes(&mut self) -> std::io::Result<usize> {
+            Ok(self.bytes.len())
+        }
+        fn read(&mut self, bufs: &mut [std::io::IoSliceMut]) -> std::io::Result<usize> {
+            let mut total = 0;
+            for buf in bufs {
+                let n = buf.len().min(self.bytes.len());
+                buf[..n].copy_from_slice(&self.bytes[..n]);
+                self.bytes = &self.bytes[n..];
+                total += n;
+            }
+            Ok(total)
+        }
+    }
 }

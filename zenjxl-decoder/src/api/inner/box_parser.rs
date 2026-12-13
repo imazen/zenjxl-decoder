@@ -46,6 +46,8 @@ enum ParseState {
     BufferingExif(u64, Vec<u8>),
     /// Buffering an xml (XMP) box: (remaining bytes, accumulated content).
     BufferingXmp(u64, Vec<u8>),
+    /// Buffering a bounded `hCdR` HDR content-description box: (remaining bytes, content).
+    BufferingHcdr(u64, Vec<u8>),
     /// Buffering a brob (brotli-compressed) box: (remaining bytes, accumulated
     /// content). The content is `[4-byte inner box type][brotli payload]`; once
     /// complete it is decompressed and routed to exif/xmp by the inner type.
@@ -174,6 +176,10 @@ pub(super) struct BoxParser {
     pub(super) exif: Option<Vec<u8>>,
     /// Raw XMP data from the `xml ` container box.
     pub(super) xmp: Option<Vec<u8>>,
+    /// Bounded raw payload from the first `hCdR` container box, if present.
+    pub(super) hcdr: Option<Vec<u8>>,
+    /// True once the 12-byte JPEG XL container signature has been parsed.
+    pub(super) is_container: bool,
     ooo_jxlp: OooJxlp,
     /// Reused initialized scratch buffer (capped at 64 KiB, allocated lazily
     /// only when buffering container payloads) so short reads never repeatedly
@@ -198,6 +204,8 @@ impl BoxParser {
             gain_map_box_offset: None,
             exif: None,
             xmp: None,
+            hcdr: None,
+            is_container: false,
             ooo_jxlp: OooJxlp::default(),
             read_scratch: Vec::new(),
         }
@@ -415,6 +423,7 @@ impl BoxParser {
                             return Ok(u64::MAX);
                         }
                         Some(JxlSignatureType::Container) => {
+                            self.is_container = true;
                             self.box_buffer
                                 .consume(JxlSignatureType::Container.signature().len());
                             self.state = ParseState::BoxNeeded;
@@ -565,6 +574,7 @@ impl BoxParser {
                         input,
                         remaining,
                         buf,
+                        MAX_METADATA_BOX,
                     )? {
                         MetadataFill::More => {}
                         status => {
@@ -585,11 +595,36 @@ impl BoxParser {
                         input,
                         remaining,
                         buf,
+                        MAX_METADATA_BOX,
                     )? {
                         MetadataFill::More => {}
                         status => {
                             self.xmp = Some(std::mem::take(buf));
                             self.state = status.next_state();
+                        }
+                    }
+                }
+                ParseState::BufferingHcdr(remaining, buf) => {
+                    match fill_metadata_box(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        buf,
+                        MAX_HCDR_BOX + 1,
+                    )? {
+                        MetadataFill::More => {}
+                        MetadataFill::Complete => {
+                            let payload = std::mem::take(buf);
+                            if self.hcdr.is_none() && payload.len() <= MAX_HCDR_BOX {
+                                self.hcdr = Some(payload);
+                            }
+                            self.state = ParseState::BoxNeeded;
+                        }
+                        MetadataFill::CapReached => {
+                            // Oversized unsized `hCdR` box: drop the prefix and
+                            // skip the remainder to EOF.
+                            self.state = ParseState::SkippableBox(u64::MAX);
                         }
                     }
                 }
@@ -601,6 +636,7 @@ impl BoxParser {
                         input,
                         remaining,
                         buf,
+                        MAX_METADATA_BOX,
                     )? {
                         MetadataFill::More => {}
                         status => {
@@ -824,6 +860,19 @@ impl BoxParser {
                                 self.state = ParseState::BufferingXmp(content_len, Vec::new());
                             }
                         }
+                        b"hCdR" => {
+                            if self.hcdr.is_some() {
+                                self.state = ParseState::SkippableBox(content_len);
+                            } else if content_len == u64::MAX {
+                                self.state = ParseState::BufferingHcdr(u64::MAX, Vec::new());
+                                self.box_buffer.consume(min_len + extra_len);
+                                continue;
+                            } else if content_len > MAX_HCDR_BOX as u64 {
+                                self.state = ParseState::SkippableBox(content_len);
+                            } else {
+                                self.state = ParseState::BufferingHcdr(content_len, Vec::new());
+                            }
+                        }
                         // Brotli-compressed metadata box. The encoder wraps EXIF
                         // / XMP in `brob` when brotli shrinks them; decompress
                         // and route by inner box type. Needs brotli (`brob` feat).
@@ -990,13 +1039,17 @@ fn strip_exif_offset(buf: &mut Vec<u8>) -> bool {
 
 /// Same 16 MB ceiling used by raw and compressed metadata boxes (`Exif`, `xml `, `brob`).
 const MAX_METADATA_BOX: usize = 16 * 1024 * 1024;
+/// Bounded ceiling for `hCdR` HDR content-description boxes (standard ST 2086 /
+/// CTA-861 payloads are 4, 24, or 28 bytes).
+const MAX_HCDR_BOX: usize = 64;
 
 enum MetadataFill {
     More,
     Complete,
-    /// An unsized (`size == 0`) metadata box reached `MAX_METADATA_BOX`. Keep
-    /// the captured prefix and skip the rest of the unsized box to EOF rather
-    /// than parsing remaining payload bytes as box headers.
+    /// An unsized (`size == 0`) metadata box reached its cap. Keep the captured
+    /// prefix (or drop it for fixed-size boxes) and skip the rest of the
+    /// unsized box to EOF rather than parsing remaining payload bytes as box
+    /// headers.
     CapReached,
 }
 
@@ -1023,6 +1076,7 @@ fn fill_metadata_box(
     input: &mut dyn JxlBitstreamInput,
     remaining: &mut u64,
     buf: &mut Vec<u8>,
+    max_bytes: usize,
 ) -> Result<MetadataFill> {
     const EOF_CHUNK: usize = 64 * 1024;
 
@@ -1031,7 +1085,7 @@ fn fill_metadata_box(
         return Ok(MetadataFill::Complete);
     }
     let num = if to_eof {
-        EOF_CHUNK.min(MAX_METADATA_BOX.saturating_sub(buf.len()))
+        EOF_CHUNK.min(max_bytes.saturating_sub(buf.len()))
     } else {
         (*remaining).min(usize::MAX as u64) as usize
     };

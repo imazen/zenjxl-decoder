@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 748 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 754 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -15,7 +15,7 @@
 #   pub consts/statics                          4
 #   pub macros                                  1
 #   free functions                             10
-#   inherent methods                          221
+#   inherent methods                          227
 #   struct fields                             152
 #   enum variants                             229
 #   re-exports                                  3
@@ -25,9 +25,9 @@
 #
 # per-module pub lines:
 #   (root)                            9
-#   api                             672
+#   api                             678
 
-## items (677 lines)
+## items (683 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -468,10 +468,13 @@ pub fn api::JxlDecoder<S>::codestream_ended(&self) -> bool
 pub fn api::JxlDecoder<S>::exif(&self) -> core::option::Option<&[u8]>
 pub fn api::JxlDecoder<S>::frame_index(&self) -> core::option::Option<&api::FrameIndexBox>
 pub fn api::JxlDecoder<S>::gain_map(&self) -> core::option::Option<&api::GainMapBundle>
+pub fn api::JxlDecoder<S>::hcdr(&self) -> core::option::Option<&[u8]>
+pub fn api::JxlDecoder<S>::is_container(&self) -> bool
 pub fn api::JxlDecoder<S>::rewind(self) -> api::JxlDecoder<api::states::Initialized>
 pub fn api::JxlDecoder<S>::scanned_frames(&self) -> &[api::VisibleFrameInfo]
 pub fn api::JxlDecoder<S>::take_exif(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoder<S>::take_gain_map(&mut self) -> core::option::Option<api::GainMapBundle>
+pub fn api::JxlDecoder<S>::take_hcdr(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoder<S>::take_xmp(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoder<S>::vardct_quantizer(&self) -> core::option::Option<api::VardctQuantizer>
 pub fn api::JxlDecoder<S>::xmp(&self) -> core::option::Option<&[u8]>
@@ -489,6 +492,8 @@ pub fn api::JxlDecoderInner::frame_layer_info(&self) -> api::Result<core::option
 pub fn api::JxlDecoderInner::frame_timecode(&self) -> core::option::Option<u32>
 pub fn api::JxlDecoderInner::gain_map(&self) -> core::option::Option<&api::GainMapBundle>
 pub fn api::JxlDecoderInner::has_more_frames(&self) -> bool
+pub fn api::JxlDecoderInner::hcdr(&self) -> core::option::Option<&[u8]>
+pub fn api::JxlDecoderInner::is_container(&self) -> bool
 pub fn api::JxlDecoderInner::new(api::JxlDecoderOptions) -> Self
 pub fn api::JxlDecoderInner::num_completed_passes(&self) -> core::option::Option<usize>
 pub fn api::JxlDecoderInner::output_color_profile(&self) -> core::option::Option<&api::JxlColorProfile>
@@ -500,6 +505,7 @@ pub fn api::JxlDecoderInner::set_pixel_format(&mut self, api::JxlPixelFormat)
 pub fn api::JxlDecoderInner::start_new_frame(&mut self, api::VisibleFrameSeekTarget) -> api::Result<()>
 pub fn api::JxlDecoderInner::take_exif(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoderInner::take_gain_map(&mut self) -> core::option::Option<api::GainMapBundle>
+pub fn api::JxlDecoderInner::take_hcdr(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoderInner::take_xmp(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoderInner::vardct_quantizer(&self) -> core::option::Option<api::VardctQuantizer>
 pub fn api::JxlDecoderInner::xmp(&self) -> core::option::Option<&[u8]>

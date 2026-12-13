@@ -244,6 +244,27 @@ impl<S: JxlState> JxlDecoder<S> {
         self.inner.take_xmp()
     }
 
+    /// Returns the raw payload of the first bounded `hCdR` HDR content-description
+    /// container box (at most 64 bytes), if present.
+    ///
+    /// Note: the `hCdR` box may appear after the codestream in the container.
+    /// To capture trailing boxes, call `process` once more after the last
+    /// frame has been decoded — it drains the remaining container boxes.
+    pub fn hcdr(&self) -> Option<&[u8]> {
+        self.inner.hcdr()
+    }
+
+    /// Takes the raw `hCdR` box payload, leaving `None` in its place.
+    pub fn take_hcdr(&mut self) -> Option<Vec<u8>> {
+        self.inner.take_hcdr()
+    }
+
+    /// Returns `true` if the parsed signature identified an ISOBMFF JPEG XL
+    /// container rather than a bare codestream.
+    pub fn is_container(&self) -> bool {
+        self.inner.is_container()
+    }
+
     /// Rewinds a decoder to the start of the file, allowing past frames to be displayed again.
     pub fn rewind(mut self) -> JxlDecoder<Initialized> {
         self.inner.rewind();

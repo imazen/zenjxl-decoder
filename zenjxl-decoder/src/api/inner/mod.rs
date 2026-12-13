@@ -456,6 +456,26 @@ impl JxlDecoderInner {
         self.box_parser.xmp.take()
     }
 
+    /// Returns the raw payload of the first bounded `hCdR` HDR content-description
+    /// container box (at most 64 bytes), if present.
+    ///
+    /// Returns `None` for bare codestreams, files without an `hCdR` box, or
+    /// boxes exceeding the 64-byte cap.
+    pub fn hcdr(&self) -> Option<&[u8]> {
+        self.box_parser.hcdr.as_deref()
+    }
+
+    /// Takes the raw `hCdR` box payload, leaving `None` in its place.
+    pub fn take_hcdr(&mut self) -> Option<Vec<u8>> {
+        self.box_parser.hcdr.take()
+    }
+
+    /// Returns `true` if the parsed signature identified an ISOBMFF JPEG XL
+    /// container rather than a bare codestream.
+    pub fn is_container(&self) -> bool {
+        self.box_parser.is_container
+    }
+
     #[cfg(test)]
     pub(crate) fn set_use_simple_pipeline(&mut self, u: bool) {
         self.codestream_parser.set_use_simple_pipeline(u);
