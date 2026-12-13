@@ -112,6 +112,15 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    - name: Checkout pinned JXL corpus
+      uses: actions/checkout@v7
+      with:
+        repository: imazen/codec-corpus
+        ref: 8e10d4d765667c1c49d74413878fc4bfb46dcf8d
+        path: corpus
+        sparse-checkout: jxl
+        lfs: true
+
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: llvm-tools-preview
