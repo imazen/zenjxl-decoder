@@ -57,6 +57,7 @@ impl CodestreamParser {
         output_buffers: &mut Option<&mut [JxlOutputBuffer<'_>]>,
         do_flush: bool,
         stop: &dyn enough::Stop,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<Option<usize>> {
         crate::error::check_stop(stop)?;
         let frame = self.frame.as_mut().unwrap();
@@ -127,6 +128,11 @@ impl CodestreamParser {
                     stop,
                 )?;
                 frame.finalize_lf(stop)?;
+                let visible_report = if self.process_without_output {
+                    None
+                } else {
+                    report
+                };
                 self.pixels_dirty |= frame.decode_and_render_hf_groups(
                     output_buffers,
                     pixel_format,
@@ -134,6 +140,7 @@ impl CodestreamParser {
                     do_flush,
                     output_profile,
                     stop,
+                    visible_report,
                 )?;
                 processed_section = true;
             } else {
@@ -369,6 +376,11 @@ impl CodestreamParser {
                     );
                 }
 
+                let visible_report = if self.process_without_output {
+                    None
+                } else {
+                    report
+                };
                 self.pixels_dirty |= frame.decode_and_render_hf_groups(
                     output_buffers,
                     pixel_format,
@@ -376,6 +388,7 @@ impl CodestreamParser {
                     do_flush,
                     output_profile,
                     stop,
+                    visible_report,
                 )?;
 
                 for g in processed_groups.into_iter() {

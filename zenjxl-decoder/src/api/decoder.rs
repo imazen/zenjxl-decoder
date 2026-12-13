@@ -312,6 +312,16 @@ impl JxlDecoder<Initialized> {
         let inner_result = self.inner.process_with_stop(input, None, stop)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
+
+    /// Like [`Self::process_with_stop`], accepting a borrowed [`how_far::Pulse`].
+    pub fn process_with_pulse(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_pulse(input, None, pulse)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
 }
 
 impl JxlDecoder<WithImageInfo> {
@@ -398,6 +408,16 @@ impl JxlDecoder<WithImageInfo> {
         stop: &dyn enough::Stop,
     ) -> Result<ProcessingResult<JxlDecoder<WithFrameInfo>, Self>> {
         let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process_with_stop`], accepting a borrowed [`how_far::Pulse`].
+    pub fn process_with_pulse(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ProcessingResult<JxlDecoder<WithFrameInfo>, Self>> {
+        let inner_result = self.inner.process_with_pulse(input, None, pulse)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
 
@@ -541,6 +561,12 @@ impl JxlDecoder<WithFrameInfo> {
         self.inner.frame_header().unwrap()
     }
 
+    /// Returns `(total_group_passes, is_last_frame)` for this frame, matching
+    /// the unit count reported via [`Self::process_with_pulse`].
+    pub fn frame_work_units(&self) -> (u64, bool) {
+        self.inner.current_frame_work_units().unwrap()
+    }
+
     /// Local source extent and per-channel blend facts, independently of the
     /// requested output geometry. Reference slots are local to this decoder.
     /// The owned snapshot is fallible because it allocates its blend list.
@@ -611,6 +637,22 @@ impl JxlDecoder<WithFrameInfo> {
         stop: &dyn enough::Stop,
     ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
         let inner_result = self.inner.process_with_stop(input, Some(buffers), stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process_with_stop`], while also reporting real completed
+    /// `(group, pass)` decode work to `pulse` when `pulse.may_report()` is
+    /// `true`.
+    ///
+    /// Each decoded HF `(group, pass)` advances `pulse` by `1`, matching
+    /// [`Self::frame_work_units`]. The caller retains ownership of `pulse`.
+    pub fn process_with_pulse<In: JxlBitstreamInput>(
+        mut self,
+        input: &mut In,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_pulse(input, Some(buffers), pulse)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
 }

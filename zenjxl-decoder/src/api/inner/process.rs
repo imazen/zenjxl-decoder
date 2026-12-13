@@ -174,7 +174,7 @@ impl JxlDecoderInner {
         input: &mut dyn JxlBitstreamInput,
         buffers: Option<&mut [JxlOutputBuffer]>,
     ) -> Result<ProcessingResult<(), ()>> {
-        self.process_inner(input, buffers, None)
+        self.process_inner(input, buffers, None, None)
     }
 
     /// Like [`Self::process`], while also polling a borrowed per-call
@@ -198,7 +198,29 @@ impl JxlDecoderInner {
         buffers: Option<&mut [JxlOutputBuffer]>,
         stop: &dyn enough::Stop,
     ) -> Result<ProcessingResult<(), ()>> {
-        self.process_inner(input, buffers, Some(stop))
+        self.process_inner(input, buffers, Some(stop), None)
+    }
+
+    /// Like [`Self::process_with_stop`], while also reporting real completed
+    /// `(group, pass)` decode work to `pulse` when `pulse.may_report()` is
+    /// `true`.
+    ///
+    /// Each decoded HF `(group, pass)` of a visible frame advances `pulse` by
+    /// `1` after the group finishes decoding (never on raw byte arrival alone
+    /// and never for skipped/hidden frames). The total for the active frame is
+    /// [`Self::current_frame_work_units`]. When `pulse.may_report()` is
+    /// `false` (e.g. `NoPulse` or `StopOnly`), no progress calls are made.
+    /// The caller retains ownership of `pulse`; this method never calls `split`
+    /// or finishes `pulse`.
+    #[inline(never)]
+    pub fn process_with_pulse(
+        &mut self,
+        input: &mut dyn JxlBitstreamInput,
+        buffers: Option<&mut [JxlOutputBuffer]>,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ProcessingResult<(), ()>> {
+        let report = pulse.may_report().then_some(pulse as &dyn how_far::Report);
+        self.process_inner(input, buffers, Some(pulse), report)
     }
 
     fn process_inner(
@@ -206,6 +228,7 @@ impl JxlDecoderInner {
         input: &mut dyn JxlBitstreamInput,
         buffers: Option<&mut [JxlOutputBuffer]>,
         step_stop: Option<&dyn enough::Stop>,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<ProcessingResult<(), ()>> {
         if let Some(reason) = self.stopped {
             return Err(whereat::at!(crate::error::Error::from(reason)));
@@ -241,6 +264,7 @@ impl JxlDecoderInner {
                 buffers,
                 false,
                 active_stop,
+                report,
             )
         };
         if let Err(ref err) = result
@@ -403,6 +427,7 @@ impl JxlDecoderInner {
                 Some(buffers),
                 true,
                 active_stop,
+                None,
             )
         };
         match result {

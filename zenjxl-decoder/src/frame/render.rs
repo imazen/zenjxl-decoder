@@ -144,6 +144,7 @@ impl Frame {
     /// Returns `true` if any pixels were written to the output buffers during
     /// this call, `false` if the call was a no-op for the buffers (e.g. no new
     /// HF groups, no flush work, or the render pipeline was not yet ready).
+    #[allow(clippy::too_many_arguments)]
     pub fn decode_and_render_hf_groups(
         &mut self,
         api_buffers: &mut Option<&mut [JxlOutputBuffer<'_>]>,
@@ -152,6 +153,7 @@ impl Frame {
         do_flush: bool,
         output_profile: &JxlColorProfile,
         stop: &dyn enough::Stop,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<bool> {
         crate::error::check_stop(stop)?;
         if self.render_pipeline.is_none() {
@@ -343,8 +345,13 @@ impl Frame {
             // batch (and `decode_groups_parallel` would step by zero).
             #[cfg(feature = "threads")]
             if !groups.is_empty() {
-                parallel_rendered =
-                    self.decode_groups_parallel(groups, &mut buffer_splitter, do_flush, stop)?;
+                parallel_rendered = self.decode_groups_parallel(
+                    groups,
+                    &mut buffer_splitter,
+                    do_flush,
+                    stop,
+                    report,
+                )?;
                 // Track incremental parallel decode: if groups remain incomplete
                 // after this batch, a final re-render will be needed to correct
                 // cross-batch border readiness.
@@ -375,7 +382,14 @@ impl Frame {
                 for (group, passes) in chunk.iter_mut() {
                     // Check for cancellation between groups
                     crate::error::check_stop(stop)?;
-                    if self.decode_hf_group(*group, passes, &mut buffer_splitter, do_flush, stop)? {
+                    if self.decode_hf_group(
+                        *group,
+                        passes,
+                        &mut buffer_splitter,
+                        do_flush,
+                        stop,
+                        report,
+                    )? {
                         self.changed_since_last_flush
                             .insert((*group, RenderUnit::VarDCT));
                     }
@@ -413,7 +427,14 @@ impl Frame {
             for (group, mut passes) in groups {
                 // Check for cancellation between groups
                 crate::error::check_stop(stop)?;
-                if self.decode_hf_group(group, &mut passes, &mut buffer_splitter, do_flush, stop)? {
+                if self.decode_hf_group(
+                    group,
+                    &mut passes,
+                    &mut buffer_splitter,
+                    do_flush,
+                    stop,
+                    report,
+                )? {
                     self.changed_since_last_flush
                         .insert((group, RenderUnit::VarDCT));
                 }
@@ -481,7 +502,7 @@ impl Frame {
                     .take(&(g, RenderUnit::VarDCT))
                     .is_none()
                 {
-                    self.decode_hf_group(g, &mut [], &mut buffer_splitter, true, stop)?;
+                    self.decode_hf_group(g, &mut [], &mut buffer_splitter, true, stop, None)?;
                 }
                 let modular_global = &mut self.lf_global.as_mut().unwrap().modular_global;
                 let mut pass_to_pipeline = |chan, group, complete, image| {
@@ -585,6 +606,7 @@ impl Frame {
         buffer_splitter: &mut BufferSplitter,
         do_flush: bool,
         stop: &dyn enough::Stop,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<bool> {
         #[cfg(feature = "jpeg")]
         use super::group::JpegCoeffSink;
@@ -862,6 +884,9 @@ impl Frame {
                                             &mut mod_worker,
                                         )?;
                                         gw.rendered = true;
+                                        if let Some(r) = report {
+                                            r.advance(gw.passes.len() as u64);
+                                        }
                                         #[cfg(test)]
                                         inline_render_tests::USES
                                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1171,6 +1196,11 @@ impl Frame {
                         #[cfg(test)]
                         inline_render_tests::USES
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if let Some(r) = report
+                        && !gw.passes.is_empty()
+                    {
+                        r.advance(gw.passes.len() as u64);
                     }
                     Ok(())
                 };

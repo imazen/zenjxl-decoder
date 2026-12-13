@@ -1377,7 +1377,7 @@ impl Frame {
     }
 
     // Returns `true` if VarDCT and noise data were effectively rendered.
-    #[instrument(level = "debug", skip(self, passes, buffer_splitter, stop))]
+    #[instrument(level = "debug", skip(self, passes, buffer_splitter, stop, report))]
     pub fn decode_hf_group(
         &mut self,
         group: usize,
@@ -1385,6 +1385,7 @@ impl Frame {
         buffer_splitter: &mut BufferSplitter,
         force_render: bool,
         stop: &dyn enough::Stop,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<bool> {
         crate::error::check_stop(stop)?;
         if passes.is_empty() {
@@ -1510,6 +1511,11 @@ impl Frame {
                     &self.decoder_state.memory_tracker,
                 )?;
             }
+        }
+        if let Some(r) = report
+            && !passes.is_empty()
+        {
+            r.advance(passes.len() as u64);
         }
         Ok(do_render)
     }

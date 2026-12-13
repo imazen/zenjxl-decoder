@@ -625,6 +625,7 @@ impl CodestreamParser {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn process(
         &mut self,
         box_parser: &mut BoxParser,
@@ -633,6 +634,7 @@ impl CodestreamParser {
         mut output_buffers: Option<&mut [JxlOutputBuffer]>,
         do_flush: bool,
         stop: &dyn enough::Stop,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<()> {
         crate::error::check_stop(stop)?;
         if let Some(output_buffers) = &output_buffers {
@@ -740,6 +742,7 @@ impl CodestreamParser {
                         &mut output_buffers,
                         do_flush,
                         stop,
+                        report,
                     ) {
                         Ok(missing) => missing,
                         Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {

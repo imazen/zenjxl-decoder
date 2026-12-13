@@ -1694,6 +1694,260 @@ mod per_step_stop_tests {
         }
     }
 
+    #[test]
+    fn process_with_pulse_reports_exact_group_passes_without_byte_only_advances() {
+        use std::sync::atomic::AtomicU64;
+
+        struct CountingPulse {
+            units: AtomicU64,
+            polls: AtomicUsize,
+            splits: AtomicUsize,
+            may_report: bool,
+            trip_on_poll: Option<usize>,
+            reason: enough::StopReason,
+        }
+
+        impl enough::Stop for CountingPulse {
+            fn check(&self) -> std::result::Result<(), enough::StopReason> {
+                let n = self.polls.fetch_add(1, Ordering::Relaxed);
+                if self.trip_on_poll == Some(n) {
+                    return Err(self.reason);
+                }
+                Ok(())
+            }
+        }
+
+        impl how_far::Report for CountingPulse {
+            fn advance(&self, completed: u64) {
+                self.units.fetch_add(completed, Ordering::Relaxed);
+            }
+            fn may_report(&self) -> bool {
+                self.may_report
+            }
+        }
+
+        impl how_far::Pulse for CountingPulse {
+            fn split(
+                &self,
+                _execution: how_far::Execution,
+                _parts: &[how_far::PhaseSpec<'_>],
+            ) -> std::result::Result<Vec<how_far::Child<'_>>, how_far::PlanError> {
+                self.splits.fetch_add(1, Ordering::Relaxed);
+                Err(how_far::PlanError::Unsupported)
+            }
+        }
+
+        for fixture in [
+            "bike_web_q85.jxl",
+            "green_queen_modular_e3.jxl",
+            "progressive_ac.jxl",
+        ] {
+            let data = crate::util::test::fixture_bytes(fixture);
+            for parallel in [false, cfg!(feature = "threads")] {
+                // One-shot typed JxlDecoder: exact work units == num_groups * num_passes.
+                let pulse = CountingPulse {
+                    units: AtomicU64::new(0),
+                    polls: AtomicUsize::new(0),
+                    splits: AtomicUsize::new(0),
+                    may_report: true,
+                    trip_on_poll: None,
+                    reason: enough::StopReason::Cancelled,
+                };
+                let mut s = data.as_slice();
+                let mut opts = JxlDecoderOptions::default().with_parallel(parallel);
+                opts.limits.max_codestream_level = crate::api::JxlCodestreamLevel::Level10;
+                let dec = crate::api::JxlDecoder::<crate::api::states::Initialized>::new(opts);
+                let ProcessingResult::Complete { result: mut dec } =
+                    dec.process_with_pulse(&mut s, &pulse).unwrap()
+                else {
+                    panic!("{fixture}: expected complete header");
+                };
+                assert_eq!(
+                    pulse.units.load(Ordering::Relaxed),
+                    0,
+                    "{fixture}: header parse must not advance group-pass counter"
+                );
+                let info = dec.basic_info().clone();
+                let (w, h) = info.size;
+                dec.set_pixel_format(JxlPixelFormat {
+                    color_type: JxlColorType::Rgba,
+                    color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+                    extra_channel_format: vec![None; info.extra_channels.len()],
+                });
+                let ProcessingResult::Complete { result: dec } =
+                    dec.process_with_pulse(&mut s, &pulse).unwrap()
+                else {
+                    panic!("{fixture}: expected complete frame header");
+                };
+                let (expected_units, _is_last) = dec.frame_work_units();
+                assert!(expected_units >= 1, "{fixture}: expected >= 1 work unit");
+                let mut pixels = vec![0u8; w * h * 4];
+                let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
+                let ProcessingResult::Complete { .. } =
+                    dec.process_with_pulse(&mut s, &mut bufs, &pulse).unwrap()
+                else {
+                    panic!("{fixture}: expected complete pixels");
+                };
+                assert_eq!(
+                    pulse.units.load(Ordering::Relaxed),
+                    expected_units,
+                    "{fixture} (parallel={parallel}): reported units must equal exact frame_work_units"
+                );
+                assert_eq!(
+                    pulse.splits.load(Ordering::Relaxed),
+                    0,
+                    "{fixture}: core must never split caller's Pulse"
+                );
+
+                // Non-reporting pulse (`may_report() == false`) must make 0 advance calls
+                // while still polling cancellation.
+                let silent = CountingPulse {
+                    units: AtomicU64::new(0),
+                    polls: AtomicUsize::new(0),
+                    splits: AtomicUsize::new(0),
+                    may_report: false,
+                    trip_on_poll: None,
+                    reason: enough::StopReason::Cancelled,
+                };
+                let mut s2 = data.as_slice();
+                let mut opts2 = JxlDecoderOptions::default().with_parallel(parallel);
+                opts2.limits.max_codestream_level = crate::api::JxlCodestreamLevel::Level10;
+                let mut inner = JxlDecoderInner::new(opts2);
+                inner.process_with_pulse(&mut s2, None, &silent).unwrap();
+                inner.set_pixel_format(JxlPixelFormat {
+                    color_type: JxlColorType::Rgba,
+                    color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+                    extra_channel_format: vec![None; info.extra_channels.len()],
+                });
+                inner.process_with_pulse(&mut s2, None, &silent).unwrap();
+                let mut pixels2 = vec![0u8; w * h * 4];
+                let mut bufs2 = [JxlOutputBuffer::new(&mut pixels2, h, w * 4)];
+                inner
+                    .process_with_pulse(&mut s2, Some(&mut bufs2), &silent)
+                    .unwrap();
+                assert_eq!(silent.units.load(Ordering::Relaxed), 0);
+                assert!(silent.polls.load(Ordering::Relaxed) >= 4);
+                assert_eq!(pixels, pixels2);
+            }
+        }
+
+        // Chunked progressive decode: byte arrival alone before any group completes
+        // reports 0 units; intermediate chunks advance monotonically; total == exact.
+        let prog = crate::util::test::fixture_bytes("progressive_ac.jxl");
+        let pulse = CountingPulse {
+            units: AtomicU64::new(0),
+            polls: AtomicUsize::new(0),
+            splits: AtomicUsize::new(0),
+            may_report: true,
+            trip_on_poll: None,
+            reason: enough::StopReason::Cancelled,
+        };
+        let mut inner = JxlDecoderInner::new(JxlDecoderOptions::default());
+        let mut pos = 0usize;
+        let mut stage = 0u8;
+        let mut pixels = Vec::new();
+        let mut dims = (0usize, 0usize);
+        let mut expected_units = 0u64;
+        let mut saw_zero_advance_byte_chunk = false;
+        let mut saw_intermediate_advance = false;
+        while pos < prog.len() {
+            let end = (pos + 4096).min(prog.len());
+            let mut chunk = ChunkWithEof {
+                bytes: &prog[pos..end],
+                eof: end == prog.len(),
+            };
+            let before = pulse.units.load(Ordering::Relaxed);
+            let res = if stage < 2 {
+                inner.process_with_pulse(&mut chunk, None, &pulse).unwrap()
+            } else {
+                let mut bufs = [JxlOutputBuffer::new(&mut pixels, dims.1, dims.0 * 4)];
+                inner
+                    .process_with_pulse(&mut chunk, Some(&mut bufs), &pulse)
+                    .unwrap()
+            };
+            let after = pulse.units.load(Ordering::Relaxed);
+            let consumed = (end - pos) - chunk.bytes.len();
+            pos += consumed;
+            if stage == 2 && consumed > 0 && after == before {
+                saw_zero_advance_byte_chunk = true;
+            }
+            if stage == 2 && after > 0 && after < expected_units {
+                saw_intermediate_advance = true;
+            }
+            if matches!(res, ProcessingResult::Complete { .. }) {
+                if stage == 0 {
+                    let info = inner.basic_info().unwrap().clone();
+                    dims = info.size;
+                    inner.set_pixel_format(JxlPixelFormat {
+                        color_type: JxlColorType::Rgba,
+                        color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+                        extra_channel_format: vec![None; info.extra_channels.len()],
+                    });
+                    pixels = vec![0u8; dims.0 * dims.1 * 4];
+                    stage = 1;
+                } else if stage == 1 {
+                    expected_units = inner.current_frame_work_units().unwrap().0;
+                    assert!(
+                        expected_units > 10,
+                        "progressive_ac should have many group passes"
+                    );
+                    stage = 2;
+                } else {
+                    break;
+                }
+            }
+        }
+        assert_eq!(stage, 2);
+        assert!(
+            saw_zero_advance_byte_chunk,
+            "expected at least one byte-arrival chunk that did not complete a group and reported 0 units"
+        );
+        assert!(
+            saw_intermediate_advance,
+            "expected real mid-frame group-pass progress before completion"
+        );
+        assert_eq!(pulse.units.load(Ordering::Relaxed), expected_units);
+
+        // Verify TimedOut stop reason is preserved through process_with_pulse.
+        let bike = crate::util::test::fixture_bytes("bike_web_q85.jxl");
+        let trip = CountingPulse {
+            units: AtomicU64::new(0),
+            polls: AtomicUsize::new(0),
+            splits: AtomicUsize::new(0),
+            may_report: true,
+            trip_on_poll: Some(5),
+            reason: enough::StopReason::TimedOut,
+        };
+        let mut s = bike.as_slice();
+        let mut inner = JxlDecoderInner::new(JxlDecoderOptions::default());
+        let mut err = None;
+        for _ in 0..4 {
+            match inner.process_with_pulse(&mut s, None, &trip) {
+                Ok(ProcessingResult::Complete { .. }) => {
+                    if inner.basic_info().is_some() && inner.current_pixel_format().is_some() {
+                        let info = inner.basic_info().unwrap().clone();
+                        let (w, h) = info.size;
+                        let mut buf = vec![0u8; w * h * 4];
+                        let mut bufs = [JxlOutputBuffer::new(&mut buf, h, w * 4)];
+                        if let Err(e) = inner.process_with_pulse(&mut s, Some(&mut bufs), &trip) {
+                            err = Some(e);
+                            break;
+                        }
+                    }
+                }
+                Ok(ProcessingResult::NeedsMoreInput { .. }) => break,
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            err.expect("must stop").error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
+    }
+
     struct ChunkWithEof<'a> {
         bytes: &'a [u8],
         eof: bool,

@@ -219,6 +219,18 @@ impl JxlDecoderInner {
         })
     }
 
+    /// Returns `(total_group_passes, is_last_frame)` for the current frame,
+    /// matching the unit count reported via [`Self::process_with_pulse`].
+    ///
+    /// Each decoded `(group, pass)` advances the caller's [`how_far::Pulse`] by
+    /// `1`, so `total_group_passes = num_groups * num_passes`. Returns `None`
+    /// when no frame header is currently active.
+    pub fn current_frame_work_units(&self) -> Option<(u64, bool)> {
+        let header = self.codestream_parser.frame.as_ref()?.header();
+        let units = (header.num_groups() as u64).saturating_mul(header.passes.num_passes as u64);
+        Some((units, header.is_last))
+    }
+
     /// Source layer facts for the current regular/presentation frame.
     /// Internal LF and reference-only frames return `None`.
     pub fn frame_layer_info(&self) -> Result<Option<crate::api::JxlLayerInfo>> {
