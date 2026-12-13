@@ -1,0 +1,4 @@
+cpu,zenbench_version,case,input_sha256,baseline_revision,candidate_revision,baseline_mean_ns,candidate_mean_ns,paired_latency_change_pct,ci95_lower_pct,ci95_upper_pct,paired_blocks,resource_windows,rejected_windows,verdict
+Neoverse-N1,0.1.12,normal-4w,2eb1c1e46188c79aa2720aa3fb39c8d00a473ff4e5f5d769bf81cf53d1773eff,e2cb1948f18f5f4f4ce156643edbf08823e939a3,7944621702847790db8dcceebd1e07fbbc16d5a0,393333333,393312500,-0.005,-0.335,0.325,12,757,0,equivalent
+Neoverse-N1,0.1.12,vardct-4w,53b735aaa1543ed695cc7db5b9f3d6ac772fdb933056e36ece1a5636226157f4,e2cb1948f18f5f4f4ce156643edbf08823e939a3,7944621702847790db8dcceebd1e07fbbc16d5a0,196208333,196484375,0.140,-0.839,1.128,12,433,0,equivalent
+Neoverse-N1,0.1.12,g128-1w,b5c3769b8292b16e996b76ba01792a54d4d9ff7b0d86ce59ca775628870f526a,e2cb1948f18f5f4f4ce156643edbf08823e939a3,7944621702847790db8dcceebd1e07fbbc16d5a0,99875000,99593750,-0.282,-0.798,0.238,12,278,0,equivalent
