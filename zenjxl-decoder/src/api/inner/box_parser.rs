@@ -49,7 +49,7 @@ enum ParseState {
     /// Buffering a brob (brotli-compressed) box: (remaining bytes, accumulated
     /// content). The content is `[4-byte inner box type][brotli payload]`; once
     /// complete it is decompressed and routed to exif/xmp by the inner type.
-    #[cfg(feature = "jpeg")]
+    #[cfg(feature = "brob")]
     BufferingBrob(u64, Vec<u8>),
 }
 
@@ -579,7 +579,7 @@ impl BoxParser {
                         }
                     }
                 }
-                #[cfg(feature = "jpeg")]
+                #[cfg(feature = "brob")]
                 ParseState::BufferingBrob(remaining, buf) => {
                     match fill_metadata_box(
                         &mut self.box_buffer,
@@ -812,8 +812,8 @@ impl BoxParser {
                         }
                         // Brotli-compressed metadata box. The encoder wraps EXIF
                         // / XMP in `brob` when brotli shrinks them; decompress
-                        // and route by inner box type. Needs brotli (jpeg feat).
-                        #[cfg(feature = "jpeg")]
+                        // and route by inner box type. Needs brotli (`brob` feat).
+                        #[cfg(feature = "brob")]
                         b"brob" => {
                             // A size-0 box runs to end of file; buffer it that way
                             // instead of skipping it.
@@ -1044,9 +1044,9 @@ fn fill_metadata_box(
 
 /// Brotli-decompress a `brob` box payload (the bytes after the 4-byte inner box
 /// type). Returns `None` on malformed input or allocation failure. Only built
-/// with the `jpeg` feature (which provides `brotli`); without it `brob` boxes
-/// are skipped.
-#[cfg(feature = "jpeg")]
+/// with the `brob` feature (also implied by `jpeg`), which provides `brotli`;
+/// without it `brob` boxes are skipped.
+#[cfg(feature = "brob")]
 fn brotli_decompress_box(compressed: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut dec = brotli::Decompressor::new(compressed, 4096);

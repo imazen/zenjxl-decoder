@@ -46,7 +46,8 @@
 //! - `threads` -- rayon-based parallel group decode and render.
 //! - `cms` -- [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC profile transforms
 //!   (required for CMYK input).
-//! - `jpeg` -- lossless JPEG reconstruction from JXL containers.
+//! - `brob` -- brotli decompression of `brob`-wrapped `Exif` / `xml ` metadata boxes.
+//! - `jpeg` -- lossless JPEG reconstruction from JXL containers (implies `brob`).
 //! - `all-simd` / `sse42` / `avx` / `avx512` / `neon` / `wasm128` -- SIMD backends.
 //! - `allow-unsafe` -- opt in to `unsafe` fast paths.
 //!

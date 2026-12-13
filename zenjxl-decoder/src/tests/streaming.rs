@@ -860,7 +860,7 @@ mod explicit_eof_streaming_tests {
         }
     }
 
-    #[cfg(feature = "jpeg")]
+    #[cfg(feature = "brob")]
     #[test]
     fn chunked_trailing_brob_finite_and_infinite() {
         for name in [
