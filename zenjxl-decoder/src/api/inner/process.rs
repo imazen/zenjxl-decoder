@@ -137,6 +137,31 @@ impl Deref for SmallBuffer {
     }
 }
 
+struct CombinedStop<'a> {
+    retained: &'a dyn enough::Stop,
+    step: &'a dyn enough::Stop,
+}
+
+impl enough::Stop for CombinedStop<'_> {
+    #[track_caller]
+    #[inline]
+    fn check(&self) -> std::result::Result<(), enough::StopReason> {
+        self.retained.check()?;
+        self.step.check()
+    }
+
+    #[track_caller]
+    #[inline]
+    fn should_stop(&self) -> bool {
+        self.retained.should_stop() || self.step.should_stop()
+    }
+
+    #[inline]
+    fn may_stop(&self) -> bool {
+        self.retained.may_stop() || self.step.may_stop()
+    }
+}
+
 impl JxlDecoderInner {
     /// Process more of the input file.
     /// This function will return when reaching the next decoding stage (i.e. finished decoding
@@ -149,6 +174,42 @@ impl JxlDecoderInner {
         input: &mut dyn JxlBitstreamInput,
         buffers: Option<&mut [JxlOutputBuffer]>,
     ) -> Result<ProcessingResult<(), ()>> {
+        self.process_inner(input, buffers, None)
+    }
+
+    /// Like [`Self::process`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token (including any upcast `&dyn how_far::Pulse`)
+    /// alongside the decoder's retained [`JxlDecoderOptions::stop`].
+    ///
+    /// Both tokens are checked during box parsing, header/ICC parsing,
+    /// `scan_frames_only` frame skipping, trailing-box draining, and frame
+    /// decode/render. Exact [`enough::StopReason`] variants (`Cancelled`,
+    /// `TimedOut`, etc.) are preserved through `whereat::At<Error>`.
+    ///
+    /// Once a stop trips, this decoder enters a terminal stopped state: further
+    /// `process*` / `flush_pixels*` / `start_new_frame` calls return the same
+    /// stop reason until [`Self::reset`] or [`Self::rewind`] is called. Normal
+    /// [`ProcessingResult::NeedsMoreInput`] suspensions remain resumable with a
+    /// fresh per-call token on the next call.
+    #[inline(never)]
+    pub fn process_with_stop(
+        &mut self,
+        input: &mut dyn JxlBitstreamInput,
+        buffers: Option<&mut [JxlOutputBuffer]>,
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<(), ()>> {
+        self.process_inner(input, buffers, Some(stop))
+    }
+
+    fn process_inner(
+        &mut self,
+        input: &mut dyn JxlBitstreamInput,
+        buffers: Option<&mut [JxlOutputBuffer]>,
+        step_stop: Option<&dyn enough::Stop>,
+    ) -> Result<ProcessingResult<(), ()>> {
+        if let Some(reason) = self.stopped {
+            return Err(whereat::at!(crate::error::Error::from(reason)));
+        }
         if !self.options.coalescing
             && (self.options.adjust_orientation
                 || !self.options.skip_preview
@@ -161,13 +222,32 @@ impl JxlDecoderInner {
             ));
         }
         self.validate_raw_output()?;
-        let result = self.codestream_parser.process(
-            &mut self.box_parser,
-            input,
-            &self.options,
-            buffers,
-            false,
-        );
+        let result = {
+            let options = &self.options;
+            let retained: &dyn enough::Stop = &*options.stop;
+            let combined;
+            let active_stop: &dyn enough::Stop = match step_stop {
+                Some(step) if retained.may_stop() && step.may_stop() => {
+                    combined = CombinedStop { retained, step };
+                    &combined
+                }
+                Some(step) if step.may_stop() => step,
+                _ => retained,
+            };
+            self.codestream_parser.process(
+                &mut self.box_parser,
+                input,
+                options,
+                buffers,
+                false,
+                active_stop,
+            )
+        };
+        if let Err(ref err) = result
+            && let Some(reason) = err.error().stop_reason()
+        {
+            self.stopped = Some(reason);
+        }
         // A complete last codestream box with frames still outstanding is a
         // damaged file, not a stream still arriving. Upstream jxl-rs 97e233d.
         let result = match result {
@@ -248,6 +328,46 @@ impl JxlDecoderInner {
     /// returns `false` if no new rendering has happened, in which case the
     /// contents of `buffers` are unchanged from the caller's perspective.
     pub fn flush_pixels(&mut self, buffers: &mut [JxlOutputBuffer]) -> Result<bool> {
+        self.flush_pixels_inner(buffers, None)
+    }
+
+    /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn flush_pixels_with_stop(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer],
+        stop: &dyn enough::Stop,
+    ) -> Result<bool> {
+        self.flush_pixels_inner(buffers, Some(stop))
+    }
+
+    fn flush_pixels_inner(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer],
+        step_stop: Option<&dyn enough::Stop>,
+    ) -> Result<bool> {
+        if let Some(reason) = self.stopped {
+            return Err(whereat::at!(crate::error::Error::from(reason)));
+        }
+        let check_err = {
+            let retained: &dyn enough::Stop = &*self.options.stop;
+            let combined;
+            let active_stop: &dyn enough::Stop = match step_stop {
+                Some(step) if retained.may_stop() && step.may_stop() => {
+                    combined = CombinedStop { retained, step };
+                    &combined
+                }
+                Some(step) if step.may_stop() => step,
+                _ => retained,
+            };
+            crate::error::check_stop(active_stop)
+        };
+        if let Err(err) = check_err {
+            if let Some(reason) = err.error().stop_reason() {
+                self.stopped = Some(reason);
+            }
+            return Err(err);
+        }
         if !self.options.coalescing {
             return Err(whereat::at!(
                 crate::error::Error::UncoalescedOutputRequirement(
@@ -264,18 +384,38 @@ impl JxlDecoderInner {
             return Ok(false);
         }
         let mut input: &[u8] = &[];
-        match self.codestream_parser.process(
-            &mut self.box_parser,
-            &mut input,
-            &self.options,
-            Some(buffers),
-            true,
-        ) {
+        let result = {
+            let options = &self.options;
+            let retained: &dyn enough::Stop = &*options.stop;
+            let combined;
+            let active_stop: &dyn enough::Stop = match step_stop {
+                Some(step) if retained.may_stop() && step.may_stop() => {
+                    combined = CombinedStop { retained, step };
+                    &combined
+                }
+                Some(step) if step.may_stop() => step,
+                _ => retained,
+            };
+            self.codestream_parser.process(
+                &mut self.box_parser,
+                &mut input,
+                options,
+                Some(buffers),
+                true,
+                active_stop,
+            )
+        };
+        match result {
             Ok(()) => Ok(self.codestream_parser.get_and_clear_pixels_dirty()),
             Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => {
                 Ok(self.codestream_parser.get_and_clear_pixels_dirty())
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                if let Some(reason) = e.error().stop_reason() {
+                    self.stopped = Some(reason);
+                }
+                Err(e)
+            }
         }
     }
 }

@@ -28,6 +28,9 @@ pub struct JxlDecoderInner {
     options: JxlDecoderOptions,
     box_parser: BoxParser,
     codestream_parser: CodestreamParser,
+    /// Terminal stop reason once cooperative cancellation or timeout trips
+    /// during processing; cleared only by `reset()` or `rewind()`.
+    stopped: Option<enough::StopReason>,
     /// Set when a jbrd box was present but its JPEG serialization failed
     /// (see `jpeg_reconstruction_error`).
     #[cfg(feature = "jpeg")]
@@ -41,6 +44,7 @@ impl JxlDecoderInner {
             options,
             box_parser: BoxParser::new(),
             codestream_parser: CodestreamParser::new(),
+            stopped: None,
             #[cfg(feature = "jpeg")]
             jpeg_reconstruction_error: None,
         }
@@ -276,6 +280,7 @@ impl JxlDecoderInner {
     pub fn reset(&mut self) {
         self.box_parser = BoxParser::new();
         self.codestream_parser = CodestreamParser::new();
+        self.stopped = None;
     }
 
     /// Visible frames discovered so far (see
@@ -292,6 +297,9 @@ impl JxlDecoderInner {
     /// Errors with [`Error::SeekBeforeImageInfo`] if the image header has
     /// not been parsed yet (or the decoder was `reset`/`rewind`-ed since).
     pub fn start_new_frame(&mut self, target: VisibleFrameSeekTarget) -> Result<()> {
+        if let Some(reason) = self.stopped {
+            return Err(at!(Error::from(reason)));
+        }
         if !self.options.coalescing {
             return Err(at!(Error::UncoalescedOutputRequirement(
                 "sequential layer decoding; visible-frame seeks select presentations"
@@ -318,6 +326,7 @@ impl JxlDecoderInner {
     /// Returns `true` if pixel_format was preserved, `false` if none was set.
     pub fn rewind(&mut self) -> bool {
         self.box_parser = BoxParser::new();
+        self.stopped = None;
         self.codestream_parser.rewind().is_some()
     }
 

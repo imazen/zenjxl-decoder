@@ -151,7 +151,9 @@ impl Frame {
         groups: Vec<(usize, Vec<(usize, BitReader)>)>,
         do_flush: bool,
         output_profile: &JxlColorProfile,
+        stop: &dyn enough::Stop,
     ) -> Result<bool> {
+        crate::error::check_stop(stop)?;
         if self.render_pipeline.is_none() {
             assert_eq!(groups.iter().map(|x| x.1.len()).sum::<usize>(), 0);
             // We don't yet have any output ready (as the pipeline would be initialized otherwise),
@@ -342,7 +344,7 @@ impl Frame {
             #[cfg(feature = "threads")]
             if !groups.is_empty() {
                 parallel_rendered =
-                    self.decode_groups_parallel(groups, &mut buffer_splitter, do_flush)?;
+                    self.decode_groups_parallel(groups, &mut buffer_splitter, do_flush, stop)?;
                 // Track incremental parallel decode: if groups remain incomplete
                 // after this batch, a final re-render will be needed to correct
                 // cross-batch border readiness.
@@ -372,8 +374,8 @@ impl Frame {
                 }
                 for (group, passes) in chunk.iter_mut() {
                     // Check for cancellation between groups
-                    self.decoder_state.check_cancelled()?;
-                    if self.decode_hf_group(*group, passes, &mut buffer_splitter, do_flush)? {
+                    crate::error::check_stop(stop)?;
+                    if self.decode_hf_group(*group, passes, &mut buffer_splitter, do_flush, stop)? {
                         self.changed_since_last_flush
                             .insert((*group, RenderUnit::VarDCT));
                     }
@@ -410,8 +412,8 @@ impl Frame {
         } else {
             for (group, mut passes) in groups {
                 // Check for cancellation between groups
-                self.decoder_state.check_cancelled()?;
-                if self.decode_hf_group(group, &mut passes, &mut buffer_splitter, do_flush)? {
+                crate::error::check_stop(stop)?;
+                if self.decode_hf_group(group, &mut passes, &mut buffer_splitter, do_flush, stop)? {
                     self.changed_since_last_flush
                         .insert((group, RenderUnit::VarDCT));
                 }
@@ -473,12 +475,13 @@ impl Frame {
                 std::mem::take(&mut self.groups_to_flush);
 
             for g in step5_groups {
+                crate::error::check_stop(stop)?;
                 if self
                     .changed_since_last_flush
                     .take(&(g, RenderUnit::VarDCT))
                     .is_none()
                 {
-                    self.decode_hf_group(g, &mut [], &mut buffer_splitter, true)?;
+                    self.decode_hf_group(g, &mut [], &mut buffer_splitter, true, stop)?;
                 }
                 let modular_global = &mut self.lf_global.as_mut().unwrap().modular_global;
                 let mut pass_to_pipeline = |chan, group, complete, image| {
@@ -581,6 +584,7 @@ impl Frame {
         groups: Vec<(usize, Vec<(usize, BitReader)>)>,
         buffer_splitter: &mut BufferSplitter,
         do_flush: bool,
+        stop: &dyn enough::Stop,
     ) -> Result<bool> {
         #[cfg(feature = "jpeg")]
         use super::group::JpegCoeffSink;
@@ -648,8 +652,6 @@ impl Frame {
 
         let last_pass_in_file = self.header.passes.num_passes as usize - 1;
         let is_vardct = self.header.encoding == Encoding::VarDCT;
-
-        let stop: &dyn enough::Stop = &*self.decoder_state.stop;
 
         struct GroupWork<'a> {
             group: usize,
@@ -836,7 +838,7 @@ impl Frame {
                             .try_for_each(|_| -> Result<()> {
                                 let mut mod_worker = super::modular::InlineModularWorker::default();
                                 loop {
-                                    stop.check().map_err(Error::from)?;
+                                    crate::error::check_stop(stop)?;
                                     let next =
                                         queue.lock().unwrap_or_else(PoisonError::into_inner).next();
                                     let Some(gw) = next else {
@@ -1052,7 +1054,7 @@ impl Frame {
                 let view = lmp.read_view();
 
                 let decode_group = |gw: &mut GroupWork| -> Result<()> {
-                    stop.check().map_err(Error::from)?;
+                    crate::error::check_stop(stop)?;
                     // Allocate pixel buffers on-demand from the shared pool.
                     // This runs in PARALLEL instead of the old sequential Phase 1
                     // allocation, distributing page fault cost across threads.
@@ -1303,7 +1305,7 @@ impl Frame {
                 Vec::with_capacity(batch_end - batch_start);
             let mut modular_channels_output: Vec<(usize, usize)> = Vec::new();
             for gw in &mut work[batch_start..batch_end] {
-                self.decoder_state.check_cancelled()?;
+                crate::error::check_stop(stop)?;
 
                 if is_vardct {
                     if gw.pixels.is_none() && gw.do_render && gw.passes.is_empty() {
@@ -1525,7 +1527,7 @@ impl Frame {
                         .try_for_each_init(
                             || ctx_pool.take().ok(),
                             |ctx_opt, (item_idx, slot_bufs)| -> Result<()> {
-                                stop.check().map_err(Error::from)?;
+                                crate::error::check_stop(stop)?;
                                 let ctx = ctx_opt
                                     .as_mut()
                                     .ok_or(Error::ImageOutOfMemory(0, 0))?
@@ -1575,7 +1577,7 @@ impl Frame {
                             .map_init(
                                 || ctx_pool.take().ok(),
                                 |ctx_opt, (idx, item)| -> Result<Vec<buffer_splitter::OwnedLocalBuffer>> {
-                                    stop.check().map_err(Error::from)?;
+                                    crate::error::check_stop(stop)?;
                                     let ctx = ctx_opt
                                         .as_mut()
                                         .ok_or(Error::ImageOutOfMemory(0, 0))?
@@ -2651,7 +2653,9 @@ impl Frame {
         cms: Option<&dyn JxlCms>,
         input_profile: &JxlColorProfile,
         output_profile: &JxlColorProfile,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
+        crate::error::check_stop(stop)?;
         let lf_global = self.lf_global.as_ref().unwrap();
         let epf_sigma = if self.header.restoration_filter.epf_iters > 0 {
             Some(SigmaSource::new(&self.header, lf_global, &self.hf_meta)?)
@@ -2717,9 +2721,10 @@ impl Frame {
         cms: Option<&dyn JxlCms>,
         input_profile: &JxlColorProfile,
         output_profile: &JxlColorProfile,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
-        self.prepare_render_pipeline(pixel_format, cms, input_profile, output_profile)?;
-        self.finalize_lf()
+        self.prepare_render_pipeline(pixel_format, cms, input_profile, output_profile, stop)?;
+        self.finalize_lf(stop)
     }
 }
 

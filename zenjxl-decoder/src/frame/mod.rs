@@ -211,13 +211,6 @@ impl DecoderState {
         }
     }
 
-    /// Check cancellation status and return error if cancelled.
-    pub fn check_cancelled(&self) -> crate::error::Result<()> {
-        self.stop
-            .check()
-            .map_err(|e| at!(crate::error::Error::from(e)))
-    }
-
     pub fn extra_channel_info(&self) -> &Vec<ExtraChannelInfo> {
         &self.file_header.image_metadata.extra_channel_info
     }
@@ -336,7 +329,8 @@ impl Frame {
         }
     }
 
-    pub fn finalize_lf(&mut self) -> Result<()> {
+    pub fn finalize_lf(&mut self, stop: &dyn enough::Stop) -> Result<()> {
+        crate::error::check_stop(stop)?;
         if self.header.should_do_adaptive_lf_smoothing() {
             let lf_global = self.lf_global.as_ref().unwrap();
             let lf_quant = &lf_global.lf_quant;

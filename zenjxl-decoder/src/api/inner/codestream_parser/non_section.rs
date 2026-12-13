@@ -234,7 +234,12 @@ fn check_profile_channels(
 
 impl CodestreamParser {
     #[cold]
-    pub(super) fn process_non_section(&mut self, decode_options: &JxlDecoderOptions) -> Result<()> {
+    pub(super) fn process_non_section(
+        &mut self,
+        decode_options: &JxlDecoderOptions,
+        stop: &dyn enough::Stop,
+    ) -> Result<()> {
+        crate::error::check_stop(stop)?;
         if self.decoder_state.is_none() && self.file_header.is_none() {
             // We don't have a file header yet. Try parsing that.
             let mut br = BitReader::new(&self.non_section_buf);
@@ -357,7 +362,13 @@ impl CodestreamParser {
                 }
                 let icc_parser = self.icc_parser.as_mut().unwrap();
                 let mut bits = br.total_bits_read();
-                for _ in 0..icc_parser.remaining() {
+                let live_stop = stop.live();
+                for i in 0..icc_parser.remaining() {
+                    if i & 0xFFF == 0
+                        && let Some(live) = live_stop
+                    {
+                        crate::error::check_stop(live)?;
+                    }
                     match icc_parser.read_one(&mut br) {
                         Ok(()) => bits = br.total_bits_read(),
                         Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {
@@ -448,6 +459,7 @@ impl CodestreamParser {
         let decoder_state = self.decoder_state.as_mut().unwrap();
 
         if self.frame_header.is_none() {
+            crate::error::check_stop(stop)?;
             let next_header = self
                 .parsed_frame_headers
                 .checked_add(1)

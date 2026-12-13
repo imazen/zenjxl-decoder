@@ -267,12 +267,16 @@ impl BoxParser {
     // Returns the number of codestream bytes that will be available to be read after this call,
     // including any bytes in self.box_buffer.
     // Might return `u64::MAX`, indicating that the rest of the file is codestream.
-    pub(super) fn get_more_codestream(&mut self, input: &mut dyn JxlBitstreamInput) -> Result<u64> {
+    pub(super) fn get_more_codestream(
+        &mut self,
+        input: &mut dyn JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<u64> {
         let mut counting = CountingInput {
             inner: input,
             count: 0,
         };
-        let result = self.get_more_codestream_impl(&mut counting);
+        let result = self.get_more_codestream_impl(&mut counting, stop);
         self.total_file_read += counting.count;
         self.record_entered_codestream_box();
         result
@@ -291,9 +295,11 @@ impl BoxParser {
     pub(super) fn drain_after_codestream(
         &mut self,
         input: &mut dyn JxlBitstreamInput,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
         loop {
-            let avail = match self.get_more_codestream(input) {
+            crate::error::check_stop(stop)?;
+            let avail = match self.get_more_codestream(input, stop) {
                 Ok(n) => n,
                 Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {
                     if input.is_eof() {
@@ -389,8 +395,16 @@ impl BoxParser {
                 .sum::<u64>()
     }
 
-    fn get_more_codestream_impl(&mut self, input: &mut CountingInput<'_>) -> Result<u64> {
+    fn get_more_codestream_impl(
+        &mut self,
+        input: &mut CountingInput<'_>,
+        stop: &dyn enough::Stop,
+    ) -> Result<u64> {
+        let live_stop = stop.live();
         loop {
+            if let Some(live) = live_stop {
+                crate::error::check_stop(live)?;
+            }
             match &mut self.state {
                 ParseState::SignatureNeeded => {
                     self.box_buffer.refill(|b| input.read(b), None)?;
@@ -592,7 +606,7 @@ impl BoxParser {
                         status => {
                             // brob payload = [4-byte inner box type][brotli stream].
                             if buf.len() >= 4
-                                && let Some(mut out) = brotli_decompress_box(&buf[4..])
+                                && let Some(mut out) = brotli_decompress_box(&buf[4..], stop)?
                             {
                                 match &buf[0..4] {
                                     // Same handling as a raw Exif box: strip the
@@ -1043,23 +1057,27 @@ fn fill_metadata_box(
 }
 
 /// Brotli-decompress a `brob` box payload (the bytes after the 4-byte inner box
-/// type). Returns `None` on malformed input or allocation failure. Only built
+/// type). Returns `Ok(None)` on malformed input or allocation failure, or
+/// `Err(...)` if cooperative cancellation trips mid-decompression. Only built
 /// with the `brob` feature (also implied by `jpeg`), which provides `brotli`;
 /// without it `brob` boxes are skipped.
 #[cfg(feature = "brob")]
-fn brotli_decompress_box(compressed: &[u8]) -> Option<Vec<u8>> {
+fn brotli_decompress_box(compressed: &[u8], stop: &dyn enough::Stop) -> Result<Option<Vec<u8>>> {
     use std::io::Read;
     let mut dec = brotli::Decompressor::new(compressed, 4096);
     let mut scratch = [0u8; 8 * 1024];
     let mut out = Vec::new();
     loop {
+        crate::error::check_stop(stop)?;
         match dec.read(&mut scratch) {
-            Ok(0) => return Some(out),
+            Ok(0) => return Ok(Some(out)),
             Ok(n) => {
-                out.try_reserve(n).ok()?;
+                if out.try_reserve(n).is_err() {
+                    return Ok(None);
+                }
                 out.extend_from_slice(&scratch[..n]);
             }
-            Err(_) => return None,
+            Err(_) => return Ok(None),
         }
     }
 }
@@ -1084,7 +1102,9 @@ mod tests {
         parser.box_type = super::CodestreamBoxType::Jxlc;
         parser.total_file_read = 42;
         assert_eq!(
-            parser.get_more_codestream(&mut boxed.as_slice()).unwrap(),
+            parser
+                .get_more_codestream(&mut boxed.as_slice(), &enough::Unstoppable)
+                .unwrap(),
             0
         );
         assert_eq!(parser.gain_map_box_offset, Some(42));
@@ -1093,14 +1113,16 @@ mod tests {
         parser.reset_for_codestream_seek(42, 0, super::CodestreamBoxType::Jxlc);
         parser.consume_codestream(0);
         assert_eq!(
-            parser.get_more_codestream(&mut boxed.as_slice()).unwrap(),
+            parser
+                .get_more_codestream(&mut boxed.as_slice(), &enough::Unstoppable)
+                .unwrap(),
             0
         );
         parser.reset_for_codestream_seek(43, 0, super::CodestreamBoxType::Jxlc);
         parser.consume_codestream(0);
         assert!(matches!(
             parser
-                .get_more_codestream(&mut boxed.as_slice())
+                .get_more_codestream(&mut boxed.as_slice(), &enough::Unstoppable)
                 .unwrap_err()
                 .error(),
             crate::error::Error::InvalidBox
@@ -1136,7 +1158,7 @@ mod tests {
             );
             let before_input = input.len();
             let before_read = parser.total_file_read;
-            let got = match parser.get_more_codestream(&mut input) {
+            let got = match parser.get_more_codestream(&mut input, &enough::Unstoppable) {
                 Ok(n) => n,
                 // Clean end of input, or an incomplete trailing box.
                 Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => break,
@@ -1173,7 +1195,7 @@ mod tests {
         let mut parser = BoxParser::new();
         let mut input = data.as_slice();
         for _ in 0..16 {
-            match parser.get_more_codestream(&mut input) {
+            match parser.get_more_codestream(&mut input, &enough::Unstoppable) {
                 Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => break,
                 other => {
                     other.unwrap();
@@ -1217,7 +1239,7 @@ mod tests {
             parser.state = super::ParseState::BoxNeeded;
             parser.ooo_jxlp.ftyp_seen = true;
             let error = parser
-                .get_more_codestream(&mut FailingInput)
+                .get_more_codestream(&mut FailingInput, &enough::Unstoppable)
                 .expect_err("I/O errors must not become successful EOF");
             assert!(
                 matches!(error.error(), crate::error::Error::IOError(_)),
@@ -1253,7 +1275,7 @@ mod tests {
 
         for chunk in data.chunks(256) {
             let mut slice = chunk;
-            match parser.get_more_codestream(&mut slice) {
+            match parser.get_more_codestream(&mut slice, &enough::Unstoppable) {
                 Ok(0) => break,
                 Ok(other) => panic!("unexpected codestream bytes {other}"),
                 Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => {}
@@ -1315,7 +1337,7 @@ mod tests {
         contiguous.box_type = super::CodestreamBoxType::Jxlc;
         assert_eq!(
             contiguous
-                .get_more_codestream(&mut boxed.as_slice())
+                .get_more_codestream(&mut boxed.as_slice(), &enough::Unstoppable)
                 .unwrap(),
             0
         );
@@ -1328,7 +1350,7 @@ mod tests {
         let mut ptr_changes = 0usize;
         for chunk in boxed.chunks(37) {
             let mut slice = chunk;
-            match chunked.get_more_codestream(&mut slice) {
+            match chunked.get_more_codestream(&mut slice, &enough::Unstoppable) {
                 Ok(0) => break,
                 Ok(other) => panic!("unexpected codestream bytes {other}"),
                 Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => {}
@@ -1366,7 +1388,7 @@ mod tests {
         parser.box_type = super::CodestreamBoxType::Jxlc;
         for chunk in data.chunks(13) {
             let mut slice = chunk;
-            match parser.get_more_codestream(&mut slice) {
+            match parser.get_more_codestream(&mut slice, &enough::Unstoppable) {
                 Ok(0) => break,
                 Ok(other) => panic!("unexpected codestream bytes {other}"),
                 Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => {}
@@ -1393,7 +1415,12 @@ mod tests {
         // if the parser mistakenly returned to `BoxNeeded`.
         let remainder = [0u8, 0, 0, 1, b'f', b't', b'y', b'p', 0, 0, 0, 0];
         let mut slice = remainder.as_slice();
-        assert_eq!(parser.get_more_codestream(&mut slice).unwrap(), 0);
+        assert_eq!(
+            parser
+                .get_more_codestream(&mut slice, &enough::Unstoppable)
+                .unwrap(),
+            0
+        );
         assert!(slice.is_empty());
         assert_eq!(
             parser.xmp.as_ref().map(Vec::len),

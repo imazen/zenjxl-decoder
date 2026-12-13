@@ -280,6 +280,17 @@ impl JxlDecoder<Initialized> {
         let inner_result = self.inner.process(input, None)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
+
+    /// Like [`Self::process`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn process_with_stop(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
 }
 
 impl JxlDecoder<WithImageInfo> {
@@ -358,6 +369,17 @@ impl JxlDecoder<WithImageInfo> {
         Ok(self.map_inner_processing_result(inner_result))
     }
 
+    /// Like [`Self::process`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn process_with_stop(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithFrameInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
     /// Draws all the pixels we have data for. This is useful for i.e. previewing LF frames.
     ///
     /// Returns `true` if any new pixels were written to `buffers` since the
@@ -369,6 +391,16 @@ impl JxlDecoder<WithImageInfo> {
     /// Note: see `process` for alignment requirements for the buffer data.
     pub fn flush_pixels(&mut self, buffers: &mut [JxlOutputBuffer<'_>]) -> Result<bool> {
         self.inner.flush_pixels(buffers)
+    }
+
+    /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn flush_pixels_with_stop(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        stop: &dyn enough::Stop,
+    ) -> Result<bool> {
+        self.inner.flush_pixels_with_stop(buffers, stop)
     }
 
     pub fn has_more_frames(&self) -> bool {
@@ -473,6 +505,17 @@ impl JxlDecoder<WithFrameInfo> {
         Ok(self.map_inner_processing_result(inner_result))
     }
 
+    /// Like [`Self::skip_frame`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn skip_frame_with_stop(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
     pub fn frame_header(&self) -> JxlFrameHeader {
         self.inner.frame_header().unwrap()
     }
@@ -512,6 +555,16 @@ impl JxlDecoder<WithFrameInfo> {
         self.inner.flush_pixels(buffers)
     }
 
+    /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn flush_pixels_with_stop(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        stop: &dyn enough::Stop,
+    ) -> Result<bool> {
+        self.inner.flush_pixels_with_stop(buffers, stop)
+    }
+
     /// Guarantees to populate exactly the appropriate part of the buffers.
     /// Wants one buffer for each non-ignored pixel type, i.e. color channels and each extra channel.
     ///
@@ -525,6 +578,18 @@ impl JxlDecoder<WithFrameInfo> {
         buffers: &mut [JxlOutputBuffer<'_>],
     ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
         let inner_result = self.inner.process(input, Some(buffers))?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn process_with_stop<In: JxlBitstreamInput>(
+        mut self,
+        input: &mut In,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, Some(buffers), stop)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
 }

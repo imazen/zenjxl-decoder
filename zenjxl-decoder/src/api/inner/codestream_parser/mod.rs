@@ -632,7 +632,9 @@ impl CodestreamParser {
         decode_options: &JxlDecoderOptions,
         mut output_buffers: Option<&mut [JxlOutputBuffer]>,
         do_flush: bool,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
+        crate::error::check_stop(stop)?;
         if let Some(output_buffers) = &output_buffers {
             let px = self.pixel_format.as_ref().unwrap();
             let expected_len = std::iter::once(&px.color_data_format)
@@ -648,6 +650,7 @@ impl CodestreamParser {
         }
         // If we have sections to read, read into sections; otherwise, read into the local buffer.
         loop {
+            crate::error::check_stop(stop)?;
             if !self.sections.is_empty() {
                 // Try to pick up JBRD data that may have arrived during box parsing
                 #[cfg(feature = "jpeg")]
@@ -678,7 +681,8 @@ impl CodestreamParser {
 
                 if !self.skip_sections {
                     // Read sections up to the end of the current box.
-                    let mut available_codestream = match box_parser.get_more_codestream(input) {
+                    let mut available_codestream = match box_parser.get_more_codestream(input, stop)
+                    {
                         Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
                         Ok(c) => c as usize,
                         Err(e) => return Err(e),
@@ -735,6 +739,7 @@ impl CodestreamParser {
                         decode_options,
                         &mut output_buffers,
                         do_flush,
+                        stop,
                     ) {
                         Ok(missing) => missing,
                         Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {
@@ -780,11 +785,12 @@ impl CodestreamParser {
                     // 32-bit targets. Upstream jxl-rs d71c785.
                     let total_size = self.sections.iter().map(|x| x.len as u64).sum::<u64>();
                     loop {
+                        crate::error::check_stop(stop)?;
                         let to_skip = total_size - self.ready_section_data as u64;
                         if to_skip == 0 {
                             break;
                         }
-                        let available_codestream = box_parser.get_more_codestream(input)?;
+                        let available_codestream = box_parser.get_more_codestream(input, stop)?;
                         let to_skip =
                             to_skip.min(available_codestream).min(usize::MAX as u64) as usize;
                         let skipped = if !box_parser.box_buffer.is_empty() {
@@ -850,7 +856,7 @@ impl CodestreamParser {
                         // avoiding skipping unread subsequent frames when
                         // `has_more_frames` is still true.
                         #[cfg(feature = "jpeg")]
-                        self.maybe_drain_jpeg_trailing_boxes(box_parser, input)?;
+                        self.maybe_drain_jpeg_trailing_boxes(box_parser, input, stop)?;
                         return Ok(());
                     }
                     continue;
@@ -872,7 +878,7 @@ impl CodestreamParser {
                     // box parser through remaining boxes; when `!input.is_eof()`,
                     // `OutOfBounds` propagates as `NeedsMoreInput` so chunked
                     // callers can resume trailing metadata until EOF.
-                    box_parser.drain_after_codestream(input)?;
+                    box_parser.drain_after_codestream(input, stop)?;
                     return Ok(());
                 }
 
@@ -891,8 +897,9 @@ impl CodestreamParser {
                 // Loop to handle incremental parsing (e.g. large ICC profiles) that may need
                 // multiple buffer refills to complete.
                 loop {
+                    crate::error::check_stop(stop)?;
                     let file_read_before = box_parser.total_file_read;
-                    let available_codestream = match box_parser.get_more_codestream(input) {
+                    let available_codestream = match box_parser.get_more_codestream(input, stop) {
                         Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
                         Ok(c) => c as usize,
                         Err(e) => return Err(e),
@@ -952,7 +959,7 @@ impl CodestreamParser {
                     }
 
                     let range = self.non_section_buf.range();
-                    match self.process_non_section(decode_options) {
+                    match self.process_non_section(decode_options, stop) {
                         Ok(()) => {
                             self.header_needed_bytes = None;
                             break;
@@ -1140,9 +1147,10 @@ impl CodestreamParser {
         &self,
         box_parser: &mut BoxParser,
         input: &mut dyn JxlBitstreamInput,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
         if self.jpeg_recon.is_some() && !self.has_more_frames {
-            match box_parser.drain_after_codestream(input) {
+            match box_parser.drain_after_codestream(input, stop) {
                 Ok(()) => {}
                 Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {}
                 Err(e) => return Err(e),
@@ -1198,7 +1206,9 @@ mod jpeg_drain_tests {
         let mut box_parser = BoxParser::new();
         let mut slice = container.as_slice();
         // Enter jxlc and consume only Frame 0's 4 bytes, leaving 32 bytes for Frame 1.
-        let avail = box_parser.get_more_codestream(&mut slice).unwrap();
+        let avail = box_parser
+            .get_more_codestream(&mut slice, &enough::Unstoppable)
+            .unwrap();
         assert_eq!(avail, 36);
         let mut frame0 = [0u8; 4];
         let take = box_parser
@@ -1216,7 +1226,7 @@ mod jpeg_drain_tests {
 
         // While has_more_frames is true, eager drain must not touch Frame 1 bytes or Exif.
         cs_parser
-            .maybe_drain_jpeg_trailing_boxes(&mut box_parser, &mut slice)
+            .maybe_drain_jpeg_trailing_boxes(&mut box_parser, &mut slice, &enough::Unstoppable)
             .unwrap();
         assert_eq!(box_parser.box_buffer.len(), buffered_before);
         assert_eq!(slice.len(), slice_len_before);
@@ -1225,7 +1235,7 @@ mod jpeg_drain_tests {
         // Once the final frame finishes (!has_more_frames), eager drain captures Exif.
         cs_parser.has_more_frames = false;
         cs_parser
-            .maybe_drain_jpeg_trailing_boxes(&mut box_parser, &mut slice)
+            .maybe_drain_jpeg_trailing_boxes(&mut box_parser, &mut slice, &enough::Unstoppable)
             .unwrap();
         assert_eq!(box_parser.exif.as_deref(), Some(&b"II*\0trailing"[..]));
     }

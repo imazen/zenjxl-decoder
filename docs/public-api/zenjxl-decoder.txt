@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 740 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 748 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -15,7 +15,7 @@
 #   pub consts/statics                          4
 #   pub macros                                  1
 #   free functions                             10
-#   inherent methods                          213
+#   inherent methods                          221
 #   struct fields                             152
 #   enum variants                             229
 #   re-exports                                  3
@@ -25,9 +25,9 @@
 #
 # per-module pub lines:
 #   (root)                            9
-#   api                             664
+#   api                             672
 
-## items (669 lines)
+## items (677 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -437,13 +437,17 @@ pub api::JxlBasicInfo::uses_original_profile: bool
 pub struct api::JxlDecoder<State: api::states::JxlState>
 pub fn api::JxlDecoder<api::states::Initialized>::new(api::JxlDecoderOptions) -> Self
 pub fn api::JxlDecoder<api::states::Initialized>::process(self, &mut impl api::JxlBitstreamInput) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::Initialized>::process_with_stop(self, &mut impl api::JxlBitstreamInput, &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::flush_pixels(&mut self, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<bool>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::flush_pixels_with_stop(&mut self, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<bool>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::frame_header(&self) -> api::JxlFrameHeader
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::frame_layer_info(&self) -> api::Result<api::JxlLayerInfo>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::frame_timecode(&self) -> core::option::Option<u32>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::num_completed_passes(&self) -> usize
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::process<In: api::JxlBitstreamInput>(self, &mut In, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::process_with_stop<In: api::JxlBitstreamInput>(self, &mut In, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::skip_frame(self, &mut impl api::JxlBitstreamInput) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::skip_frame_with_stop(self, &mut impl api::JxlBitstreamInput, &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::basic_info(&self) -> &api::JxlBasicInfo
 pub fn api::JxlDecoder<api::states::WithImageInfo>::codestream_length(&self) -> core::option::Option<u64>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::current_pixel_format(&self) -> &api::JxlPixelFormat
@@ -451,9 +455,11 @@ pub fn api::JxlDecoder<api::states::WithImageInfo>::embedded_color_profile(&self
 pub fn api::JxlDecoder<api::states::WithImageInfo>::extra_channel_details(&self, usize) -> core::option::Option<api::JxlExtraChannelDetails>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::file_length(&self) -> core::option::Option<u64>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::flush_pixels(&mut self, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<bool>
+pub fn api::JxlDecoder<api::states::WithImageInfo>::flush_pixels_with_stop(&mut self, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<bool>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::has_more_frames(&self) -> bool
 pub fn api::JxlDecoder<api::states::WithImageInfo>::output_color_profile(&self) -> &api::JxlColorProfile
 pub fn api::JxlDecoder<api::states::WithImageInfo>::process(self, &mut impl api::JxlBitstreamInput) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithFrameInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithImageInfo>::process_with_stop(self, &mut impl api::JxlBitstreamInput, &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithFrameInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::set_output_color_profile(&mut self, api::JxlColorProfile) -> api::Result<()>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::set_pixel_format(&mut self, api::JxlPixelFormat)
 pub fn api::JxlDecoder<api::states::WithImageInfo>::start_new_frame(&mut self, api::VisibleFrameSeekTarget)
@@ -498,7 +504,9 @@ pub fn api::JxlDecoderInner::take_xmp(&mut self) -> core::option::Option<alloc::
 pub fn api::JxlDecoderInner::vardct_quantizer(&self) -> core::option::Option<api::VardctQuantizer>
 pub fn api::JxlDecoderInner::xmp(&self) -> core::option::Option<&[u8]>
 pub fn api::JxlDecoderInner::flush_pixels(&mut self, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<bool>
+pub fn api::JxlDecoderInner::flush_pixels_with_stop(&mut self, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<bool>
 pub fn api::JxlDecoderInner::process(&mut self, &mut dyn api::JxlBitstreamInput, core::option::Option<&mut [api::JxlOutputBuffer<'_>]>) -> api::Result<api::ProcessingResult<(), ()>>
+pub fn api::JxlDecoderInner::process_with_stop(&mut self, &mut dyn api::JxlBitstreamInput, core::option::Option<&mut [api::JxlOutputBuffer<'_>]>, &dyn enough::Stop) -> api::Result<api::ProcessingResult<(), ()>>
 #[non_exhaustive] pub struct api::JxlDecoderLimits
 pub api::JxlDecoderLimits::max_codestream_level: api::JxlCodestreamLevel
 pub api::JxlDecoderLimits::max_extra_channels: core::option::Option<usize>

@@ -1172,3 +1172,359 @@ mod explicit_eof_streaming_tests {
         }
     }
 }
+
+mod per_step_stop_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::api::{
+        JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderInner, JxlDecoderOptions,
+        JxlOutputBuffer, JxlPixelFormat, ProcessingResult, states,
+    };
+    use crate::error::Error;
+
+    /// Borrowed (non-`Arc`, non-`'static`) cooperative stop token that counts
+    /// polls and optionally trips on the `trip_on`th poll (1-based).
+    struct BorrowedStop<'a> {
+        polls: &'a AtomicUsize,
+        trip_on: Option<usize>,
+        reason: enough::StopReason,
+    }
+
+    impl enough::Stop for BorrowedStop<'_> {
+        fn check(&self) -> std::result::Result<(), enough::StopReason> {
+            let n = self.polls.fetch_add(1, Ordering::Relaxed) + 1;
+            if self.trip_on.is_some_and(|k| n >= k) {
+                Err(self.reason)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct OwnedReasonStop(enough::StopReason);
+    impl enough::Stop for OwnedReasonStop {
+        fn check(&self) -> std::result::Result<(), enough::StopReason> {
+            Err(self.0)
+        }
+    }
+
+    fn container_with_trailing_exif(codestream: &[u8], exif_len: usize) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A];
+        let ftyp = b"jxl \0\0\0\0jxl ";
+        out.extend_from_slice(&((8 + ftyp.len()) as u32).to_be_bytes());
+        out.extend_from_slice(b"ftyp");
+        out.extend_from_slice(ftyp);
+        out.extend_from_slice(&((8 + codestream.len()) as u32).to_be_bytes());
+        out.extend_from_slice(b"jxlc");
+        out.extend_from_slice(codestream);
+        let payload_len = 4 + exif_len;
+        out.extend_from_slice(&((8 + payload_len) as u32).to_be_bytes());
+        out.extend_from_slice(b"Exif");
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend(std::iter::repeat_n(0x42u8, exif_len));
+        out
+    }
+
+    #[test]
+    fn borrowed_stop_polled_during_header_icc_and_scan_frames_only() {
+        // 1. Header + ICC parse polls borrowed per-step stop and preserves exact StopReason.
+        let icc_data =
+            crate::util::test::fixture_bytes("small_grayscale_patches_modular_with_icc.jxl");
+        let polls = AtomicUsize::new(0);
+        let counting = BorrowedStop {
+            polls: &polls,
+            trip_on: None,
+            reason: enough::StopReason::Cancelled,
+        };
+        let mut slice = icc_data.as_slice();
+        let dec = JxlDecoder::<states::Initialized>::new(JxlDecoderOptions::default());
+        let res = dec.process_with_stop(&mut slice, &counting).unwrap();
+        assert!(matches!(res, ProcessingResult::Complete { .. }));
+        let total_header_polls = polls.load(Ordering::Relaxed);
+        assert!(
+            total_header_polls >= 3,
+            "expected multiple polls across header/ICC parse, got {total_header_polls}"
+        );
+
+        // Trip mid-header (after poll 2, NOT pre-cancelled at poll 1) for both reasons.
+        for reason in [enough::StopReason::Cancelled, enough::StopReason::TimedOut] {
+            let p = AtomicUsize::new(0);
+            let trip = BorrowedStop {
+                polls: &p,
+                trip_on: Some(2),
+                reason,
+            };
+            let mut s = icc_data.as_slice();
+            let dec = JxlDecoder::<states::Initialized>::new(JxlDecoderOptions::default());
+            let err = dec
+                .process_with_stop(&mut s, &trip)
+                .err()
+                .expect("mid-header stop must fail");
+            assert_eq!(err.error().stop_reason(), Some(reason));
+            assert!(
+                err.frame_count() >= 1,
+                "whereat location must be recorded on stop error"
+            );
+        }
+
+        // 2. scan_frames_only over a multi-frame animation polls per-step stop mid-scan.
+        let anim = crate::util::test::fixture_bytes("animation_seek_sprite_sheets.jxl");
+        let scan_polls = AtomicUsize::new(0);
+        let scan_stop = BorrowedStop {
+            polls: &scan_polls,
+            trip_on: None,
+            reason: enough::StopReason::TimedOut,
+        };
+        let mut s = anim.as_slice();
+        let mut inner =
+            JxlDecoderInner::new(JxlDecoderOptions::default().with_scan_frames_only(true));
+        while inner.basic_info().is_none() || inner.has_more_frames() {
+            match inner.process_with_stop(&mut s, None, &scan_stop).unwrap() {
+                ProcessingResult::Complete { .. } => {}
+                ProcessingResult::NeedsMoreInput { .. } => break,
+            }
+        }
+        let total_scan_polls = scan_polls.load(Ordering::Relaxed);
+        assert!(
+            total_scan_polls >= 5,
+            "expected polls across multi-frame scan_frames_only, got {total_scan_polls}"
+        );
+
+        for reason in [enough::StopReason::Cancelled, enough::StopReason::TimedOut] {
+            let p = AtomicUsize::new(0);
+            let mid_trip = BorrowedStop {
+                polls: &p,
+                trip_on: Some(total_scan_polls / 2),
+                reason,
+            };
+            let mut s = anim.as_slice();
+            let mut inner =
+                JxlDecoderInner::new(JxlDecoderOptions::default().with_scan_frames_only(true));
+            let mut caught = None;
+            while inner.basic_info().is_none() || inner.has_more_frames() {
+                match inner.process_with_stop(&mut s, None, &mid_trip) {
+                    Ok(ProcessingResult::Complete { .. }) => {}
+                    Ok(ProcessingResult::NeedsMoreInput { .. }) => break,
+                    Err(e) => {
+                        caught = Some(e);
+                        break;
+                    }
+                }
+            }
+            let err = caught.expect("mid-scan stop must trip");
+            assert_eq!(err.error().stop_reason(), Some(reason));
+            // Terminal contract: calling process again with Unstoppable returns the same StopReason.
+            let repeat = inner
+                .process_with_stop(&mut s, None, &enough::Unstoppable)
+                .expect_err("stopped JxlDecoderInner must stay terminal");
+            assert_eq!(repeat.error().stop_reason(), Some(reason));
+            // Explicit rewind clears terminal stop and allows clean re-scan.
+            inner.rewind();
+            let mut fresh = anim.as_slice();
+            let res = inner.process(&mut fresh, None).unwrap();
+            assert!(matches!(res, ProcessingResult::Complete { .. }));
+        }
+    }
+
+    #[test]
+    fn borrowed_stop_polled_inside_real_frame_decode_and_trailing_boxes() {
+        for fixture in ["bike_web_q85.jxl", "green_queen_modular_e3.jxl"] {
+            let data = crate::util::test::fixture_bytes(fixture);
+            for parallel in [false, cfg!(feature = "threads")] {
+                // First measure how many polls occur strictly inside frame pixel decode.
+                let mut s = data.as_slice();
+                let mut inner =
+                    JxlDecoderInner::new(JxlDecoderOptions::default().with_parallel(parallel));
+                assert!(matches!(
+                    inner.process(&mut s, None).unwrap(),
+                    ProcessingResult::Complete { .. }
+                ));
+                let info = inner.basic_info().unwrap().clone();
+                let (w, h) = info.size;
+                let extra = vec![None; info.extra_channels.len()];
+                inner.set_pixel_format(JxlPixelFormat {
+                    color_type: JxlColorType::Rgba,
+                    color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+                    extra_channel_format: extra,
+                });
+                assert!(matches!(
+                    inner.process(&mut s, None).unwrap(),
+                    ProcessingResult::Complete { .. }
+                ));
+                let mut pixels = vec![0u8; w * h * 4];
+                let frame_polls = AtomicUsize::new(0);
+                let counter = BorrowedStop {
+                    polls: &frame_polls,
+                    trip_on: None,
+                    reason: enough::StopReason::Cancelled,
+                };
+                {
+                    let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
+                    assert!(matches!(
+                        inner
+                            .process_with_stop(&mut s, Some(&mut bufs), &counter)
+                            .unwrap(),
+                        ProcessingResult::Complete { .. }
+                    ));
+                }
+                let count = frame_polls.load(Ordering::Relaxed);
+                assert!(
+                    count >= 4,
+                    "{fixture} (parallel={parallel}): expected multiple in-frame polls, got {count}"
+                );
+
+                // Now trip strictly mid-frame (after half the polls) and verify exact reason.
+                for reason in [enough::StopReason::Cancelled, enough::StopReason::TimedOut] {
+                    let mut s = data.as_slice();
+                    let mut inner =
+                        JxlDecoderInner::new(JxlDecoderOptions::default().with_parallel(parallel));
+                    inner.process(&mut s, None).unwrap();
+                    let info = inner.basic_info().unwrap().clone();
+                    inner.set_pixel_format(JxlPixelFormat {
+                        color_type: JxlColorType::Rgba,
+                        color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+                        extra_channel_format: vec![None; info.extra_channels.len()],
+                    });
+                    inner.process(&mut s, None).unwrap();
+                    let mut pixels = vec![0u8; w * h * 4];
+                    let p = AtomicUsize::new(0);
+                    let trip = BorrowedStop {
+                        polls: &p,
+                        trip_on: Some((count / 2).max(2)),
+                        reason,
+                    };
+                    let err = {
+                        let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
+                        inner
+                            .process_with_stop(&mut s, Some(&mut bufs), &trip)
+                            .expect_err("mid-frame stop must cancel decode")
+                    };
+                    assert_eq!(err.error().stop_reason(), Some(reason), "{fixture}");
+                    assert!(p.load(Ordering::Relaxed) >= 2);
+                    // flush_pixels on stopped decoder must also remain terminal.
+                    let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
+                    let flush_err = inner
+                        .flush_pixels_with_stop(&mut bufs, &enough::Unstoppable)
+                        .expect_err("flush after stop must remain terminal");
+                    assert_eq!(flush_err.error().stop_reason(), Some(reason));
+                }
+            }
+        }
+
+        // Trailing metadata drain also polls per-step stop (large Exif takes multiple 8-64 KiB reads).
+        let bare = crate::util::test::fixture_bytes("3x3_srgb_lossless.jxl");
+        let with_exif = container_with_trailing_exif(&bare, 256 * 1024);
+        let mut s = with_exif.as_slice();
+        let mut inner = JxlDecoderInner::new(JxlDecoderOptions::default());
+        inner.process(&mut s, None).unwrap();
+        let info = inner.basic_info().unwrap().clone();
+        let (w, h) = info.size;
+        inner.set_pixel_format(JxlPixelFormat {
+            color_type: JxlColorType::Rgb,
+            color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+            extra_channel_format: vec![None; info.extra_channels.len()],
+        });
+        inner.process(&mut s, None).unwrap();
+        let mut pixels = vec![0u8; w * h * 3];
+        {
+            let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 3)];
+            inner.process(&mut s, Some(&mut bufs)).unwrap();
+        }
+        assert!(!inner.has_more_frames());
+        let p = AtomicUsize::new(0);
+        let trip = BorrowedStop {
+            polls: &p,
+            trip_on: Some(3),
+            reason: enough::StopReason::TimedOut,
+        };
+        let err = inner
+            .process_with_stop(&mut s, None, &trip)
+            .expect_err("trailing Exif drain must honor per-step stop");
+        assert_eq!(
+            err.error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
+        assert!(matches!(
+            err.error(),
+            Error::Stopped {
+                reason: enough::StopReason::TimedOut
+            }
+        ));
+    }
+
+    #[test]
+    fn retained_options_stop_survives_process_with_stop_and_resumes_across_needs_more_input() {
+        let data = crate::util::test::fixture_bytes("3x3_srgb_lossless.jxl");
+
+        // 1. Retained options.stop still trips even when process_with_stop receives Unstoppable.
+        let opts = JxlDecoderOptions::default()
+            .with_stop(Arc::new(OwnedReasonStop(enough::StopReason::TimedOut)));
+        let mut inner = JxlDecoderInner::new(opts);
+        let mut s = data.as_slice();
+        let err = inner
+            .process_with_stop(&mut s, None, &enough::Unstoppable)
+            .expect_err("retained options.stop must not be overridden by Unstoppable step stop");
+        assert_eq!(
+            err.error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
+
+        // 2. Resumption across NeedsMoreInput with distinct per-step stop tokens produces exact pixels.
+        let baseline = crate::api::decode(&data).unwrap();
+        let mut inner = JxlDecoderInner::new(JxlDecoderOptions::default());
+        let p1 = AtomicUsize::new(0);
+        let p2 = AtomicUsize::new(0);
+        let stop1 = BorrowedStop {
+            polls: &p1,
+            trip_on: None,
+            reason: enough::StopReason::Cancelled,
+        };
+        let stop2 = BorrowedStop {
+            polls: &p2,
+            trip_on: None,
+            reason: enough::StopReason::TimedOut,
+        };
+        let split = 1;
+        let mut first = &data[..split];
+        // Partial header must return NeedsMoreInput without entering stopped state.
+        assert!(matches!(
+            inner.process_with_stop(&mut first, None, &stop1).unwrap(),
+            ProcessingResult::NeedsMoreInput { .. }
+        ));
+        let mut rest = &data[split..];
+        assert!(matches!(
+            inner.process_with_stop(&mut rest, None, &stop2).unwrap(),
+            ProcessingResult::Complete { .. }
+        ));
+        let info = inner.basic_info().unwrap().clone();
+        let (w, h) = info.size;
+        let channels = baseline.channels;
+        inner.set_pixel_format(JxlPixelFormat {
+            color_type: if channels == 4 {
+                JxlColorType::Rgba
+            } else {
+                JxlColorType::Rgb
+            },
+            color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+            extra_channel_format: vec![None; info.extra_channels.len()],
+        });
+        assert!(matches!(
+            inner.process_with_stop(&mut rest, None, &stop2).unwrap(),
+            ProcessingResult::Complete { .. }
+        ));
+        let mut out = vec![0u8; w * h * channels];
+        {
+            let mut bufs = [JxlOutputBuffer::new(&mut out, h, w * channels)];
+            assert!(matches!(
+                inner
+                    .process_with_stop(&mut rest, Some(&mut bufs), &stop2)
+                    .unwrap(),
+                ProcessingResult::Complete { .. }
+            ));
+        }
+        assert_eq!(out, baseline.data);
+        assert!(p1.load(Ordering::Relaxed) > 0);
+        assert!(p2.load(Ordering::Relaxed) > 0);
+    }
+}

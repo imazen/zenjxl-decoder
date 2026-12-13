@@ -472,6 +472,18 @@ impl From<enough::StopReason> for Error {
     }
 }
 
+/// Checks a cooperative cancellation token and preserves the exact
+/// [`enough::StopReason`] (`Cancelled`, `TimedOut`, etc.) together with the
+/// caller's `whereat` source location.
+#[track_caller]
+#[inline]
+pub(crate) fn check_stop(stop: &dyn enough::Stop) -> Result<()> {
+    match stop.check() {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(whereat::at!(Error::from(reason))),
+    }
+}
+
 /// Result alias whose default error type carries a `whereat` source-location
 /// trace ([`At<Error>`]). Origins are created with `at!(Error::X)`; propagation
 /// via `?` preserves the trace through `whereat`'s blanket `From<E> for At<E>`.
