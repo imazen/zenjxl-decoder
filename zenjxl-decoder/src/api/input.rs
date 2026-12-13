@@ -6,6 +6,22 @@
 use std::io::{BufRead, BufReader, Error, IoSliceMut, Read, Seek, SeekFrom};
 
 pub trait JxlBitstreamInput {
+    /// Returns whether a zero-byte [`read`](Self::read) or [`skip`](Self::skip)
+    /// indicates end-of-file rather than a temporarily empty input chunk.
+    ///
+    /// The default returns `true`, matching complete in-memory slices (`&[u8]`)
+    /// and blocking readers (`BufReader<R>`) where `Ok(0)` signals EOF.
+    /// Short-read / incremental adapters should override this to return `false`
+    /// while more bytes may still arrive and `true` once the final chunk has
+    /// been supplied.
+    ///
+    /// The decoder only consults `is_eof` after a zero-byte read or skip, so
+    /// returning `true` for the entire final chunk (matching `&[u8]`) and
+    /// returning `true` only once the final chunk is empty are both valid.
+    fn is_eof(&self) -> bool {
+        true
+    }
+
     /// Returns an estimate bound of the total number of bytes that can be read via `read`.
     /// Returning a too-low estimate here can impede parallelism. Returning a too-high
     /// estimate can increase memory usage.

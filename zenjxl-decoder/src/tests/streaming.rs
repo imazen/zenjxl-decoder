@@ -540,3 +540,619 @@ mod hdr_tests {
         assert!(info.size.1 > 0);
     }
 }
+
+/// Tests for explicit EOF (`JxlBitstreamInput::is_eof`) short-read streaming,
+/// trailing container metadata resumption, and contiguous/chunked/worker parity.
+#[cfg(test)]
+mod explicit_eof_streaming_tests {
+    use std::io::{BufReader, Cursor, IoSliceMut};
+
+    use crate::api::{
+        ExtraChannel, JxlBitstreamInput, JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderInner,
+        JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, ProcessingResult, decode_with, states,
+    };
+    use crate::container::gain_map::GainMapBundle;
+    use crate::error::{Error, Result};
+
+    struct ShortReadInput<'a> {
+        unread: &'a [u8],
+        at_eof: bool,
+        eof_only_when_empty: bool,
+    }
+
+    impl JxlBitstreamInput for ShortReadInput<'_> {
+        fn is_eof(&self) -> bool {
+            if self.eof_only_when_empty {
+                self.at_eof && self.unread.is_empty()
+            } else {
+                self.at_eof
+            }
+        }
+
+        fn available_bytes(&mut self) -> std::io::Result<usize> {
+            Ok(self.unread.len())
+        }
+
+        fn read(&mut self, bufs: &mut [IoSliceMut]) -> std::io::Result<usize> {
+            JxlBitstreamInput::read(&mut self.unread, bufs)
+        }
+
+        fn skip(&mut self, bytes: usize) -> std::io::Result<usize> {
+            JxlBitstreamInput::skip(&mut self.unread, bytes)
+        }
+    }
+
+    struct ChunkFeeder<'a> {
+        chunks: Vec<&'a [u8]>,
+        idx: usize,
+        unread: &'a [u8],
+        eof_only_when_empty: bool,
+        signal_eof: bool,
+    }
+
+    impl<'a> ChunkFeeder<'a> {
+        fn from_cuts(data: &'a [u8], cuts: &[usize], eof_only_when_empty: bool) -> Self {
+            let mut chunks = Vec::new();
+            let mut prev = 0usize;
+            for &cut in cuts {
+                if cut > prev && cut <= data.len() {
+                    chunks.push(&data[prev..cut]);
+                    prev = cut;
+                }
+            }
+            if prev < data.len() || chunks.is_empty() {
+                chunks.push(&data[prev..]);
+            }
+            let unread = chunks[0];
+            Self {
+                chunks,
+                idx: 0,
+                unread,
+                eof_only_when_empty,
+                signal_eof: true,
+            }
+        }
+
+        fn from_chunk_size(data: &'a [u8], chunk_size: usize, eof_only_when_empty: bool) -> Self {
+            let cuts: Vec<usize> = (chunk_size..data.len()).step_by(chunk_size).collect();
+            Self::from_cuts(data, &cuts, eof_only_when_empty)
+        }
+
+        fn run_stage<S, T>(
+            &mut self,
+            mut state: S,
+            mut step: impl FnMut(S, &mut ShortReadInput<'_>) -> Result<ProcessingResult<T, S>>,
+        ) -> Result<T> {
+            loop {
+                let at_eof = self.signal_eof && self.idx + 1 >= self.chunks.len();
+                let mut input = ShortReadInput {
+                    unread: self.unread,
+                    at_eof,
+                    eof_only_when_empty: self.eof_only_when_empty,
+                };
+                let res = step(state, &mut input)?;
+                self.unread = input.unread;
+                match res {
+                    ProcessingResult::Complete { result } => return Ok(result),
+                    ProcessingResult::NeedsMoreInput { fallback, .. } => {
+                        state = fallback;
+                        if self.unread.is_empty() {
+                            if self.idx + 1 >= self.chunks.len() {
+                                return Err(whereat::at!(Error::OutOfBounds(0)));
+                            }
+                            self.idx += 1;
+                            self.unread = self.chunks[self.idx];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    struct StreamedOutput {
+        width: usize,
+        height: usize,
+        pixels: Vec<u8>,
+        exif: Option<Vec<u8>>,
+        xmp: Option<Vec<u8>>,
+        gain_map: Option<GainMapBundle>,
+        #[cfg(feature = "jpeg")]
+        jpeg: Option<Vec<u8>>,
+    }
+
+    fn testdata_bytes(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/testdata")
+            .join(name);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+    }
+
+    fn push_box(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+    }
+
+    fn push_unsized_box(out: &mut Vec<u8>, kind: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+    }
+
+    fn u8_pixel_format(
+        info: &crate::api::JxlBasicInfo,
+        is_gray: bool,
+    ) -> (JxlPixelFormat, usize, usize) {
+        let color_type = if is_gray {
+            JxlColorType::GrayscaleAlpha
+        } else {
+            JxlColorType::Rgba
+        };
+        let channels = color_type.samples_per_pixel();
+        let main_alpha = info
+            .extra_channels
+            .iter()
+            .position(|ec| ec.ec_type == ExtraChannel::Alpha);
+        let black = info
+            .extra_channels
+            .iter()
+            .position(|ec| ec.ec_type == ExtraChannel::Black);
+        let u8_fmt = JxlDataFormat::U8 { bit_depth: 8 };
+        let extra_channel_format: Vec<_> = info
+            .extra_channels
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if Some(i) == main_alpha || Some(i) == black {
+                    None
+                } else {
+                    Some(u8_fmt)
+                }
+            })
+            .collect();
+        let extra_count = extra_channel_format.iter().filter(|f| f.is_some()).count();
+        (
+            JxlPixelFormat {
+                color_type,
+                color_data_format: Some(u8_fmt),
+                extra_channel_format,
+            },
+            channels,
+            extra_count,
+        )
+    }
+
+    fn decode_typed_feeder(
+        feeder: &mut ChunkFeeder<'_>,
+        options: JxlDecoderOptions,
+    ) -> Result<StreamedOutput> {
+        let dec = JxlDecoder::<states::Initialized>::new(options);
+        let mut dec = feeder.run_stage(dec, |d, i| d.process(i))?;
+        let info = dec.basic_info().clone();
+        let (width, height) = info.size;
+        let is_gray = dec.current_pixel_format().color_type.is_grayscale();
+        let (fmt, channels, extra_count) = u8_pixel_format(&info, is_gray);
+        dec.set_pixel_format(fmt);
+
+        let dec = feeder.run_stage(dec, |d, i| d.process(i))?;
+        let row_bytes = width * channels;
+        let mut pixels = vec![0u8; row_bytes * height];
+        let mut extras: Vec<Vec<u8>> = (0..extra_count)
+            .map(|_| vec![0u8; width * height])
+            .collect();
+        let dec = feeder.run_stage(dec, |d, i| {
+            let mut bufs: Vec<JxlOutputBuffer<'_>> =
+                std::iter::once(JxlOutputBuffer::new(&mut pixels, height, row_bytes))
+                    .chain(
+                        extras
+                            .iter_mut()
+                            .map(|e| JxlOutputBuffer::new(e, height, width)),
+                    )
+                    .collect();
+            d.process(i, &mut bufs)
+        })?;
+        assert!(!dec.has_more_frames());
+        let mut done = feeder.run_stage(dec, |d, i| d.process(i))?;
+
+        Ok(StreamedOutput {
+            width,
+            height,
+            pixels,
+            exif: done.take_exif(),
+            xmp: done.take_xmp(),
+            gain_map: done.take_gain_map(),
+            #[cfg(feature = "jpeg")]
+            jpeg: done.take_jpeg_reconstruction(),
+        })
+    }
+
+    fn decode_inner_chunked(
+        data: &[u8],
+        chunk_size: usize,
+        options: JxlDecoderOptions,
+    ) -> Result<StreamedOutput> {
+        let mut feeder = ChunkFeeder::from_chunk_size(data, chunk_size, true);
+        let mut core = JxlDecoderInner::new(options);
+        feeder.run_stage((), |(), i| core.process(i, None))?;
+        let info = core.basic_info().unwrap().clone();
+        let (width, height) = info.size;
+        let is_gray = core
+            .current_pixel_format()
+            .unwrap()
+            .color_type
+            .is_grayscale();
+        let (fmt, channels, extra_count) = u8_pixel_format(&info, is_gray);
+        core.set_pixel_format(fmt);
+        feeder.run_stage((), |(), i| core.process(i, None))?;
+
+        let row_bytes = width * channels;
+        let mut pixels = vec![0u8; row_bytes * height];
+        let mut extras: Vec<Vec<u8>> = (0..extra_count)
+            .map(|_| vec![0u8; width * height])
+            .collect();
+        feeder.run_stage((), |(), i| {
+            let mut bufs: Vec<JxlOutputBuffer<'_>> =
+                std::iter::once(JxlOutputBuffer::new(&mut pixels, height, row_bytes))
+                    .chain(
+                        extras
+                            .iter_mut()
+                            .map(|e| JxlOutputBuffer::new(e, height, width)),
+                    )
+                    .collect();
+            core.process(i, Some(&mut bufs))
+        })?;
+        feeder.run_stage((), |(), i| core.process(i, None))?;
+
+        Ok(StreamedOutput {
+            width,
+            height,
+            pixels,
+            exif: core.take_exif(),
+            xmp: core.take_xmp(),
+            gain_map: core.take_gain_map(),
+            #[cfg(feature = "jpeg")]
+            jpeg: core.take_jpeg_reconstruction(),
+        })
+    }
+
+    #[test]
+    fn chunked_trailing_exif_finite_and_infinite_typed_and_inner() {
+        for name in [
+            "exif.jxl",
+            "exif_trailing_finite.jxl",
+            "exif_trailing_infinite.jxl",
+        ] {
+            let data = testdata_bytes(name);
+            let expected = decode_with(&data, JxlDecoderOptions::default().with_parallel(false))
+                .unwrap_or_else(|e| panic!("{name}: one-shot failed: {e:?}"));
+            assert_eq!(expected.exif.as_ref().map(|e| e.len()), Some(166), "{name}");
+
+            for &chunk_size in &[1usize, 7, 13, 64, 512] {
+                for eof_only_when_empty in [false, true] {
+                    let mut feeder =
+                        ChunkFeeder::from_chunk_size(&data, chunk_size, eof_only_when_empty);
+                    let got = decode_typed_feeder(
+                        &mut feeder,
+                        JxlDecoderOptions::default().with_parallel(false),
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!("{name} chunk={chunk_size} eof_empty={eof_only_when_empty}: {e:?}")
+                    });
+                    assert_eq!((got.width, got.height), (expected.width, expected.height));
+                    assert_eq!(
+                        got.pixels, expected.data,
+                        "{name} chunk={chunk_size} pixels"
+                    );
+                    assert_eq!(got.exif, expected.exif, "{name} chunk={chunk_size} exif");
+                }
+            }
+
+            for &chunk_size in &[1usize, 17, 128] {
+                let got = decode_inner_chunked(
+                    &data,
+                    chunk_size,
+                    JxlDecoderOptions::default().with_parallel(false),
+                )
+                .unwrap_or_else(|e| panic!("{name} inner chunk={chunk_size}: {e:?}"));
+                assert_eq!(got.pixels, expected.data, "{name} inner pixels");
+                assert_eq!(got.exif, expected.exif, "{name} inner exif");
+            }
+        }
+    }
+
+    #[cfg(feature = "jpeg")]
+    #[test]
+    fn chunked_trailing_brob_finite_and_infinite() {
+        for name in [
+            "exif_brob.jxl",
+            "exif_brob_trailing_finite.jxl",
+            "exif_brob_trailing_infinite.jxl",
+        ] {
+            let data = testdata_bytes(name);
+            let expected = decode_with(&data, JxlDecoderOptions::default().with_parallel(false))
+                .unwrap_or_else(|e| panic!("{name}: one-shot failed: {e:?}"));
+            assert_eq!(expected.exif.as_ref().map(|e| e.len()), Some(166), "{name}");
+
+            for &chunk_size in &[1usize, 13, 64] {
+                let mut feeder = ChunkFeeder::from_chunk_size(&data, chunk_size, false);
+                let got = decode_typed_feeder(
+                    &mut feeder,
+                    JxlDecoderOptions::default().with_parallel(false),
+                )
+                .unwrap_or_else(|e| panic!("{name} chunk={chunk_size}: {e:?}"));
+                assert_eq!(got.pixels, expected.data, "{name} pixels");
+                assert_eq!(got.exif, expected.exif, "{name} exif");
+            }
+        }
+    }
+
+    #[test]
+    fn chunked_multi_box_trailer_jxlc_boundary_and_bufreader_parity() {
+        let cs = crate::util::test::fixture_bytes("basic.jxl");
+        let jhgm_payload = testdata_bytes("gain-map/structured.jhgm");
+        let exif_payload = b"II*\0synthetic-exif-metadata-payload-0123456789";
+        let xmp_payload = b"<x:xmpmeta>synthetic-xmp-metadata-payload</x:xmpmeta>";
+        let mut exif_box_body = 0u32.to_be_bytes().to_vec();
+        exif_box_body.extend_from_slice(exif_payload);
+
+        // Case 1: padded jxlc + sized Exif + sized XMP + jhgm
+        let mut c1 = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 13, 10, 0x87, 10];
+        push_box(&mut c1, b"ftyp", b"jxl \0\0\0\0jxl ");
+        let mut padded_cs = cs.clone();
+        padded_cs.extend_from_slice(&[0x55; 97]);
+        push_box(&mut c1, b"jxlc", &padded_cs);
+        let jxlc_end = c1.len();
+        push_box(&mut c1, b"Exif", &exif_box_body);
+        let exif_end = c1.len();
+        push_box(&mut c1, b"xml ", xmp_payload);
+        let xmp_end = c1.len();
+        push_box(&mut c1, b"jhgm", &jhgm_payload);
+
+        let expected1 =
+            decode_with(&c1, JxlDecoderOptions::default().with_parallel(false)).unwrap();
+        assert_eq!(expected1.exif.as_deref(), Some(exif_payload.as_slice()));
+        assert_eq!(expected1.xmp.as_deref(), Some(xmp_payload.as_slice()));
+        assert!(expected1.gain_map.is_some());
+
+        for cuts in [
+            vec![jxlc_end, exif_end, xmp_end],
+            (1..c1.len()).collect(),
+            (11..c1.len()).step_by(11).collect(),
+            (37..c1.len()).step_by(37).collect(),
+        ] {
+            let mut feeder = ChunkFeeder::from_cuts(&c1, &cuts, true);
+            let got = decode_typed_feeder(
+                &mut feeder,
+                JxlDecoderOptions::default().with_parallel(false),
+            )
+            .unwrap();
+            assert_eq!(got.pixels, expected1.data);
+            assert_eq!(got.exif, expected1.exif);
+            assert_eq!(got.xmp, expected1.xmp);
+            assert_eq!(got.gain_map, expected1.gain_map);
+        }
+
+        // Default BufReader<Cursor<_>> caller matches identically.
+        let mut reader = BufReader::with_capacity(17, Cursor::new(c1.as_slice()));
+        let ProcessingResult::Complete { result: mut d } = JxlDecoder::<states::Initialized>::new(
+            JxlDecoderOptions::default().with_parallel(false),
+        )
+        .process(&mut reader)
+        .unwrap() else {
+            panic!("BufReader header incomplete");
+        };
+        let info = d.basic_info().clone();
+        let (fmt, ch, _) =
+            u8_pixel_format(&info, d.current_pixel_format().color_type.is_grayscale());
+        d.set_pixel_format(fmt);
+        let ProcessingResult::Complete { result: wf } = d.process(&mut reader).unwrap() else {
+            panic!();
+        };
+        let mut px = vec![0u8; info.size.0 * info.size.1 * ch];
+        let mut buf = JxlOutputBuffer::new(&mut px, info.size.1, info.size.0 * ch);
+        let ProcessingResult::Complete { result: after } = wf
+            .process(&mut reader, std::slice::from_mut(&mut buf))
+            .unwrap()
+        else {
+            panic!();
+        };
+        let ProcessingResult::Complete { result: mut done } = after.process(&mut reader).unwrap()
+        else {
+            panic!();
+        };
+        assert_eq!(px, expected1.data);
+        assert_eq!(done.take_exif(), expected1.exif);
+        assert_eq!(done.take_xmp(), expected1.xmp);
+        assert_eq!(done.take_gain_map(), expected1.gain_map);
+
+        // Case 2: Split in-order & out-of-order jxlp + sized Exif + unsized XMP
+        for reordered in [false, true] {
+            let mut c2 = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 13, 10, 0x87, 10];
+            let mut ftyp = *b"jxl \0\0\0\0jxl ";
+            ftyp[7] = u8::from(reordered);
+            push_box(&mut c2, b"ftyp", &ftyp);
+            let parts = [&cs[..13], &cs[13..39], &cs[39..]];
+            let order = if reordered { [2, 0, 1] } else { [0, 1, 2] };
+            for idx in order {
+                let tag = idx as u32 | if idx == 2 { 1 << 31 } else { 0 };
+                let mut payload = tag.to_be_bytes().to_vec();
+                payload.extend_from_slice(parts[idx]);
+                push_box(&mut c2, b"jxlp", &payload);
+            }
+            let last_jxlp_end = c2.len();
+            push_box(&mut c2, b"Exif", &exif_box_body);
+            push_unsized_box(&mut c2, b"xml ", xmp_payload);
+
+            let mut feeder = ChunkFeeder::from_cuts(
+                &c2,
+                &[last_jxlp_end, last_jxlp_end + 10, last_jxlp_end + 30],
+                false,
+            );
+            let got = decode_typed_feeder(
+                &mut feeder,
+                JxlDecoderOptions::default().with_parallel(false),
+            )
+            .unwrap();
+            assert_eq!(got.pixels, expected1.data);
+            assert_eq!(got.exif.as_deref(), Some(exif_payload.as_slice()));
+            assert_eq!(got.xmp.as_deref(), Some(xmp_payload.as_slice()));
+        }
+
+        // Case 3: Sized Exif + unsized unknown skippable box
+        let mut c3 = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 13, 10, 0x87, 10];
+        push_box(&mut c3, b"ftyp", b"jxl \0\0\0\0jxl ");
+        push_box(&mut c3, b"jxlc", &cs);
+        push_box(&mut c3, b"Exif", &exif_box_body);
+        push_unsized_box(&mut c3, b"junk", &[0x42; 500]);
+        let mut feeder3 = ChunkFeeder::from_chunk_size(&c3, 29, false);
+        let got3 = decode_typed_feeder(
+            &mut feeder3,
+            JxlDecoderOptions::default().with_parallel(false),
+        )
+        .unwrap();
+        assert_eq!(got3.pixels, expected1.data);
+        assert_eq!(got3.exif.as_deref(), Some(exif_payload.as_slice()));
+    }
+
+    #[test]
+    fn bare_codestream_and_size_zero_jxlc_complete_without_waiting_for_eof() {
+        let cs = crate::util::test::fixture_bytes("basic.jxl");
+        let mut bare_plus_tail = cs.clone();
+        bare_plus_tail.extend_from_slice(&[0xEE; 128]);
+
+        let mut unsized_jxlc = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 13, 10, 0x87, 10];
+        push_box(&mut unsized_jxlc, b"ftyp", b"jxl \0\0\0\0jxl ");
+        push_unsized_box(&mut unsized_jxlc, b"jxlc", &cs);
+
+        for bytes in [bare_plus_tail.as_slice(), unsized_jxlc.as_slice()] {
+            let mut feeder = ChunkFeeder::from_chunk_size(bytes, 19, false);
+            feeder.signal_eof = false;
+            let got = decode_typed_feeder(
+                &mut feeder,
+                JxlDecoderOptions::default().with_parallel(false),
+            )
+            .expect("bare codestream and size-0 jxlc must complete without EOF");
+            assert_eq!((got.width, got.height), (1, 1));
+        }
+    }
+
+    #[test]
+    fn trailing_box_truncation_and_malformed_errors_preserved() {
+        // Truncated trailing Exif: NeedsMoreInput before EOF, then Complete with exif=None at EOF.
+        let cs = crate::util::test::fixture_bytes("basic.jxl");
+        let mut partial = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 13, 10, 0x87, 10];
+        push_box(&mut partial, b"ftyp", b"jxl \0\0\0\0jxl ");
+        push_box(&mut partial, b"jxlc", &cs);
+        let cs_end = partial.len();
+        partial.extend_from_slice(&40u32.to_be_bytes());
+        partial.extend_from_slice(b"Exif");
+        partial.extend_from_slice(&0u32.to_be_bytes());
+        partial.extend_from_slice(&[0xAB; 10]); // truncated: 22 bytes short
+
+        let mut feeder = ChunkFeeder::from_cuts(&partial, &[cs_end], false);
+        feeder.signal_eof = false;
+        let err = decode_typed_feeder(
+            &mut feeder,
+            JxlDecoderOptions::default().with_parallel(false),
+        )
+        .err()
+        .expect("partial trailing box must return NeedsMoreInput when !is_eof");
+        assert!(matches!(err.error(), Error::OutOfBounds(_)), "{err:?}");
+
+        // With EOF signaled at the truncated end, finishes cleanly matching one-shot.
+        let expected =
+            decode_with(&partial, JxlDecoderOptions::default().with_parallel(false)).unwrap();
+        let mut eof_feeder = ChunkFeeder::from_chunk_size(&partial, 31, true);
+        let got = decode_typed_feeder(
+            &mut eof_feeder,
+            JxlDecoderOptions::default().with_parallel(false),
+        )
+        .unwrap();
+        assert_eq!(got.pixels, expected.data);
+        assert!(got.exif.is_none());
+
+        // Malformed trailing structural box (duplicate ftyp) still returns InvalidBox.
+        let mut bad = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 13, 10, 0x87, 10];
+        push_box(&mut bad, b"ftyp", b"jxl \0\0\0\0jxl ");
+        push_box(&mut bad, b"jxlc", &cs);
+        push_box(&mut bad, b"ftyp", b"jxl \0\0\0\0jxl ");
+        let mut bad_feeder = ChunkFeeder::from_chunk_size(&bad, 7, false);
+        let err = decode_typed_feeder(
+            &mut bad_feeder,
+            JxlDecoderOptions::default().with_parallel(false),
+        )
+        .err()
+        .expect("duplicate trailing ftyp must error");
+        assert!(matches!(err.error(), Error::InvalidBox), "{err:?}");
+    }
+
+    #[cfg(feature = "jpeg")]
+    #[test]
+    fn chunked_jpeg_reconstruction_matches_oneshot() {
+        let data = crate::util::test::fixture_bytes("3x3_jpeg_recompression.jxl");
+        let expected_jpeg = crate::api::reconstruct_jpeg(&data)
+            .unwrap()
+            .expect("3x3_jpeg_recompression.jxl carries jbrd");
+
+        for &chunk_size in &[13usize, 64] {
+            let mut feeder = ChunkFeeder::from_chunk_size(&data, chunk_size, false);
+            let got = decode_typed_feeder(
+                &mut feeder,
+                JxlDecoderOptions::default().with_parallel(false),
+            )
+            .unwrap();
+            assert_eq!(got.jpeg.as_deref(), Some(expected_jpeg.as_slice()));
+        }
+    }
+
+    #[test]
+    fn ordinary_vardct_and_modular_chunked_and_worker_parity() {
+        for fixture in [
+            "green_queen_vardct_e3.jxl",
+            "green_queen_modular_e3.jxl",
+            "3x3_srgb_lossless.jxl",
+        ] {
+            let data = crate::util::test::fixture_bytes(fixture);
+            let baseline = decode_with(&data, JxlDecoderOptions::default().with_parallel(false))
+                .unwrap_or_else(|e| panic!("{fixture} 1w contiguous failed: {e:?}"));
+
+            for &chunk_size in &[1024usize, 4096] {
+                let mut feeder = ChunkFeeder::from_chunk_size(&data, chunk_size, false);
+                let got = decode_typed_feeder(
+                    &mut feeder,
+                    JxlDecoderOptions::default().with_parallel(false),
+                )
+                .unwrap_or_else(|e| panic!("{fixture} chunk={chunk_size}: {e:?}"));
+                assert_eq!((got.width, got.height), (baseline.width, baseline.height));
+                assert_eq!(got.pixels, baseline.data, "{fixture} chunk={chunk_size}");
+            }
+
+            #[cfg(feature = "threads")]
+            for workers in [1usize, 4, 8] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    let contig = decode_with(
+                        &data,
+                        JxlDecoderOptions::default().with_parallel(workers > 1),
+                    )
+                    .unwrap();
+                    assert_eq!(contig.data, baseline.data, "{fixture} {workers}w contig");
+
+                    let mut feeder = ChunkFeeder::from_chunk_size(&data, 4096, true);
+                    let chunked = decode_typed_feeder(
+                        &mut feeder,
+                        JxlDecoderOptions::default().with_parallel(workers > 1),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        chunked.pixels, baseline.data,
+                        "{fixture} {workers}w chunked"
+                    );
+                });
+            }
+        }
+    }
+}

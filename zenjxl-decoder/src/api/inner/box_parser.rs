@@ -120,6 +120,10 @@ struct CountingInput<'a> {
 }
 
 impl JxlBitstreamInput for CountingInput<'_> {
+    fn is_eof(&self) -> bool {
+        self.inner.is_eof()
+    }
+
     fn available_bytes(&mut self) -> Result<usize, std::io::Error> {
         self.inner.available_bytes()
     }
@@ -279,6 +283,11 @@ impl BoxParser {
     /// after the last frame) and carries on with the next box, until the end
     /// of the input or a box that cannot be parsed. Captures `Exif`, `xml `,
     /// `jhgm` and `jxli` boxes on the way.
+    ///
+    /// When `input.is_eof()` is `false`, running out of bytes before the
+    /// container finishes returns `Err(Error::OutOfBounds(_))` so incremental
+    /// callers can supply more chunks and resume; at EOF (`input.is_eof()`),
+    /// draining finishes cleanly with `Ok(())`.
     pub(super) fn drain_after_codestream(
         &mut self,
         input: &mut dyn JxlBitstreamInput,
@@ -286,7 +295,12 @@ impl BoxParser {
         loop {
             let avail = match self.get_more_codestream(input) {
                 Ok(n) => n,
-                Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => return Ok(()),
+                Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {
+                    if input.is_eof() {
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
                 Err(e) => return Err(e),
             };
             if avail == 0 || avail == u64::MAX {
@@ -301,7 +315,10 @@ impl BoxParser {
                 n
             };
             if skipped == 0 {
-                return Ok(());
+                if input.is_eof() {
+                    return Ok(());
+                }
+                return Err(at!(Error::OutOfBounds(want)));
             }
             self.consume_codestream(skipped as u64);
         }
@@ -467,6 +484,7 @@ impl BoxParser {
                         self.state = ParseState::BoxNeeded;
                         continue;
                     }
+                    let to_eof = *s == u64::MAX;
                     let num = (*s).min(usize::MAX as u64) as usize;
                     let skipped = if !self.box_buffer.is_empty() {
                         self.box_buffer.consume(num)
@@ -474,11 +492,17 @@ impl BoxParser {
                         input.skip(num).map_err(|e| at!(Error::from(e)))?
                     };
                     if skipped == 0 {
+                        if to_eof && input.is_eof() {
+                            self.state = ParseState::Exhausted;
+                            return Ok(0);
+                        }
                         return Err(at!(Error::OutOfBounds(num)));
                     }
-                    *s -= skipped as u64;
-                    if *s == 0 {
-                        self.state = ParseState::BoxNeeded;
+                    if !to_eof {
+                        *s -= skipped as u64;
+                        if *s == 0 {
+                            self.state = ParseState::BoxNeeded;
+                        }
                     }
                 }
                 #[cfg(feature = "jpeg")]
@@ -521,56 +545,65 @@ impl BoxParser {
                     }
                 }
                 ParseState::BufferingExif(remaining, buf) => {
-                    if fill_metadata_box(
+                    match fill_metadata_box(
                         &mut self.box_buffer,
                         &mut self.read_scratch,
                         input,
                         remaining,
                         buf,
                     )? {
-                        // Exif box payload starts with a 4-byte TIFF header offset
-                        // (big-endian u32). Strip it in place to return raw EXIF/TIFF data.
-                        let mut buf = std::mem::take(buf);
-                        if strip_exif_offset(&mut buf) {
-                            self.exif = Some(buf);
+                        MetadataFill::More => {}
+                        status => {
+                            // Exif box payload starts with a 4-byte TIFF header offset
+                            // (big-endian u32). Strip it in place to return raw EXIF/TIFF data.
+                            let mut buf = std::mem::take(buf);
+                            if strip_exif_offset(&mut buf) {
+                                self.exif = Some(buf);
+                            }
+                            self.state = status.next_state();
                         }
-                        self.state = ParseState::BoxNeeded;
                     }
                 }
                 ParseState::BufferingXmp(remaining, buf) => {
-                    if fill_metadata_box(
+                    match fill_metadata_box(
                         &mut self.box_buffer,
                         &mut self.read_scratch,
                         input,
                         remaining,
                         buf,
                     )? {
-                        self.xmp = Some(std::mem::take(buf));
-                        self.state = ParseState::BoxNeeded;
+                        MetadataFill::More => {}
+                        status => {
+                            self.xmp = Some(std::mem::take(buf));
+                            self.state = status.next_state();
+                        }
                     }
                 }
                 #[cfg(feature = "jpeg")]
                 ParseState::BufferingBrob(remaining, buf) => {
-                    if fill_metadata_box(
+                    match fill_metadata_box(
                         &mut self.box_buffer,
                         &mut self.read_scratch,
                         input,
                         remaining,
                         buf,
                     )? {
-                        // brob payload = [4-byte inner box type][brotli stream].
-                        if buf.len() >= 4
-                            && let Some(mut out) = brotli_decompress_box(&buf[4..])
-                        {
-                            match &buf[0..4] {
-                                // Same handling as a raw Exif box: strip the
-                                // 4-byte TIFF-header offset in place.
-                                b"Exif" if strip_exif_offset(&mut out) => self.exif = Some(out),
-                                b"xml " => self.xmp = Some(out),
-                                _ => {}
+                        MetadataFill::More => {}
+                        status => {
+                            // brob payload = [4-byte inner box type][brotli stream].
+                            if buf.len() >= 4
+                                && let Some(mut out) = brotli_decompress_box(&buf[4..])
+                            {
+                                match &buf[0..4] {
+                                    // Same handling as a raw Exif box: strip the
+                                    // 4-byte TIFF-header offset in place.
+                                    b"Exif" if strip_exif_offset(&mut out) => self.exif = Some(out),
+                                    b"xml " => self.xmp = Some(out),
+                                    _ => {}
+                                }
                             }
+                            self.state = status.next_state();
                         }
-                        self.state = ParseState::BoxNeeded;
                     }
                 }
                 ParseState::BoxNeeded => {
@@ -583,6 +616,7 @@ impl BoxParser {
                             self.box_type,
                             CodestreamBoxType::Jxlc | CodestreamBoxType::LastJxlp
                         )
+                        && input.is_eof()
                     {
                         self.state = ParseState::Exhausted;
                         return Ok(0);
@@ -838,10 +872,12 @@ impl BoxParser {
     pub(super) fn consume_codestream(&mut self, amount: u64) {
         self.codestream_consumed += amount;
         if let ParseState::CodestreamBox(cb) = &mut self.state {
-            *cb = cb.checked_sub(amount).unwrap();
-            if *cb == 0 {
-                self.state = ParseState::BoxNeeded;
-                self.try_inject_next_buffered_jxlp();
+            if *cb != u64::MAX {
+                *cb = cb.checked_sub(amount).unwrap();
+                if *cb == 0 {
+                    self.state = ParseState::BoxNeeded;
+                    self.try_inject_next_buffered_jxlp();
+                }
             }
         } else if amount != 0 {
             unreachable!()
@@ -884,21 +920,22 @@ fn read_box_bytes(
         read_scratch.resize(init, 0);
     }
     let step = max_bytes.min(read_scratch.len());
+    // Reserve the bounded read window in `buf` before consuming from `input`
+    // so an allocation failure can never occur after bytes have been read.
+    buf.try_reserve(step).map_err(|e| at!(Error::from(e)))?;
     let read = input
         .read(&mut [IoSliceMut::new(&mut read_scratch[..step])])
         .map_err(|e| at!(Error::from(e)))?;
     if read > 0 {
-        buf.try_reserve(read).map_err(|e| at!(Error::from(e)))?;
         buf.extend_from_slice(&read_scratch[..read]);
-        // Grow the reused scratch up to READ_SCRATCH_CAP only after an actual
-        // full read, avoiding `available_bytes()` (which seeks on `BufReader`).
+        // Best-effort growth of the reused scratch up to READ_SCRATCH_CAP after
+        // an actual full read; never fail after consuming bytes.
         if read == read_scratch.len() && read < max_bytes && read_scratch.len() < READ_SCRATCH_CAP {
             let next = (read_scratch.len() * 2).clamp(INITIAL_SCRATCH, READ_SCRATCH_CAP);
             let grow = next - read_scratch.len();
-            read_scratch
-                .try_reserve(grow)
-                .map_err(|e| at!(Error::from(e)))?;
-            read_scratch.resize(next, 0);
+            if read_scratch.try_reserve(grow).is_ok() {
+                read_scratch.resize(next, 0);
+            }
         }
     }
     Ok(read)
@@ -940,26 +977,44 @@ fn strip_exif_offset(buf: &mut Vec<u8>) -> bool {
 /// Same 16 MB ceiling used by raw and compressed metadata boxes (`Exif`, `xml `, `brob`).
 const MAX_METADATA_BOX: usize = 16 * 1024 * 1024;
 
+enum MetadataFill {
+    More,
+    Complete,
+    /// An unsized (`size == 0`) metadata box reached `MAX_METADATA_BOX`. Keep
+    /// the captured prefix and skip the rest of the unsized box to EOF rather
+    /// than parsing remaining payload bytes as box headers.
+    CapReached,
+}
+
+impl MetadataFill {
+    fn next_state(self) -> ParseState {
+        match self {
+            MetadataFill::More => unreachable!("next_state only called after completion"),
+            MetadataFill::Complete => ParseState::BoxNeeded,
+            MetadataFill::CapReached => ParseState::SkippableBox(u64::MAX),
+        }
+    }
+}
+
 /// Pull one chunk of a sized or unsized metadata box into `buf`, updating
-/// `*remaining` in place. Returns `Ok(true)` when buffering has finished.
+/// `*remaining` in place.
 ///
 /// `remaining == u64::MAX` means the box declared size 0, i.e. "extends to the
 /// end of the file" (ISOBMFF; libjxl accepts this for any box type). Such a box
-/// has no length to count down, so it is read in bounded chunks and ends when
-/// the input does — a zero-length read is the normal terminator there, not the
-/// truncation it would be for a sized box.
+/// has no length to count down, so it is read in bounded chunks and ends only
+/// on a zero-byte read at `input.is_eof()`.
 fn fill_metadata_box(
     box_buffer: &mut SmallBuffer,
     read_scratch: &mut Vec<u8>,
     input: &mut dyn JxlBitstreamInput,
     remaining: &mut u64,
     buf: &mut Vec<u8>,
-) -> Result<bool> {
+) -> Result<MetadataFill> {
     const EOF_CHUNK: usize = 64 * 1024;
 
     let to_eof = *remaining == u64::MAX;
     if !to_eof && *remaining == 0 {
-        return Ok(true);
+        return Ok(MetadataFill::Complete);
     }
     let num = if to_eof {
         EOF_CHUNK.min(MAX_METADATA_BOX.saturating_sub(buf.len()))
@@ -967,23 +1022,24 @@ fn fill_metadata_box(
         (*remaining).min(usize::MAX as u64) as usize
     };
     if to_eof && num == 0 {
-        // Hit the cap; keep what we have rather than growing forever.
-        *remaining = 0;
-        return Ok(true);
+        return Ok(MetadataFill::CapReached);
     }
 
     let read = read_box_bytes(box_buffer, read_scratch, input, num, buf)?;
     if read == 0 {
-        if to_eof {
+        if to_eof && input.is_eof() {
             *remaining = 0;
-            return Ok(true);
+            return Ok(MetadataFill::Complete);
         }
         return Err(at!(Error::OutOfBounds(num)));
     }
     if !to_eof {
         *remaining -= read as u64;
+        if *remaining == 0 {
+            return Ok(MetadataFill::Complete);
+        }
     }
-    Ok(!to_eof && *remaining == 0)
+    Ok(MetadataFill::More)
 }
 
 /// Brotli-decompress a `brob` box payload (the bytes after the 4-byte inner box
@@ -1321,5 +1377,28 @@ mod tests {
         expected.extend_from_slice(part1);
         expected.extend_from_slice(part2);
         assert_eq!(parser.take_jbrd_data(), Some(expected));
+    }
+
+    #[test]
+    fn capped_unsized_metadata_box_skips_remainder_without_invalid_box() {
+        // When an unsized (`size == 0`) metadata box reaches MAX_METADATA_BOX,
+        // remaining bytes belong to the same unsized box and must be skipped
+        // to EOF rather than parsed as new box headers.
+        let mut parser = BoxParser::new();
+        parser.ooo_jxlp.ftyp_seen = true;
+        parser.box_type = super::CodestreamBoxType::Jxlc;
+        parser.state =
+            super::ParseState::BufferingXmp(u64::MAX, vec![b'x'; super::MAX_METADATA_BOX]);
+        // Trailing bytes that would fail as a box header (`box_len = 1 < 8` -> InvalidBox)
+        // if the parser mistakenly returned to `BoxNeeded`.
+        let remainder = [0u8, 0, 0, 1, b'f', b't', b'y', b'p', 0, 0, 0, 0];
+        let mut slice = remainder.as_slice();
+        assert_eq!(parser.get_more_codestream(&mut slice).unwrap(), 0);
+        assert!(slice.is_empty());
+        assert_eq!(
+            parser.xmp.as_ref().map(Vec::len),
+            Some(super::MAX_METADATA_BOX)
+        );
+        assert!(matches!(parser.state, super::ParseState::Exhausted));
     }
 }

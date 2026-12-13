@@ -852,8 +852,8 @@ impl CodestreamParser {
                         // so non-JPEG decodes are unaffected.
                         #[cfg(feature = "jpeg")]
                         if self.jpeg_recon.is_some() {
-                            match box_parser.get_more_codestream(input) {
-                                Ok(_) => {}
+                            match box_parser.drain_after_codestream(input) {
+                                Ok(()) => {}
                                 Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {}
                                 Err(e) => return Err(e),
                             }
@@ -873,19 +873,13 @@ impl CodestreamParser {
                 // on untrusted input.
                 if !self.has_more_frames {
                     // The codestream is complete, but metadata boxes (`jhgm`
-                    // gain map, `Exif`, `xml `, `brob`) may trail it in the
-                    // container — jxl-encoder's `append_gain_map_bundle`
-                    // writes `signature + ftyp + jxlc + jhgm` (#20). Drive
-                    // the box parser through whatever input is available so
-                    // they are captured. `OutOfBounds` is the clean EOF after
-                    // the last box — or an incomplete trailing box, whose
-                    // parsing resumes if `process` is called again with more
-                    // input.
-                    match box_parser.drain_after_codestream(input) {
-                        Ok(()) => {}
-                        Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {}
-                        Err(e) => return Err(e),
-                    }
+                    // gain map, `Exif`, `xml `, `brob`, `jxli`) may trail it in
+                    // the container — jxl-encoder's `append_gain_map_bundle`
+                    // writes `signature + ftyp + jxlc + jhgm` (#20). Drive the
+                    // box parser through remaining boxes; when `!input.is_eof()`,
+                    // `OutOfBounds` propagates as `NeedsMoreInput` so chunked
+                    // callers can resume trailing metadata until EOF.
+                    box_parser.drain_after_codestream(input)?;
                     return Ok(());
                 }
 

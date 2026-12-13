@@ -338,6 +338,18 @@ impl JxlDecoder<WithImageInfo> {
         self.inner.set_pixel_format(pixel_format);
     }
 
+    /// Advances the decoder to the next frame header, or — once
+    /// [`has_more_frames`](Self::has_more_frames) is `false` — drains any
+    /// trailing container boxes (`Exif`, `xml `, `brob`, `jhgm`, `jxli`).
+    ///
+    /// When draining trailing boxes over a chunked [`JxlBitstreamInput`] that
+    /// reports [`is_eof`](JxlBitstreamInput::is_eof)` == false` while more
+    /// bytes can still arrive, `process` returns
+    /// [`ProcessingResult::NeedsMoreInput`] carrying this `WithImageInfo`
+    /// decoder so the caller can feed subsequent chunks until EOF (at which
+    /// point `process` returns [`ProcessingResult::Complete`]). Bare
+    /// codestreams and size-0 `jxlc` boxes complete immediately without waiting
+    /// for EOF.
     pub fn process(
         mut self,
         input: &mut impl JxlBitstreamInput,
