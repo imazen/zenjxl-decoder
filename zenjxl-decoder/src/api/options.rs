@@ -472,6 +472,22 @@ pub struct JxlDecoderOptions {
     ///
     /// Default: `false`.
     pub recover_partial_image: bool,
+
+    /// When `parallel` is enabled and intermediate `flush_pixels` previews are
+    /// not requested, batch arriving HF group sections for parallel decode and
+    /// render instead of locking multi-group single-pass frames to the
+    /// sequential incremental renderer on the first partial chunk.
+    ///
+    /// Incompatible with [`recover_partial_image`](Self::recover_partial_image)
+    /// and with calling `flush_pixels` / `flush_pixels_with_stop`: either
+    /// returns [`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
+    /// without mutating decoder state or touching output buffers, and once a
+    /// frame locks into batched parallel streaming that refusal holds for the
+    /// remainder of the frame even if this flag is toggled off mid-frame.
+    ///
+    /// Default: `false` (preserves bit-exact intermediate preview schedules and
+    /// partial-image recovery).
+    pub parallel_streaming_batches: bool,
 }
 
 impl Default for JxlDecoderOptions {
@@ -492,6 +508,7 @@ impl Default for JxlDecoderOptions {
             parallel: cfg!(feature = "threads"),
             scan_frames_only: false,
             recover_partial_image: false,
+            parallel_streaming_batches: false,
         }
     }
 }
@@ -606,6 +623,15 @@ impl JxlDecoderOptions {
     #[must_use]
     pub fn with_parallel(mut self, v: bool) -> Self {
         self.parallel = v;
+        self
+    }
+
+    /// Enable batched parallel HF decoding for streaming input when `parallel`
+    /// is active and intermediate `flush_pixels` previews are not requested
+    /// (see [`parallel_streaming_batches`](Self::parallel_streaming_batches)).
+    #[must_use]
+    pub fn with_parallel_streaming_batches(mut self, v: bool) -> Self {
+        self.parallel_streaming_batches = v;
         self
     }
 }

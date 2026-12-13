@@ -282,6 +282,15 @@ pub struct Frame {
     pub(crate) raw_layer_data: Option<Vec<Image<f32>>>,
     lf_frame_data: Option<[Image<f32>; 3]>,
     was_flushed_once: bool,
+    /// True once a streaming parallel batch completed while groups remain in the
+    /// frame. Keeps border buffers alive across batches without triggering
+    /// sequential flush behavior or disabling inline borderless modular batches.
+    #[cfg(feature = "threads")]
+    had_parallel_partial_batch: bool,
+    /// True once this frame locked into batched parallel streaming on its first
+    /// partial HF batch. Refuses mid-frame `flush_pixels` and keeps subsequent
+    /// batches in batched parallel mode even if the option flag is toggled off.
+    parallel_streaming_locked: bool,
     /// Rendering strategy is fixed before the first HF decode/flush. Partial
     /// frames use the incremental renderer so flushes match sequential output.
     parallel_full_frame: Option<bool>,

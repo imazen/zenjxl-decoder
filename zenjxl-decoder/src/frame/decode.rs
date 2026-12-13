@@ -294,6 +294,9 @@ impl Frame {
             raw_layer_data,
             lf_frame_data,
             was_flushed_once: false,
+            #[cfg(feature = "threads")]
+            had_parallel_partial_batch: false,
+            parallel_streaming_locked: false,
             parallel_full_frame: None,
             vardct_buffers: None,
             #[cfg(feature = "jpeg")]

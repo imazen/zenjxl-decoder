@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 760 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 764 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -15,9 +15,9 @@
 #   pub consts/statics                          4
 #   pub macros                                  1
 #   free functions                             10
-#   inherent methods                          233
-#   struct fields                             152
-#   enum variants                             229
+#   inherent methods                          235
+#   struct fields                             153
+#   enum variants                             230
 #   re-exports                                  3
 #   trait roster entries (type × trait)       182
 #   auto-trait-complete types                  42
@@ -25,9 +25,9 @@
 #
 # per-module pub lines:
 #   (root)                            9
-#   api                             684
+#   api                             688
 
-## items (689 lines)
+## items (693 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -163,6 +163,7 @@ pub api::Error::NotGrayscale
 pub api::Error::NumPassesTooLarge(u32, u32)
 pub api::Error::OutOfBounds(usize)
 pub api::Error::OutOfMemory(alloc::collections::TryReserveError)
+pub api::Error::ParallelStreamingFlushUnsupported
 pub api::Error::PassesDownsampleNonDecreasing
 pub api::Error::PassesLastPassNonIncreasing
 pub api::Error::PassesLastPassTooLarge
@@ -506,6 +507,7 @@ pub fn api::JxlDecoderInner::reset(&mut self)
 pub fn api::JxlDecoderInner::rewind(&mut self) -> bool
 pub fn api::JxlDecoderInner::scanned_frames(&self) -> &[api::VisibleFrameInfo]
 pub fn api::JxlDecoderInner::set_output_color_profile(&mut self, api::JxlColorProfile) -> api::Result<()>
+pub fn api::JxlDecoderInner::set_parallel_streaming_batches(&mut self, bool)
 pub fn api::JxlDecoderInner::set_pixel_format(&mut self, api::JxlPixelFormat)
 pub fn api::JxlDecoderInner::start_new_frame(&mut self, api::VisibleFrameSeekTarget) -> api::Result<()>
 pub fn api::JxlDecoderInner::take_exif(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
@@ -551,6 +553,7 @@ pub api::JxlDecoderOptions::dither_u8: bool
 pub api::JxlDecoderOptions::high_precision: bool
 pub api::JxlDecoderOptions::limits: api::JxlDecoderLimits
 pub api::JxlDecoderOptions::parallel: bool
+pub api::JxlDecoderOptions::parallel_streaming_batches: bool
 pub api::JxlDecoderOptions::premultiply_output: bool
 pub api::JxlDecoderOptions::recover_partial_image: bool
 pub api::JxlDecoderOptions::reject_progressive: bool
@@ -566,6 +569,7 @@ pub fn api::JxlDecoderOptions::with_dither_u8(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_high_precision(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_limits(self, api::JxlDecoderLimits) -> Self
 pub fn api::JxlDecoderOptions::with_parallel(self, bool) -> Self
+pub fn api::JxlDecoderOptions::with_parallel_streaming_batches(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_premultiply_output(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_recover_partial_image(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_reject_progressive(self, bool) -> Self

@@ -345,6 +345,13 @@ pub enum Error {
     /// The requested raw layer representation is not yet qualified.
     #[error("Uncoalesced JPEG XL output requires {0}")]
     UncoalescedOutputRequirement(&'static str),
+    /// `flush_pixels` or `recover_partial_image` was requested while
+    /// `parallel_streaming_batches` is enabled (or after the current frame
+    /// already locked into batched parallel streaming).
+    #[error(
+        "Parallel streaming batches cannot be combined with flush_pixels or recover_partial_image"
+    )]
+    ParallelStreamingFlushUnsupported,
 }
 
 /// A coarse, best-effort classification of an [`Error`](enum@crate::api::Error), for operational
@@ -436,7 +443,8 @@ impl Error {
             Error::ProgressiveRejected
             | Error::InvalidRenderingIntent
             | Error::UncoalescedOutputUnsupported
-            | Error::UncoalescedOutputRequirement(_) => ErrorClass::Unsupported,
+            | Error::UncoalescedOutputRequirement(_)
+            | Error::ParallelStreamingFlushUnsupported => ErrorClass::Unsupported,
 
             // Internal invariant violations — most likely a decoder bug. Includes
             // failures while *synthesising* an output ICC profile.
@@ -529,7 +537,11 @@ mod tests {
             Error::SeekBeforeImageInfo.kind(),
             ErrorClass::OutputConfiguration
         );
-        assert_eq!(Error::ProgressiveRejected.kind(), ErrorClass::Unsupported,);
+        assert_eq!(Error::ProgressiveRejected.kind(), ErrorClass::Unsupported);
+        assert_eq!(
+            Error::ParallelStreamingFlushUnsupported.kind(),
+            ErrorClass::Unsupported,
+        );
         assert_eq!(Error::ArithmeticOverflow.kind(), ErrorClass::Internal);
         // Malformed-bitstream variants fall into the default class.
         assert_eq!(Error::InvalidSignature.kind(), ErrorClass::InvalidBitstream);

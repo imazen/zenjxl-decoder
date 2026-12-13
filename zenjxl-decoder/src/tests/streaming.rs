@@ -1948,6 +1948,56 @@ mod per_step_stop_tests {
         );
     }
 
+    #[test]
+    fn parallel_streaming_batches_refuses_flush_and_recover_without_threads_feature() {
+        use crate::api::{
+            JxlColorType, JxlDataFormat, JxlDecoderInner, JxlDecoderOptions, JxlOutputBuffer,
+            JxlPixelFormat,
+        };
+        use crate::error::{Error, ErrorClass};
+
+        let data = crate::util::test::fixture_bytes("3x3_srgb_lossless.jxl");
+
+        // Combination with recover_partial_image is refused upfront without consuming bytes.
+        let mut inner = JxlDecoderInner::new(
+            JxlDecoderOptions::default()
+                .with_parallel_streaming_batches(true)
+                .with_recover_partial_image(true),
+        );
+        let mut slice = data.as_slice();
+        let err = inner.process(&mut slice, None).unwrap_err();
+        assert!(matches!(
+            err.error(),
+            Error::ParallelStreamingFlushUnsupported
+        ));
+        assert_eq!(err.error().kind(), ErrorClass::Unsupported);
+        assert_eq!(slice.len(), data.len());
+
+        // flush_pixels is refused whenever parallel_streaming_batches is active.
+        let mut inner = JxlDecoderInner::new(
+            JxlDecoderOptions::default().with_parallel_streaming_batches(true),
+        );
+        let mut slice = data.as_slice();
+        inner.process(&mut slice, None).unwrap();
+        let (w, h) = inner.basic_info().unwrap().size;
+        inner.set_pixel_format(JxlPixelFormat {
+            color_type: JxlColorType::Rgba,
+            color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+            extra_channel_format: vec![],
+        });
+        inner.process(&mut slice, None).unwrap();
+        let mut sentinel = vec![0x5Au8; w * h * 4];
+        let mut bufs = [JxlOutputBuffer::new(&mut sentinel, h, w * 4)];
+        let err = inner.flush_pixels(&mut bufs).unwrap_err();
+        assert!(matches!(
+            err.error(),
+            Error::ParallelStreamingFlushUnsupported
+        ));
+        assert_eq!(err.error().kind(), ErrorClass::Unsupported);
+        drop(bufs);
+        assert!(sentinel.iter().all(|&b| b == 0x5A));
+    }
+
     struct ChunkWithEof<'a> {
         bytes: &'a [u8],
         eof: bool,

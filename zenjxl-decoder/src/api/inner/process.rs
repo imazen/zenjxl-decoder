@@ -233,6 +233,18 @@ impl JxlDecoderInner {
         if let Some(reason) = self.stopped {
             return Err(whereat::at!(crate::error::Error::from(reason)));
         }
+        if self.options.recover_partial_image
+            && (self.options.parallel_streaming_batches
+                || self
+                    .codestream_parser
+                    .frame
+                    .as_ref()
+                    .is_some_and(|f| f.is_parallel_streaming_locked()))
+        {
+            return Err(whereat::at!(
+                crate::error::Error::ParallelStreamingFlushUnsupported
+            ));
+        }
         if !self.options.coalescing
             && (self.options.adjust_orientation
                 || !self.options.skip_preview
@@ -391,6 +403,17 @@ impl JxlDecoderInner {
                 self.stopped = Some(reason);
             }
             return Err(err);
+        }
+        if self.options.parallel_streaming_batches
+            || self
+                .codestream_parser
+                .frame
+                .as_ref()
+                .is_some_and(|f| f.is_parallel_streaming_locked())
+        {
+            return Err(whereat::at!(
+                crate::error::Error::ParallelStreamingFlushUnsupported
+            ));
         }
         if !self.options.coalescing {
             return Err(whereat::at!(

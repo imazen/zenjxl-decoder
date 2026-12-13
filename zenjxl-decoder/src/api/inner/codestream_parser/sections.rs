@@ -138,6 +138,7 @@ impl CodestreamParser {
                     pixel_format,
                     vec![(0, vec![(0, br)])],
                     do_flush,
+                    false,
                     output_profile,
                     stop,
                     visible_report,
@@ -320,6 +321,23 @@ impl CodestreamParser {
                     break 'process;
                 }
 
+                #[cfg(feature = "threads")]
+                let parallel_streaming = decode_options.parallel
+                    && decode_options.parallel_streaming_batches
+                    && !do_flush
+                    && frame.header().num_groups() > 1
+                    && frame.header().passes.num_passes == 1;
+                #[cfg(not(feature = "threads"))]
+                let parallel_streaming = false;
+
+                #[cfg(feature = "threads")]
+                if parallel_streaming && !self.sections.is_empty() {
+                    let batch_target = (rayon::current_num_threads() * 2).max(2);
+                    if self.candidate_hf_sections.len() < batch_target {
+                        break 'process;
+                    }
+                }
+
                 let prep_start = crate::util::clock::Instant::now();
                 let mut group_readers = vec![];
                 let mut processed_groups = vec![];
@@ -386,6 +404,7 @@ impl CodestreamParser {
                     pixel_format,
                     group_readers,
                     do_flush,
+                    parallel_streaming,
                     output_profile,
                     stop,
                     visible_report,

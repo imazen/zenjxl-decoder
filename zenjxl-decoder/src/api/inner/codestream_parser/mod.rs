@@ -699,6 +699,7 @@ impl CodestreamParser {
                         .saturating_add(input.available_bytes().map_err(|e| at!(Error::from(e)))?);
                     available_codestream = available_codestream.min(obtainable);
                     let mut section_buffers = vec![];
+                    let sections_before = self.sections.len();
                     let mut ready = self.ready_section_data;
                     for buf in self.sections.iter_mut() {
                         if available_codestream == 0 {
@@ -759,7 +760,8 @@ impl CodestreamParser {
                         // out-of-order `jxlp` payload. Keep reading while this call
                         // can still obtain codestream bytes; requiring that the
                         // round read something keeps the loop finite.
-                        if self.ready_section_data != ready_before
+                        if (self.ready_section_data != ready_before
+                            || self.sections.len() != sections_before)
                             && (input.available_bytes().unwrap_or(0) > 0
                                 || box_parser.buffered_leftover() > 0)
                         {

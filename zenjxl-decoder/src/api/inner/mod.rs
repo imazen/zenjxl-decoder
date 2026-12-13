@@ -156,6 +156,19 @@ impl JxlDecoderInner {
         })
     }
 
+    /// Enable or disable batched parallel HF decoding for streaming input when
+    /// `parallel` is active and intermediate `flush_pixels` previews are not used.
+    ///
+    /// Once a frame has processed its first partial parallel batch, disabling
+    /// this flag mid-frame does not unlock `flush_pixels` for that frame
+    /// (`flush_pixels` continues to return
+    /// [`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
+    /// until the frame completes, while subsequent `process` calls finish with
+    /// exact final pixels).
+    pub fn set_parallel_streaming_batches(&mut self, v: bool) {
+        self.options.parallel_streaming_batches = v;
+    }
+
     /// Retrieves the current output color profile, if available.
     pub fn output_color_profile(&self) -> Option<&JxlColorProfile> {
         self.codestream_parser.output_color_profile.as_ref()

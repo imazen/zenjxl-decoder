@@ -151,6 +151,7 @@ impl Frame {
         pixel_format: &JxlPixelFormat,
         groups: Vec<(usize, Vec<(usize, BitReader)>)>,
         do_flush: bool,
+        parallel_streaming: bool,
         output_profile: &JxlColorProfile,
         stop: &dyn enough::Stop,
         report: Option<&dyn how_far::Report>,
@@ -264,13 +265,19 @@ impl Frame {
         #[cfg(not(feature = "threads"))]
         let use_parallel = false;
         if self.parallel_full_frame.is_none() && (do_flush || !groups.is_empty()) {
-            let complete = groups.len() == self.header.num_groups()
-                && groups.iter().all(|(_, passes)| {
-                    passes.last().is_some_and(|(pass, _)| {
-                        *pass + 1 == self.header.passes.num_passes as usize
-                    })
-                });
-            self.parallel_full_frame = Some(use_parallel && complete && !do_flush);
+            let all_passes_in_batch = groups.iter().all(|(_, passes)| {
+                passes
+                    .last()
+                    .is_some_and(|(pass, _)| *pass + 1 == self.header.passes.num_passes as usize)
+            });
+            let complete = groups.len() == self.header.num_groups() && all_passes_in_batch;
+            let streaming_batch =
+                parallel_streaming && self.header.passes.num_passes == 1 && all_passes_in_batch;
+            let chosen = use_parallel && (complete || streaming_batch) && !do_flush;
+            self.parallel_full_frame = Some(chosen);
+            if chosen && !complete && streaming_batch {
+                self.parallel_streaming_locked = true;
+            }
         }
         let use_parallel = self.parallel_full_frame.unwrap_or(false);
 
@@ -345,18 +352,24 @@ impl Frame {
             // batch (and `decode_groups_parallel` would step by zero).
             #[cfg(feature = "threads")]
             if !groups.is_empty() {
+                let in_parallel_streaming = parallel_streaming || self.parallel_streaming_locked;
                 parallel_rendered = self.decode_groups_parallel(
                     groups,
                     &mut buffer_splitter,
                     do_flush,
+                    in_parallel_streaming,
                     stop,
                     report,
                 )?;
-                // Track incremental parallel decode: if groups remain incomplete
-                // after this batch, a final re-render will be needed to correct
-                // cross-batch border readiness.
+                // Track incremental parallel decode so cross-batch border
+                // buffers remain alive until the frame completes, without
+                // treating clean streaming batches as a sequential flush.
                 if self.incomplete_groups > 0 {
-                    self.was_flushed_once = true;
+                    if in_parallel_streaming {
+                        self.had_parallel_partial_batch = true;
+                    } else {
+                        self.was_flushed_once = true;
+                    }
                 }
             }
         } else if eager_modular {
@@ -605,6 +618,7 @@ impl Frame {
         groups: Vec<(usize, Vec<(usize, BitReader)>)>,
         buffer_splitter: &mut BufferSplitter,
         do_flush: bool,
+        parallel_streaming: bool,
         stop: &dyn enough::Stop,
         report: Option<&dyn how_far::Report>,
     ) -> Result<bool> {
@@ -804,7 +818,7 @@ impl Frame {
         // scratch and channel-buffer reuse. This avoids multi-batch barriers,
         // DRAM-cold P3b passes, global pool mutexes, and per-group zero-fills.
         if !is_vardct
-            && num_groups == self.header.num_groups()
+            && (num_groups == self.header.num_groups() || parallel_streaming)
             && !self.was_flushed_once
             && has_output
             && !self.header.has_noise()
@@ -920,11 +934,13 @@ impl Frame {
                             .insert((gw.group, RenderUnit::Modular(c)));
                     }
                 }
-                self.lf_global
-                    .as_mut()
-                    .unwrap()
-                    .modular_global
-                    .clear_ready_buffers();
+                if self.incomplete_groups == 0 {
+                    self.lf_global
+                        .as_mut()
+                        .unwrap()
+                        .modular_global
+                        .clear_ready_buffers();
+                }
                 if phase_timing {
                     let total = phase1_dur + phase2_dur;
                     eprintln!(
@@ -1500,7 +1516,10 @@ impl Frame {
             // In incremental decode, was_flushed_once is true from a prior call,
             // and the final re-render needs border buffers to correct cross-batch
             // boundary pixels.
-            let skip_border_copy = !is_batched && is_one_shot && !self.was_flushed_once;
+            let skip_border_copy = !is_batched
+                && is_one_shot
+                && !self.was_flushed_once
+                && !self.had_parallel_partial_batch;
             let (all_items, group_has_items) = if is_vardct && !pending_stores.is_empty() {
                 lmp_mut!()
                     .store_and_prepare_groups_parallel(&mut pending_stores, skip_border_copy)?
@@ -1663,10 +1682,12 @@ impl Frame {
             // can store data to groups from previous batches, re-readying them
             // for rendering. Their neighbors' border buffers must stay alive.
             // Center data IS recycled to refill the pixel pool for next batch.
+            let defer_border_recycling =
+                is_batched || self.incomplete_groups > 0 || self.had_parallel_partial_batch;
             let phase3c_start = crate::util::clock::Instant::now();
             for ri in &render_infos {
                 if ri.has_items {
-                    lmp_mut!().recycle_group_buffers(ri.group, !is_batched);
+                    lmp_mut!().recycle_group_buffers(ri.group, !defer_border_recycling);
                 }
                 if ri.do_render {
                     self.groups_to_flush.remove(&ri.group);
@@ -1695,8 +1716,11 @@ impl Frame {
         } // end batch loop
 
         // After all batches complete, run the deferred border recycling pass.
-        // This is a no-op when unbatched (borders were already recycled above).
-        if is_batched {
+        // In multi-call parallel streaming, keep border buffers alive until the
+        // final group of the frame has rendered (`incomplete_groups == 0`).
+        let defer_border_recycling =
+            is_batched || self.incomplete_groups > 0 || self.had_parallel_partial_batch;
+        if defer_border_recycling && self.incomplete_groups == 0 {
             lmp_mut!().recycle_all_borders();
         }
 
@@ -2730,7 +2754,18 @@ impl Frame {
         )?;
         self.render_pipeline = Some(render_pipeline);
         self.was_flushed_once = false;
+        #[cfg(feature = "threads")]
+        {
+            self.had_parallel_partial_batch = false;
+        }
+        self.parallel_streaming_locked = false;
         Ok(())
+    }
+
+    /// Returns `true` once this frame locked into batched parallel streaming
+    /// on a partial HF batch.
+    pub(crate) fn is_parallel_streaming_locked(&self) -> bool {
+        self.parallel_streaming_locked
     }
 
     /// Run `prepare_render_pipeline` and `finalize_lf` together, overlapping
