@@ -32,7 +32,7 @@ impl OwnedRawImage {
     /// Allocate a zeroed output buffer using fallible allocator-provided zeroing.
     ///
     /// The historical name is retained for compatibility; all bytes, including
-    /// padding, are initialized even with `allow-unsafe`.
+    /// padding, are initialized.
     pub fn new_uninit(byte_size: (usize, usize)) -> Result<Self> {
         let mut padding = (0usize, 0usize);
         if !(padding.0 + byte_size.0).is_multiple_of(CACHE_LINE_BYTE_SIZE) {

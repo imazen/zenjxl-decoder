@@ -97,7 +97,7 @@ struct Opt {
 
     /// Do not run a colour management system inside the decoder (output stays
     /// in the embedded profile's colour space). Useful to benchmark the decoder
-    /// itself; the default installs lcms2 like libjxl's djxl.
+    /// itself. The default installs the pure-Rust `lcms` provider.
     #[clap(long)]
     no_cms: bool,
 }

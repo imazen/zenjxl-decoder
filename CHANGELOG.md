@@ -11,6 +11,8 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 ### Queued breaking changes
 <!-- Breaking changes that will ship together in the next 0.x minor release.
      Add items here as you discover them. Do NOT ship these piecemeal. -->
+- Removed `allow-unsafe` and `JxlOutputBuffer::new_from_ptr`. Pass an
+  initialized mutable byte slice to `new` or `new_with_stride`.
 - Consider upstream jxl-rs `d7ecec1`'s `set_pixel_format(..) -> Result`,
   which rejects format changes after the first frame header. Not needed for
   safety here: format changes between frames decode correctly

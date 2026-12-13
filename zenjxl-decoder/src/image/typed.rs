@@ -14,51 +14,12 @@ use crate::{
 use super::{ImageDataType, OwnedRawImage, RawImageRect, RawImageRectMut, Rect};
 
 /// Cast a `&[u8]` row to `&[T]`.
-///
-/// With `allow-unsafe`, uses a direct pointer cast (zero overhead). The caller
-/// must uphold the alignment/size invariants established at construction time.
-/// Without `allow-unsafe`, delegates to `bytemuck::cast_slice` which validates
-/// alignment and size on every call.
-#[cfg(feature = "allow-unsafe")]
-#[inline(always)]
-pub(super) fn cast_row<T: ImageDataType>(row: &[u8]) -> &[T] {
-    let new_len = row.len() / std::mem::size_of::<T>();
-    debug_assert!(row.len().is_multiple_of(std::mem::size_of::<T>()));
-    debug_assert!((row.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>()));
-    #[allow(unsafe_code)]
-    // SAFETY: Alignment and size invariants verified at Image/ImageRect construction
-    // (from_raw asserts both data.is_aligned(T::DATA_TYPE_ID.size()) and that the byte
-    // offset is a multiple of the element size, so every row pointer is aligned to
-    // align_of::<T>()).
-    // The underlying buffer is cache-line aligned (64 bytes ≥ align_of::<T>()),
-    // bytes_per_row = width * sizeof(T), bytes_between_rows is a multiple of
-    // CACHE_LINE_BYTE_SIZE.
-    unsafe {
-        std::slice::from_raw_parts(row.as_ptr().cast::<T>(), new_len)
-    }
-}
-
-#[cfg(not(feature = "allow-unsafe"))]
 #[inline(always)]
 pub(super) fn cast_row<T: ImageDataType>(row: &[u8]) -> &[T] {
     bytemuck::cast_slice(row)
 }
 
-/// Cast a `&mut [u8]` row to `&mut [T]`. See [`cast_row`] for safety rationale.
-#[cfg(feature = "allow-unsafe")]
-#[inline(always)]
-pub(super) fn cast_row_mut<T: ImageDataType>(row: &mut [u8]) -> &mut [T] {
-    let new_len = row.len() / std::mem::size_of::<T>();
-    debug_assert!(row.len().is_multiple_of(std::mem::size_of::<T>()));
-    debug_assert!((row.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>()));
-    #[allow(unsafe_code)]
-    // SAFETY: Same invariants as cast_row, plus exclusive (&mut) access.
-    unsafe {
-        std::slice::from_raw_parts_mut(row.as_mut_ptr().cast::<T>(), new_len)
-    }
-}
-
-#[cfg(not(feature = "allow-unsafe"))]
+/// Cast a `&mut [u8]` row to `&mut [T]`.
 #[inline(always)]
 pub(super) fn cast_row_mut<T: ImageDataType>(row: &mut [u8]) -> &mut [T] {
     bytemuck::cast_slice_mut(row)
@@ -112,7 +73,7 @@ impl<T: ImageDataType> Image<T> {
     /// Allocates a zeroed image buffer using fallible allocator-provided zeroing.
     ///
     /// The historical name is retained for compatibility; the buffer is always
-    /// initialized, including with `allow-unsafe`.
+    /// initialized.
     pub fn new_uninit(size: (usize, usize)) -> Result<Image<T>> {
         let s = T::DATA_TYPE_ID.size();
         let img = OwnedRawImage::new_uninit((size.0 * s, size.1))?;
