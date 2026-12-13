@@ -127,9 +127,9 @@ fn exif_box_payload_sizes() {
 }
 
 /// The brotli-compressed (`brob`) halves of the same three files. `brob`
-/// decompression needs the `jpeg` feature, which is what pulls in brotli;
-/// without it those boxes are skipped by design.
-#[cfg(feature = "jpeg")]
+/// decompression needs the `brob` feature (also implied by `jpeg`), which is
+/// what pulls in brotli; without it those boxes are skipped by design.
+#[cfg(feature = "brob")]
 #[test]
 fn exif_brob_box_payload_sizes() {
     for name in [

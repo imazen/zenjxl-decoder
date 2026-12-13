@@ -244,6 +244,27 @@ impl<S: JxlState> JxlDecoder<S> {
         self.inner.take_xmp()
     }
 
+    /// Returns the raw payload of the first recognized `hCdR` HDR content-description
+    /// container box (4, 24, or 28 bytes per ST 2086 / CTA-861), if present.
+    ///
+    /// Note: the `hCdR` box may appear after the codestream in the container.
+    /// To capture trailing boxes, call `process` once more after the last
+    /// frame has been decoded — it drains the remaining container boxes.
+    pub fn hcdr(&self) -> Option<&[u8]> {
+        self.inner.hcdr()
+    }
+
+    /// Takes the raw `hCdR` box payload, leaving `None` in its place.
+    pub fn take_hcdr(&mut self) -> Option<Vec<u8>> {
+        self.inner.take_hcdr()
+    }
+
+    /// Returns `true` if the parsed signature identified an ISOBMFF JPEG XL
+    /// container rather than a bare codestream.
+    pub fn is_container(&self) -> bool {
+        self.inner.is_container()
+    }
+
     /// Rewinds a decoder to the start of the file, allowing past frames to be displayed again.
     pub fn rewind(mut self) -> JxlDecoder<Initialized> {
         self.inner.rewind();
@@ -278,6 +299,27 @@ impl JxlDecoder<Initialized> {
         input: &mut impl JxlBitstreamInput,
     ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
         let inner_result = self.inner.process(input, None)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn process_with_stop(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process_with_stop`], accepting a borrowed [`how_far::Pulse`].
+    pub fn process_with_pulse(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_pulse(input, None, pulse)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
 }
@@ -338,11 +380,44 @@ impl JxlDecoder<WithImageInfo> {
         self.inner.set_pixel_format(pixel_format);
     }
 
+    /// Advances the decoder to the next frame header, or — once
+    /// [`has_more_frames`](Self::has_more_frames) is `false` — drains any
+    /// trailing container boxes (`Exif`, `xml `, `brob`, `jhgm`, `jxli`).
+    ///
+    /// When draining trailing boxes over a chunked [`JxlBitstreamInput`] that
+    /// reports [`is_eof`](JxlBitstreamInput::is_eof)` == false` while more
+    /// bytes can still arrive, `process` returns
+    /// [`ProcessingResult::NeedsMoreInput`] carrying this `WithImageInfo`
+    /// decoder so the caller can feed subsequent chunks until EOF (at which
+    /// point `process` returns [`ProcessingResult::Complete`]). Bare
+    /// codestreams and size-0 `jxlc` boxes complete immediately without waiting
+    /// for EOF.
     pub fn process(
         mut self,
         input: &mut impl JxlBitstreamInput,
     ) -> Result<ProcessingResult<JxlDecoder<WithFrameInfo>, Self>> {
         let inner_result = self.inner.process(input, None)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn process_with_stop(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithFrameInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process_with_stop`], accepting a borrowed [`how_far::Pulse`].
+    pub fn process_with_pulse(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ProcessingResult<JxlDecoder<WithFrameInfo>, Self>> {
+        let inner_result = self.inner.process_with_pulse(input, None, pulse)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
 
@@ -357,6 +432,16 @@ impl JxlDecoder<WithImageInfo> {
     /// Note: see `process` for alignment requirements for the buffer data.
     pub fn flush_pixels(&mut self, buffers: &mut [JxlOutputBuffer<'_>]) -> Result<bool> {
         self.inner.flush_pixels(buffers)
+    }
+
+    /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn flush_pixels_with_stop(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        stop: &dyn enough::Stop,
+    ) -> Result<bool> {
+        self.inner.flush_pixels_with_stop(buffers, stop)
     }
 
     pub fn has_more_frames(&self) -> bool {
@@ -461,8 +546,25 @@ impl JxlDecoder<WithFrameInfo> {
         Ok(self.map_inner_processing_result(inner_result))
     }
 
+    /// Like [`Self::skip_frame`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn skip_frame_with_stop(
+        mut self,
+        input: &mut impl JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
     pub fn frame_header(&self) -> JxlFrameHeader {
         self.inner.frame_header().unwrap()
+    }
+
+    /// Returns `(total_group_passes, is_last_frame)` for this frame, matching
+    /// the unit count reported via [`Self::process_with_pulse`].
+    pub fn frame_work_units(&self) -> (u64, bool) {
+        self.inner.current_frame_work_units().unwrap()
     }
 
     /// Local source extent and per-channel blend facts, independently of the
@@ -500,6 +602,16 @@ impl JxlDecoder<WithFrameInfo> {
         self.inner.flush_pixels(buffers)
     }
 
+    /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn flush_pixels_with_stop(
+        &mut self,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        stop: &dyn enough::Stop,
+    ) -> Result<bool> {
+        self.inner.flush_pixels_with_stop(buffers, stop)
+    }
+
     /// Guarantees to populate exactly the appropriate part of the buffers.
     /// Wants one buffer for each non-ignored pixel type, i.e. color channels and each extra channel.
     ///
@@ -513,6 +625,34 @@ impl JxlDecoder<WithFrameInfo> {
         buffers: &mut [JxlOutputBuffer<'_>],
     ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
         let inner_result = self.inner.process(input, Some(buffers))?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process`], while also polling a borrowed per-call
+    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    pub fn process_with_stop<In: JxlBitstreamInput>(
+        mut self,
+        input: &mut In,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        stop: &dyn enough::Stop,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_stop(input, Some(buffers), stop)?;
+        Ok(self.map_inner_processing_result(inner_result))
+    }
+
+    /// Like [`Self::process_with_stop`], while also reporting real completed
+    /// `(group, pass)` decode work to `pulse` when `pulse.may_report()` is
+    /// `true`.
+    ///
+    /// Each decoded HF `(group, pass)` advances `pulse` by `1`, matching
+    /// [`Self::frame_work_units`]. The caller retains ownership of `pulse`.
+    pub fn process_with_pulse<In: JxlBitstreamInput>(
+        mut self,
+        input: &mut In,
+        buffers: &mut [JxlOutputBuffer<'_>],
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
+        let inner_result = self.inner.process_with_pulse(input, Some(buffers), pulse)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
 }

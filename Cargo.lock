@@ -2407,6 +2407,7 @@ dependencies = [
  "codec-corpus",
  "criterion",
  "enough",
+ "how-far",
  "lcms",
  "magetypes",
  "num-derive",

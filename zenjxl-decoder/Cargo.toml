@@ -32,6 +32,7 @@ bytemuck = { version = "1.25.2", features = ["derive", "extern_crate_alloc"] }
 atomic_refcell = "0.1.14"
 smallvec = "1.16.6"
 enough = { version = "0.4.5", features = ["std"] }
+how-far = "0.1.0"
 brotli = { version = "9.1.5", default-features = false, features = ["std"], optional = true }
 paste = { package = "pastey", version = "0.2.3" }
 
@@ -73,7 +74,8 @@ avx512 = ["jxl_simd/avx512"]
 neon = ["jxl_simd/neon"]
 wasm128 = ["jxl_simd/wasm128"]
 cms = ["dep:lcms"]
-jpeg = ["dep:brotli"]
+brob = ["dep:brotli"]
+jpeg = ["brob"]
 allow-unsafe = []
 # Dev-only: re-exports the pub(crate) transform kernels so benches/kernel_tiers.rs
 # can instantiate them against each SIMD descriptor. Never enable in a published

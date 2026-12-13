@@ -345,6 +345,13 @@ pub enum Error {
     /// The requested raw layer representation is not yet qualified.
     #[error("Uncoalesced JPEG XL output requires {0}")]
     UncoalescedOutputRequirement(&'static str),
+    /// `flush_pixels` or `recover_partial_image` was requested while
+    /// `parallel_streaming_batches` is enabled (or after the current frame
+    /// already locked into batched parallel streaming).
+    #[error(
+        "Parallel streaming batches cannot be combined with flush_pixels or recover_partial_image"
+    )]
+    ParallelStreamingFlushUnsupported,
 }
 
 /// A coarse, best-effort classification of an [`Error`](enum@crate::api::Error), for operational
@@ -436,7 +443,8 @@ impl Error {
             Error::ProgressiveRejected
             | Error::InvalidRenderingIntent
             | Error::UncoalescedOutputUnsupported
-            | Error::UncoalescedOutputRequirement(_) => ErrorClass::Unsupported,
+            | Error::UncoalescedOutputRequirement(_)
+            | Error::ParallelStreamingFlushUnsupported => ErrorClass::Unsupported,
 
             // Internal invariant violations — most likely a decoder bug. Includes
             // failures while *synthesising* an output ICC profile.
@@ -469,6 +477,18 @@ impl From<enough::StopReason> for Error {
             enough::StopReason::Cancelled => Error::Cancelled,
             reason => Error::Stopped { reason },
         }
+    }
+}
+
+/// Checks a cooperative cancellation token and preserves the exact
+/// [`enough::StopReason`] (`Cancelled`, `TimedOut`, etc.) together with the
+/// caller's `whereat` source location.
+#[track_caller]
+#[inline]
+pub(crate) fn check_stop(stop: &dyn enough::Stop) -> Result<()> {
+    match stop.check() {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(whereat::at!(Error::from(reason))),
     }
 }
 
@@ -517,7 +537,11 @@ mod tests {
             Error::SeekBeforeImageInfo.kind(),
             ErrorClass::OutputConfiguration
         );
-        assert_eq!(Error::ProgressiveRejected.kind(), ErrorClass::Unsupported,);
+        assert_eq!(Error::ProgressiveRejected.kind(), ErrorClass::Unsupported);
+        assert_eq!(
+            Error::ParallelStreamingFlushUnsupported.kind(),
+            ErrorClass::Unsupported,
+        );
         assert_eq!(Error::ArithmeticOverflow.kind(), ErrorClass::Internal);
         // Malformed-bitstream variants fall into the default class.
         assert_eq!(Error::InvalidSignature.kind(), ErrorClass::InvalidBitstream);

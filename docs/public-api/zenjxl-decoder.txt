@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 739 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 113 lines (125 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 764 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 120 lines (132 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -15,9 +15,9 @@
 #   pub consts/statics                          4
 #   pub macros                                  1
 #   free functions                             10
-#   inherent methods                          212
-#   struct fields                             152
-#   enum variants                             229
+#   inherent methods                          235
+#   struct fields                             153
+#   enum variants                             230
 #   re-exports                                  3
 #   trait roster entries (type × trait)       182
 #   auto-trait-complete types                  42
@@ -25,9 +25,9 @@
 #
 # per-module pub lines:
 #   (root)                            9
-#   api                             663
+#   api                             688
 
-## items (668 lines)
+## items (693 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -76,7 +76,7 @@ pub api::Error::FloatNaNOrInf
 pub api::Error::HFBlockOutOfBounds
 pub api::Error::HfQuantFactorTooSmall(f32)
 pub api::Error::ICCOutputNoCMS
-pub api::Error::IOError(core::io::error::Error)
+pub api::Error::IOError(std::io::error::Error)
 pub api::Error::IccEndOfStream
 pub api::Error::IccInvalidTagString(alloc::string::String)
 pub api::Error::IccInvalidWhitePoint(f32, f32, alloc::string::String)
@@ -163,6 +163,7 @@ pub api::Error::NotGrayscale
 pub api::Error::NumPassesTooLarge(u32, u32)
 pub api::Error::OutOfBounds(usize)
 pub api::Error::OutOfMemory(alloc::collections::TryReserveError)
+pub api::Error::ParallelStreamingFlushUnsupported
 pub api::Error::PassesDownsampleNonDecreasing
 pub api::Error::PassesLastPassNonIncreasing
 pub api::Error::PassesLastPassTooLarge
@@ -437,13 +438,20 @@ pub api::JxlBasicInfo::uses_original_profile: bool
 pub struct api::JxlDecoder<State: api::states::JxlState>
 pub fn api::JxlDecoder<api::states::Initialized>::new(api::JxlDecoderOptions) -> Self
 pub fn api::JxlDecoder<api::states::Initialized>::process(self, &mut impl api::JxlBitstreamInput) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::Initialized>::process_with_pulse(self, &mut impl api::JxlBitstreamInput, &dyn how_far::pulse::Pulse) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::Initialized>::process_with_stop(self, &mut impl api::JxlBitstreamInput, &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::flush_pixels(&mut self, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<bool>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::flush_pixels_with_stop(&mut self, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<bool>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::frame_header(&self) -> api::JxlFrameHeader
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::frame_layer_info(&self) -> api::Result<api::JxlLayerInfo>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::frame_timecode(&self) -> core::option::Option<u32>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::frame_work_units(&self) -> (u64, bool)
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::num_completed_passes(&self) -> usize
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::process<In: api::JxlBitstreamInput>(self, &mut In, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::process_with_pulse<In: api::JxlBitstreamInput>(self, &mut In, &mut [api::JxlOutputBuffer<'_>], &dyn how_far::pulse::Pulse) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::process_with_stop<In: api::JxlBitstreamInput>(self, &mut In, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithFrameInfo>::skip_frame(self, &mut impl api::JxlBitstreamInput) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithFrameInfo>::skip_frame_with_stop(self, &mut impl api::JxlBitstreamInput, &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::basic_info(&self) -> &api::JxlBasicInfo
 pub fn api::JxlDecoder<api::states::WithImageInfo>::codestream_length(&self) -> core::option::Option<u64>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::current_pixel_format(&self) -> &api::JxlPixelFormat
@@ -451,9 +459,12 @@ pub fn api::JxlDecoder<api::states::WithImageInfo>::embedded_color_profile(&self
 pub fn api::JxlDecoder<api::states::WithImageInfo>::extra_channel_details(&self, usize) -> core::option::Option<api::JxlExtraChannelDetails>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::file_length(&self) -> core::option::Option<u64>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::flush_pixels(&mut self, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<bool>
+pub fn api::JxlDecoder<api::states::WithImageInfo>::flush_pixels_with_stop(&mut self, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<bool>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::has_more_frames(&self) -> bool
 pub fn api::JxlDecoder<api::states::WithImageInfo>::output_color_profile(&self) -> &api::JxlColorProfile
 pub fn api::JxlDecoder<api::states::WithImageInfo>::process(self, &mut impl api::JxlBitstreamInput) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithFrameInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithImageInfo>::process_with_pulse(self, &mut impl api::JxlBitstreamInput, &dyn how_far::pulse::Pulse) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithFrameInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithImageInfo>::process_with_stop(self, &mut impl api::JxlBitstreamInput, &dyn enough::Stop) -> api::Result<api::ProcessingResult<api::JxlDecoder<api::states::WithFrameInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::set_output_color_profile(&mut self, api::JxlColorProfile) -> api::Result<()>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::set_pixel_format(&mut self, api::JxlPixelFormat)
 pub fn api::JxlDecoder<api::states::WithImageInfo>::start_new_frame(&mut self, api::VisibleFrameSeekTarget)
@@ -462,16 +473,20 @@ pub fn api::JxlDecoder<S>::codestream_ended(&self) -> bool
 pub fn api::JxlDecoder<S>::exif(&self) -> core::option::Option<&[u8]>
 pub fn api::JxlDecoder<S>::frame_index(&self) -> core::option::Option<&api::FrameIndexBox>
 pub fn api::JxlDecoder<S>::gain_map(&self) -> core::option::Option<&api::GainMapBundle>
+pub fn api::JxlDecoder<S>::hcdr(&self) -> core::option::Option<&[u8]>
+pub fn api::JxlDecoder<S>::is_container(&self) -> bool
 pub fn api::JxlDecoder<S>::rewind(self) -> api::JxlDecoder<api::states::Initialized>
 pub fn api::JxlDecoder<S>::scanned_frames(&self) -> &[api::VisibleFrameInfo]
 pub fn api::JxlDecoder<S>::take_exif(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoder<S>::take_gain_map(&mut self) -> core::option::Option<api::GainMapBundle>
+pub fn api::JxlDecoder<S>::take_hcdr(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoder<S>::take_xmp(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoder<S>::vardct_quantizer(&self) -> core::option::Option<api::VardctQuantizer>
 pub fn api::JxlDecoder<S>::xmp(&self) -> core::option::Option<&[u8]>
 pub struct api::JxlDecoderInner
 pub fn api::JxlDecoderInner::basic_info(&self) -> core::option::Option<&api::JxlBasicInfo>
 pub fn api::JxlDecoderInner::codestream_length(&self) -> core::option::Option<u64>
+pub fn api::JxlDecoderInner::current_frame_work_units(&self) -> core::option::Option<(u64, bool)>
 pub fn api::JxlDecoderInner::current_pixel_format(&self) -> core::option::Option<&api::JxlPixelFormat>
 pub fn api::JxlDecoderInner::embedded_color_profile(&self) -> core::option::Option<&api::JxlColorProfile>
 pub fn api::JxlDecoderInner::exif(&self) -> core::option::Option<&[u8]>
@@ -483,6 +498,8 @@ pub fn api::JxlDecoderInner::frame_layer_info(&self) -> api::Result<core::option
 pub fn api::JxlDecoderInner::frame_timecode(&self) -> core::option::Option<u32>
 pub fn api::JxlDecoderInner::gain_map(&self) -> core::option::Option<&api::GainMapBundle>
 pub fn api::JxlDecoderInner::has_more_frames(&self) -> bool
+pub fn api::JxlDecoderInner::hcdr(&self) -> core::option::Option<&[u8]>
+pub fn api::JxlDecoderInner::is_container(&self) -> bool
 pub fn api::JxlDecoderInner::new(api::JxlDecoderOptions) -> Self
 pub fn api::JxlDecoderInner::num_completed_passes(&self) -> core::option::Option<usize>
 pub fn api::JxlDecoderInner::output_color_profile(&self) -> core::option::Option<&api::JxlColorProfile>
@@ -490,15 +507,20 @@ pub fn api::JxlDecoderInner::reset(&mut self)
 pub fn api::JxlDecoderInner::rewind(&mut self) -> bool
 pub fn api::JxlDecoderInner::scanned_frames(&self) -> &[api::VisibleFrameInfo]
 pub fn api::JxlDecoderInner::set_output_color_profile(&mut self, api::JxlColorProfile) -> api::Result<()>
+pub fn api::JxlDecoderInner::set_parallel_streaming_batches(&mut self, bool)
 pub fn api::JxlDecoderInner::set_pixel_format(&mut self, api::JxlPixelFormat)
 pub fn api::JxlDecoderInner::start_new_frame(&mut self, api::VisibleFrameSeekTarget) -> api::Result<()>
 pub fn api::JxlDecoderInner::take_exif(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoderInner::take_gain_map(&mut self) -> core::option::Option<api::GainMapBundle>
+pub fn api::JxlDecoderInner::take_hcdr(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoderInner::take_xmp(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoderInner::vardct_quantizer(&self) -> core::option::Option<api::VardctQuantizer>
 pub fn api::JxlDecoderInner::xmp(&self) -> core::option::Option<&[u8]>
 pub fn api::JxlDecoderInner::flush_pixels(&mut self, &mut [api::JxlOutputBuffer<'_>]) -> api::Result<bool>
+pub fn api::JxlDecoderInner::flush_pixels_with_stop(&mut self, &mut [api::JxlOutputBuffer<'_>], &dyn enough::Stop) -> api::Result<bool>
 pub fn api::JxlDecoderInner::process(&mut self, &mut dyn api::JxlBitstreamInput, core::option::Option<&mut [api::JxlOutputBuffer<'_>]>) -> api::Result<api::ProcessingResult<(), ()>>
+pub fn api::JxlDecoderInner::process_with_pulse(&mut self, &mut dyn api::JxlBitstreamInput, core::option::Option<&mut [api::JxlOutputBuffer<'_>]>, &dyn how_far::pulse::Pulse) -> api::Result<api::ProcessingResult<(), ()>>
+pub fn api::JxlDecoderInner::process_with_stop(&mut self, &mut dyn api::JxlBitstreamInput, core::option::Option<&mut [api::JxlOutputBuffer<'_>]>, &dyn enough::Stop) -> api::Result<api::ProcessingResult<(), ()>>
 #[non_exhaustive] pub struct api::JxlDecoderLimits
 pub api::JxlDecoderLimits::max_codestream_level: api::JxlCodestreamLevel
 pub api::JxlDecoderLimits::max_extra_channels: core::option::Option<usize>
@@ -531,13 +553,14 @@ pub api::JxlDecoderOptions::dither_u8: bool
 pub api::JxlDecoderOptions::high_precision: bool
 pub api::JxlDecoderOptions::limits: api::JxlDecoderLimits
 pub api::JxlDecoderOptions::parallel: bool
+pub api::JxlDecoderOptions::parallel_streaming_batches: bool
 pub api::JxlDecoderOptions::premultiply_output: bool
 pub api::JxlDecoderOptions::recover_partial_image: bool
 pub api::JxlDecoderOptions::reject_progressive: bool
 pub api::JxlDecoderOptions::render_spot_colors: bool
 pub api::JxlDecoderOptions::scan_frames_only: bool
 pub api::JxlDecoderOptions::skip_preview: bool
-pub api::JxlDecoderOptions::stop: alloc::rcs::arc::Arc<dyn enough::Stop>
+pub api::JxlDecoderOptions::stop: alloc::sync::Arc<dyn enough::Stop>
 pub fn api::JxlDecoderOptions::with_adjust_orientation(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_cms(self, alloc::boxed::Box<dyn api::JxlCms>) -> Self
 pub fn api::JxlDecoderOptions::with_coalescing(self, bool) -> Self
@@ -546,13 +569,14 @@ pub fn api::JxlDecoderOptions::with_dither_u8(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_high_precision(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_limits(self, api::JxlDecoderLimits) -> Self
 pub fn api::JxlDecoderOptions::with_parallel(self, bool) -> Self
+pub fn api::JxlDecoderOptions::with_parallel_streaming_batches(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_premultiply_output(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_recover_partial_image(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_reject_progressive(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_render_spot_colors(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_scan_frames_only(self, bool) -> Self
 pub fn api::JxlDecoderOptions::with_skip_preview(self, bool) -> Self
-pub fn api::JxlDecoderOptions::with_stop(self, alloc::rcs::arc::Arc<dyn enough::Stop>) -> Self
+pub fn api::JxlDecoderOptions::with_stop(self, alloc::sync::Arc<dyn enough::Stop>) -> Self
 pub struct api::JxlExtraChannel
 pub api::JxlExtraChannel::alpha_associated: bool
 pub api::JxlExtraChannel::bits_per_sample: u32
@@ -681,9 +705,10 @@ pub const api::ImageDataType::DATA_TYPE_ID: api::DataTypeTag
 pub fn api::ImageDataType::from_f64(f64) -> Self
 pub fn api::ImageDataType::to_f64(self) -> f64
 pub trait api::JxlBitstreamInput
-pub fn api::JxlBitstreamInput::available_bytes(&mut self) -> core::result::Result<usize, core::io::error::Error>
-pub fn api::JxlBitstreamInput::read(&mut self, &mut [core::io::io_slice::IoSliceMut<'_>]) -> core::result::Result<usize, core::io::error::Error>
-pub fn api::JxlBitstreamInput::skip(&mut self, usize) -> core::result::Result<usize, core::io::error::Error>
+pub fn api::JxlBitstreamInput::available_bytes(&mut self) -> core::result::Result<usize, std::io::error::Error>
+pub fn api::JxlBitstreamInput::is_eof(&self) -> bool
+pub fn api::JxlBitstreamInput::read(&mut self, &mut [core::io::io_slice::IoSliceMut<'_>]) -> core::result::Result<usize, std::io::error::Error>
+pub fn api::JxlBitstreamInput::skip(&mut self, usize) -> core::result::Result<usize, std::io::error::Error>
 pub trait api::JxlCms: core::marker::Send
 pub fn api::JxlCms::initialize_transforms(&self, usize, usize, api::JxlColorProfile, api::JxlColorProfile, f32) -> api::Result<(usize, alloc::vec::Vec<alloc::boxed::Box<(dyn api::JxlCmsTransformer + core::marker::Send + core::marker::Sync)>>)>
 pub trait api::JxlCmsTransformer
@@ -701,10 +726,9 @@ pub fn read_header_with(&[u8], api::JxlDecoderLimits) -> api::Result<api::JxlIma
 ## trait impls (60 types)
 
 &[u8]: api::JxlBitstreamInput
-alloc::io::buffered::bufreader::BufReader<R>: api::JxlBitstreamInput
 api::DataTypeTag: Clone, Copy, Debug, Eq, PartialEq
 api::Endianness: Clone, Copy, Debug, Eq, PartialEq
-api::Error: Debug, Display, Error, From<alloc::collections::TryReserveError>, From<core::io::error::Error>, From<enough::reason::StopReason>
+api::Error: Debug, Display, Error, From<alloc::collections::TryReserveError>, From<enough::reason::StopReason>, From<std::io::error::Error>
 api::ErrorClass: Clone, Copy, Debug, Eq, Hash, PartialEq
 api::ExtraChannel: Clone, Copy, Debug, Eq, PartialEq, num_traits::cast::FromPrimitive
 api::FrameIndexBox: Clone, Debug, Eq, PartialEq
@@ -757,6 +781,7 @@ f64: api::ImageDataType
 i16: api::ImageDataType
 i32: api::ImageDataType
 i8: api::ImageDataType
+std::io::buffered::bufreader::BufReader<R>: api::JxlBitstreamInput
 u16: api::ImageDataType
 u32: api::ImageDataType
 u8: api::ImageDataType
@@ -765,10 +790,10 @@ u8: api::ImageDataType
 
 42 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 api::Error: !RefUnwindSafe !UnwindSafe
-api::Image<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-api::ImageRect<'a, T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-api::ImageRectMut<'a, T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-api::JxlDecoder<State>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+api::Image<T>: !RefUnwindSafe !Unpin !UnwindSafe
+api::ImageRect<'a, T>: !RefUnwindSafe !Unpin !UnwindSafe
+api::ImageRectMut<'a, T>: !RefUnwindSafe !Unpin !UnwindSafe
+api::JxlDecoder<State>: !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 api::JxlDecoderInner: !Freeze !RefUnwindSafe !Sync !UnwindSafe
 api::JxlDecoderOptions: !RefUnwindSafe !Sync !UnwindSafe
 api::JxlOutputBuffer<'a>: !UnwindSafe

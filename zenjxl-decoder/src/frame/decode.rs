@@ -294,6 +294,9 @@ impl Frame {
             raw_layer_data,
             lf_frame_data,
             was_flushed_once: false,
+            #[cfg(feature = "threads")]
+            had_parallel_partial_batch: false,
+            parallel_streaming_locked: false,
             parallel_full_frame: None,
             vardct_buffers: None,
             #[cfg(feature = "jpeg")]
@@ -345,9 +348,9 @@ impl Frame {
     }
 
     #[instrument(level = "debug", skip_all)]
-    pub fn decode_lf_global(&mut self, br: &mut BitReader) -> Result<()> {
+    pub fn decode_lf_global(&mut self, br: &mut BitReader, stop: &dyn enough::Stop) -> Result<()> {
         // Check for cancellation at start of major decode step
-        self.decoder_state.check_cancelled()?;
+        crate::error::check_stop(stop)?;
         debug!(section_size = br.total_bits_available());
         assert!(self.lf_global.is_none());
         trace!(pos = br.total_bits_read());
@@ -437,6 +440,7 @@ impl Frame {
             None
         };
 
+        crate::error::check_stop(stop)?;
         let modular_global = FullModularImage::read(
             &self.header,
             &self.decoder_state.file_header.image_metadata,
@@ -471,10 +475,14 @@ impl Frame {
         Some((qp.global_scale, qp.quant_lf))
     }
 
-    #[instrument(level = "debug", skip(self, br))]
-    pub fn decode_lf_group(&mut self, group: usize, br: &mut BitReader) -> Result<()> {
-        let stop: &dyn enough::Stop = &*self.decoder_state.stop;
-        stop.check().map_err(Error::from)?;
+    #[instrument(level = "debug", skip(self, br, stop))]
+    pub fn decode_lf_group(
+        &mut self,
+        group: usize,
+        br: &mut BitReader,
+        stop: &dyn enough::Stop,
+    ) -> Result<()> {
+        crate::error::check_stop(stop)?;
         debug!(section_size = br.total_bits_available());
         let lf_global = self.lf_global.as_mut().unwrap();
         if self.header.encoding == Encoding::VarDCT && !self.header.has_lf_frame() {
@@ -526,6 +534,7 @@ impl Frame {
     pub fn decode_lf_groups_modular_parallel(
         &self,
         sections: Vec<(usize, Vec<u8>, usize)>,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
         use rayon::prelude::*;
 
@@ -535,10 +544,9 @@ impl Frame {
         let modular = &lf_global.modular_global;
         let tree = &lf_global.tree;
         let header = &self.header;
-        let stop: &dyn enough::Stop = &*self.decoder_state.stop;
         let tracker = &self.decoder_state.memory_tracker;
         sections.into_par_iter().try_for_each(|(group, data, len)| {
-            stop.check().map_err(Error::from)?;
+            crate::error::check_stop(stop)?;
             let mut br = BitReader::new_padded(&data, len)?;
             modular.read_stream(
                 ModularStreamId::ModularLF(group),
@@ -559,6 +567,7 @@ impl Frame {
     pub fn decode_lf_groups_vardct_parallel(
         &mut self,
         sections: Vec<(usize, Vec<u8>, usize)>,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
         use rayon::prelude::*;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -575,7 +584,6 @@ impl Frame {
         let lf_quant = &lf_global.lf_quant;
         let bctx = lf_global.block_context_map.as_ref().unwrap();
         let modular = &lf_global.modular_global;
-        let stop: &dyn enough::Stop = &*self.decoder_state.stop;
         let memory_tracker = &self.decoder_state.memory_tracker;
         let limits = modular.transform_limits();
         let has_lf_frame = header.has_lf_frame();
@@ -599,7 +607,7 @@ impl Frame {
         let results: Vec<LfGroupOutput> = sections
             .into_par_iter()
             .map(|(group, data, len)| -> Result<LfGroupOutput> {
-                stop.check().map_err(Error::from)?;
+                crate::error::check_stop(stop)?;
                 let mut br = BitReader::new_padded(&data, len)?;
                 let r = header.lf_group_rect(group);
 
@@ -801,9 +809,9 @@ impl Frame {
     }
 
     #[instrument(level = "debug", skip_all)]
-    pub fn decode_hf_global(&mut self, br: &mut BitReader) -> Result<()> {
+    pub fn decode_hf_global(&mut self, br: &mut BitReader, stop: &dyn enough::Stop) -> Result<()> {
         // Check for cancellation at start of major decode step
-        self.decoder_state.check_cancelled()?;
+        crate::error::check_stop(stop)?;
         debug!(section_size = br.total_bits_available());
         if self.header.encoding == Encoding::Modular {
             return Ok(());
@@ -825,6 +833,7 @@ impl Frame {
         let mut passes: Vec<PassState> = vec![];
         #[allow(unused_variables)]
         for i in 0..self.header.passes.num_passes as usize {
+            crate::error::check_stop(stop)?;
             let used_orders = match br.read(2)? {
                 0 => 0x5f,
                 1 => 0x13,
@@ -912,6 +921,7 @@ impl Frame {
         lf_sections: Vec<(usize, Vec<u8>, usize)>,
         hf_data: Vec<u8>,
         hf_len: usize,
+        stop: &dyn enough::Stop,
     ) -> Result<()> {
         use rayon::prelude::*;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -939,7 +949,6 @@ impl Frame {
         let lf_quant = &lf_global_ref.lf_quant;
         let bctx = lf_global_ref.block_context_map.as_ref().unwrap();
         let modular = &lf_global_ref.modular_global;
-        let stop: &dyn enough::Stop = &*decoder_state.stop;
         let memory_tracker_ref = &decoder_state.memory_tracker;
         let limits = modular.transform_limits();
         let has_lf_frame = header.has_lf_frame();
@@ -971,7 +980,7 @@ impl Frame {
                 let results: Vec<LfGroupOutput> = lf_sections
                     .into_par_iter()
                     .map(|(group, data, len)| -> Result<LfGroupOutput> {
-                        stop.check().map_err(Error::from)?;
+                        crate::error::check_stop(stop)?;
                         let mut br = BitReader::new_padded(&data, len)?;
                         let r = header.lf_group_rect(group);
 
@@ -1108,7 +1117,7 @@ impl Frame {
             },
             || -> Result<(HfGlobalOutput, std::time::Duration)> {
                 let hf_start = crate::util::clock::Instant::now();
-                decoder_state.check_cancelled()?;
+                crate::error::check_stop(stop)?;
                 let mut br = BitReader::new_padded(&hf_data, hf_len)?;
                 let dequant_matrices =
                     DequantMatrices::decode(header, lf_global_ref, &mut br, memory_tracker_ref)?;
@@ -1117,6 +1126,7 @@ impl Frame {
                 let num_ac = bctx.num_ac_contexts();
                 let mut passes: Vec<PassState> = vec![];
                 for _ in 0..header.passes.num_passes as usize {
+                    crate::error::check_stop(stop)?;
                     let used_orders = match br.read(2)? {
                         0 => 0x5f,
                         1 => 0x13,
@@ -1370,16 +1380,17 @@ impl Frame {
     }
 
     // Returns `true` if VarDCT and noise data were effectively rendered.
-    #[instrument(level = "debug", skip(self, passes, buffer_splitter))]
+    #[instrument(level = "debug", skip(self, passes, buffer_splitter, stop, report))]
     pub fn decode_hf_group(
         &mut self,
         group: usize,
         passes: &mut [(usize, BitReader)],
         buffer_splitter: &mut BufferSplitter,
         force_render: bool,
+        stop: &dyn enough::Stop,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<bool> {
-        let stop: &dyn enough::Stop = &*self.decoder_state.stop;
-        stop.check().map_err(Error::from)?;
+        crate::error::check_stop(stop)?;
         if passes.is_empty() {
             assert!(force_render);
         }
@@ -1503,6 +1514,11 @@ impl Frame {
                     &self.decoder_state.memory_tracker,
                 )?;
             }
+        }
+        if let Some(r) = report
+            && !passes.is_empty()
+        {
+            r.advance(passes.len() as u64);
         }
         Ok(do_render)
     }

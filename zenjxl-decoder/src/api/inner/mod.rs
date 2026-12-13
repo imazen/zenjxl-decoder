@@ -28,6 +28,9 @@ pub struct JxlDecoderInner {
     options: JxlDecoderOptions,
     box_parser: BoxParser,
     codestream_parser: CodestreamParser,
+    /// Terminal stop reason once cooperative cancellation or timeout trips
+    /// during processing; cleared only by `reset()` or `rewind()`.
+    stopped: Option<enough::StopReason>,
     /// Set when a jbrd box was present but its JPEG serialization failed
     /// (see `jpeg_reconstruction_error`).
     #[cfg(feature = "jpeg")]
@@ -41,6 +44,7 @@ impl JxlDecoderInner {
             options,
             box_parser: BoxParser::new(),
             codestream_parser: CodestreamParser::new(),
+            stopped: None,
             #[cfg(feature = "jpeg")]
             jpeg_reconstruction_error: None,
         }
@@ -152,6 +156,19 @@ impl JxlDecoderInner {
         })
     }
 
+    /// Enable or disable batched parallel HF decoding for streaming input when
+    /// `parallel` is active and intermediate `flush_pixels` previews are not used.
+    ///
+    /// Once a frame has processed its first partial parallel batch, disabling
+    /// this flag mid-frame does not unlock `flush_pixels` for that frame
+    /// (`flush_pixels` continues to return
+    /// [`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
+    /// until the frame completes, while subsequent `process` calls finish with
+    /// exact final pixels).
+    pub fn set_parallel_streaming_batches(&mut self, v: bool) {
+        self.options.parallel_streaming_batches = v;
+    }
+
     /// Retrieves the current output color profile, if available.
     pub fn output_color_profile(&self) -> Option<&JxlColorProfile> {
         self.codestream_parser.output_color_profile.as_ref()
@@ -215,6 +232,18 @@ impl JxlDecoderInner {
         })
     }
 
+    /// Returns `(total_group_passes, is_last_frame)` for the current frame,
+    /// matching the unit count reported via [`Self::process_with_pulse`].
+    ///
+    /// Each decoded `(group, pass)` advances the caller's [`how_far::Pulse`] by
+    /// `1`, so `total_group_passes = num_groups * num_passes`. Returns `None`
+    /// when no frame header is currently active.
+    pub fn current_frame_work_units(&self) -> Option<(u64, bool)> {
+        let header = self.codestream_parser.frame.as_ref()?.header();
+        let units = (header.num_groups() as u64).saturating_mul(header.passes.num_passes as u64);
+        Some((units, header.is_last))
+    }
+
     /// Source layer facts for the current regular/presentation frame.
     /// Internal LF and reference-only frames return `None`.
     pub fn frame_layer_info(&self) -> Result<Option<crate::api::JxlLayerInfo>> {
@@ -276,6 +305,7 @@ impl JxlDecoderInner {
     pub fn reset(&mut self) {
         self.box_parser = BoxParser::new();
         self.codestream_parser = CodestreamParser::new();
+        self.stopped = None;
     }
 
     /// Visible frames discovered so far (see
@@ -292,6 +322,9 @@ impl JxlDecoderInner {
     /// Errors with [`Error::SeekBeforeImageInfo`] if the image header has
     /// not been parsed yet (or the decoder was `reset`/`rewind`-ed since).
     pub fn start_new_frame(&mut self, target: VisibleFrameSeekTarget) -> Result<()> {
+        if let Some(reason) = self.stopped {
+            return Err(at!(Error::from(reason)));
+        }
         if !self.options.coalescing {
             return Err(at!(Error::UncoalescedOutputRequirement(
                 "sequential layer decoding; visible-frame seeks select presentations"
@@ -318,6 +351,7 @@ impl JxlDecoderInner {
     /// Returns `true` if pixel_format was preserved, `false` if none was set.
     pub fn rewind(&mut self) -> bool {
         self.box_parser = BoxParser::new();
+        self.stopped = None;
         self.codestream_parser.rewind().is_some()
     }
 
@@ -445,6 +479,26 @@ impl JxlDecoderInner {
     /// Takes the XMP data, leaving `None` in its place.
     pub fn take_xmp(&mut self) -> Option<Vec<u8>> {
         self.box_parser.xmp.take()
+    }
+
+    /// Returns the raw payload of the first recognized `hCdR` HDR content-description
+    /// container box (4, 24, or 28 bytes per ST 2086 / CTA-861), if present.
+    ///
+    /// Returns `None` for bare codestreams, files without a recognized `hCdR`
+    /// box, or boxes whose payload length is not 4, 24, or 28 bytes.
+    pub fn hcdr(&self) -> Option<&[u8]> {
+        self.box_parser.hcdr.as_deref()
+    }
+
+    /// Takes the raw `hCdR` box payload, leaving `None` in its place.
+    pub fn take_hcdr(&mut self) -> Option<Vec<u8>> {
+        self.box_parser.hcdr.take()
+    }
+
+    /// Returns `true` if the parsed signature identified an ISOBMFF JPEG XL
+    /// container rather than a bare codestream.
+    pub fn is_container(&self) -> bool {
+        self.box_parser.is_container
     }
 
     #[cfg(test)]

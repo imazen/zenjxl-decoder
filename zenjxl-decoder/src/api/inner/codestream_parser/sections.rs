@@ -56,7 +56,10 @@ impl CodestreamParser {
         decode_options: &JxlDecoderOptions,
         output_buffers: &mut Option<&mut [JxlOutputBuffer<'_>]>,
         do_flush: bool,
+        stop: &dyn enough::Stop,
+        report: Option<&dyn how_far::Report>,
     ) -> Result<Option<usize>> {
+        crate::error::check_stop(stop)?;
         let frame = self.frame.as_mut().unwrap();
 
         let output_profile = self
@@ -111,10 +114,10 @@ impl CodestreamParser {
                 };
                 assert!(self.sections.is_empty());
                 let mut br = BitReader::new_padded(&sec.data, sec.len)?;
-                frame.decode_lf_global(&mut br)?;
+                frame.decode_lf_global(&mut br, stop)?;
                 capture_first_vardct_quantizer(&mut self.first_vardct_quantizer, frame);
-                frame.decode_lf_group(0, &mut br)?;
-                frame.decode_hf_global(&mut br)?;
+                frame.decode_lf_group(0, &mut br, stop)?;
+                frame.decode_hf_global(&mut br, stop)?;
                 frame.prepare_render_pipeline(
                     self.pixel_format.as_ref().unwrap(),
                     decode_options.cms.as_deref(),
@@ -122,14 +125,23 @@ impl CodestreamParser {
                         .as_ref()
                         .expect("embedded_color_profile should be set before pipeline preparation"),
                     output_profile,
+                    stop,
                 )?;
-                frame.finalize_lf()?;
+                frame.finalize_lf(stop)?;
+                let visible_report = if self.process_without_output {
+                    None
+                } else {
+                    report
+                };
                 self.pixels_dirty |= frame.decode_and_render_hf_groups(
                     output_buffers,
                     pixel_format,
                     vec![(0, vec![(0, br)])],
                     do_flush,
+                    false,
                     output_profile,
+                    stop,
+                    visible_report,
                 )?;
                 processed_section = true;
             } else {
@@ -137,10 +149,10 @@ impl CodestreamParser {
                 let t0 = crate::util::clock::Instant::now();
 
                 if let Some(lf_global) = self.lf_global_section.take() {
-                    frame.decode_lf_global(&mut BitReader::new_padded(
-                        &lf_global.data,
-                        lf_global.len,
-                    )?)?;
+                    frame.decode_lf_global(
+                        &mut BitReader::new_padded(&lf_global.data, lf_global.len)?,
+                        stop,
+                    )?;
                     capture_first_vardct_quantizer(&mut self.first_vardct_quantizer, frame);
                     self.section_state.lf_global_done = true;
                     processed_section = true;
@@ -190,6 +202,7 @@ impl CodestreamParser {
                             sections,
                             hf_sec.data,
                             hf_sec.len,
+                            stop,
                         )?;
                         self.section_state.remaining_lf -= count;
                         self.section_state.hf_global_done = true;
@@ -212,9 +225,9 @@ impl CodestreamParser {
                         if frame.header().encoding
                             == crate::headers::frame_header::Encoding::Modular
                         {
-                            frame.decode_lf_groups_modular_parallel(sections)?;
+                            frame.decode_lf_groups_modular_parallel(sections, stop)?;
                         } else {
-                            frame.decode_lf_groups_vardct_parallel(sections)?;
+                            frame.decode_lf_groups_vardct_parallel(sections, stop)?;
                         }
                         self.section_state.remaining_lf -= count;
                         processed_section = true;
@@ -227,6 +240,7 @@ impl CodestreamParser {
                         frame.decode_lf_group(
                             group,
                             &mut BitReader::new_padded(&lf_section.data, lf_section.len)?,
+                            stop,
                         )?;
                         processed_section = true;
                         self.section_state.remaining_lf -= 1;
@@ -249,10 +263,10 @@ impl CodestreamParser {
                     true
                 } else if let Some(hf_global) = self.hf_global_section.take() {
                     let t = crate::util::clock::Instant::now();
-                    frame.decode_hf_global(&mut BitReader::new_padded(
-                        &hf_global.data,
-                        hf_global.len,
-                    )?)?;
+                    frame.decode_hf_global(
+                        &mut BitReader::new_padded(&hf_global.data, hf_global.len)?,
+                        stop,
+                    )?;
                     decode_hf_dur = t.elapsed();
                     self.section_state.hf_global_done = true;
                     processed_section = true;
@@ -274,11 +288,12 @@ impl CodestreamParser {
                             self.output_color_profile.as_ref().expect(
                                 "output_color_profile should be set before pipeline preparation",
                             ),
+                            stop,
                         )?;
                         pipeline_dur = t.elapsed();
 
                         let t = crate::util::clock::Instant::now();
-                        frame.finalize_lf()?;
+                        frame.finalize_lf(stop)?;
                         finalize_lf_dur = t.elapsed();
                     }
 
@@ -293,16 +308,34 @@ impl CodestreamParser {
                             self.output_color_profile.as_ref().expect(
                                 "output_color_profile should be set before pipeline preparation",
                             ),
+                            stop,
                         )?;
                         pipeline_dur = t.elapsed();
 
                         let t = crate::util::clock::Instant::now();
-                        frame.finalize_lf()?;
+                        frame.finalize_lf(stop)?;
                         finalize_lf_dur = t.elapsed();
                     }
                 }
                 if !self.section_state.hf_global_done {
                     break 'process;
+                }
+
+                #[cfg(feature = "threads")]
+                let parallel_streaming = decode_options.parallel
+                    && decode_options.parallel_streaming_batches
+                    && !do_flush
+                    && frame.header().num_groups() > 1
+                    && frame.header().passes.num_passes == 1;
+                #[cfg(not(feature = "threads"))]
+                let parallel_streaming = false;
+
+                #[cfg(feature = "threads")]
+                if parallel_streaming && !self.sections.is_empty() {
+                    let batch_target = (rayon::current_num_threads() * 2).max(2);
+                    if self.candidate_hf_sections.len() < batch_target {
+                        break 'process;
+                    }
                 }
 
                 let prep_start = crate::util::clock::Instant::now();
@@ -361,12 +394,20 @@ impl CodestreamParser {
                     );
                 }
 
+                let visible_report = if self.process_without_output {
+                    None
+                } else {
+                    report
+                };
                 self.pixels_dirty |= frame.decode_and_render_hf_groups(
                     output_buffers,
                     pixel_format,
                     group_readers,
                     do_flush,
+                    parallel_streaming,
                     output_profile,
+                    stop,
+                    visible_report,
                 )?;
 
                 for g in processed_groups.into_iter() {
