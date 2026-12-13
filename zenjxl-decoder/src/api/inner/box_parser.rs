@@ -14,7 +14,6 @@ use crate::api::{
     JxlBitstreamInput, JxlSignatureType, check_signature_internal, inner::process::SmallBuffer,
 };
 
-#[derive(Clone)]
 enum ParseState {
     SignatureNeeded,
     BoxNeeded,
@@ -111,9 +110,6 @@ impl OooJxlp {
     /// least its 12-byte header of input and its payload is allocated
     /// fallibly, so the bytes, not this count, bound the memory.
     const MAX_BUFFERED_BOXES: usize = 1 << 20;
-    /// Grow the pending buffer in bounded steps; the declared box size is
-    /// untrusted and is never allocated up front.
-    const GROW_STEP: usize = 64 * 1024;
 }
 
 /// Counts the bytes pulled from the wrapped input, so the box parser can
@@ -175,6 +171,10 @@ pub(super) struct BoxParser {
     /// Raw XMP data from the `xml ` container box.
     pub(super) xmp: Option<Vec<u8>>,
     ooo_jxlp: OooJxlp,
+    /// Reused initialized scratch buffer (capped at 64 KiB, allocated lazily
+    /// only when buffering container payloads) so short reads never repeatedly
+    /// zero a slice proportional to already-buffered payload length.
+    read_scratch: Vec<u8>,
 }
 
 impl BoxParser {
@@ -195,6 +195,7 @@ impl BoxParser {
             exif: None,
             xmp: None,
             ooo_jxlp: OooJxlp::default(),
+            read_scratch: Vec::new(),
         }
     }
 
@@ -373,7 +374,7 @@ impl BoxParser {
 
     fn get_more_codestream_impl(&mut self, input: &mut CountingInput<'_>) -> Result<u64> {
         loop {
-            match self.state.clone() {
+            match &mut self.state {
                 ParseState::SignatureNeeded => {
                     self.box_buffer.refill(|b| input.read(b), None)?;
                     match check_signature_internal(&self.box_buffer)? {
@@ -399,26 +400,21 @@ impl BoxParser {
                     self.try_inject_next_buffered_jxlp();
                 }
                 ParseState::FtypHead {
-                    mut head,
-                    mut got,
+                    head,
+                    got,
                     skip_rest,
                 } => {
-                    while got < 8 {
+                    while *got < 8 {
                         if self.box_buffer.is_empty() {
                             self.box_buffer.refill(|b| input.read(b), None)?;
                         }
                         if self.box_buffer.is_empty() {
-                            // Keep the partial brand so a tiny next chunk can resume.
-                            self.state = ParseState::FtypHead {
-                                head,
-                                got,
-                                skip_rest,
-                            };
-                            return Err(at!(Error::OutOfBounds(8 - got as usize)));
+                            // Partial brand stays in place so a tiny next chunk can resume.
+                            return Err(at!(Error::OutOfBounds(8 - *got as usize)));
                         }
-                        head[got as usize] = self.box_buffer[0];
+                        head[*got as usize] = self.box_buffer[0];
                         self.box_buffer.consume(1);
-                        got += 1;
+                        *got += 1;
                     }
                     if &head[0..4] != b"jxl " {
                         return Err(at!(Error::InvalidBox));
@@ -427,6 +423,7 @@ impl BoxParser {
                     if version > 1 {
                         return Err(at!(Error::InvalidBox));
                     }
+                    let skip_rest = *skip_rest;
                     self.ooo_jxlp.file_format_version = version;
                     self.ooo_jxlp.ftyp_seen = true;
                     self.state = if skip_rest == 0 {
@@ -436,7 +433,7 @@ impl BoxParser {
                     };
                 }
                 ParseState::BufferingOooJxlp {
-                    mut remaining,
+                    remaining,
                     idx,
                     last,
                 } => {
@@ -448,57 +445,29 @@ impl BoxParser {
                     // other reader here) has to treat as end of input. Reading
                     // at all in that case wedged the parser in this state,
                     // failing every later call with `OutOfBounds(0)`.
-                    if remaining > 0 {
-                        let num = remaining.min(usize::MAX as u64) as usize;
-                        let buf = &mut self.ooo_jxlp.pending;
-                        if !self.box_buffer.is_empty() {
-                            let take = num.min(self.box_buffer.len());
-                            buf.try_reserve(take).map_err(|e| at!(Error::from(e)))?;
-                            buf.extend_from_slice(&self.box_buffer[..take]);
-                            self.box_buffer.consume(take);
-                            remaining -= take as u64;
-                        } else {
-                            let step = num.min(OooJxlp::GROW_STEP);
-                            let old_len = buf.len();
-                            buf.try_reserve(step).map_err(|e| at!(Error::from(e)))?;
-                            buf.resize(old_len + step, 0);
-                            let read = input
-                                .read(&mut [IoSliceMut::new(&mut buf[old_len..])])
-                                .map_err(|e| at!(Error::from(e)))?;
-                            buf.truncate(old_len + read);
-                            if read == 0 {
-                                self.state = ParseState::BufferingOooJxlp {
-                                    remaining,
-                                    idx,
-                                    last,
-                                };
-                                return Err(at!(Error::OutOfBounds(num)));
-                            }
-                            remaining -= read as u64;
-                        }
-                    }
-                    if remaining == 0 {
+                    if read_sized_box_chunk(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        &mut self.ooo_jxlp.pending,
+                    )? {
+                        let (idx, last) = (*idx, *last);
                         let payload = std::mem::take(&mut self.ooo_jxlp.pending);
                         self.ooo_jxlp.buffered.insert(idx, (payload, last));
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::BufferingOooJxlp {
-                            remaining,
-                            idx,
-                            last,
-                        };
                     }
                 }
                 ParseState::CodestreamBox(b) => {
-                    return Ok(b);
+                    return Ok(*b);
                 }
-                ParseState::SkippableBox(mut s) => {
-                    if s == 0 {
+                ParseState::SkippableBox(s) => {
+                    if *s == 0 {
                         // Empty box (size == header size): nothing to skip.
                         self.state = ParseState::BoxNeeded;
                         continue;
                     }
-                    let num = s.min(usize::MAX as u64) as usize;
+                    let num = (*s).min(usize::MAX as u64) as usize;
                     let skipped = if !self.box_buffer.is_empty() {
                         self.box_buffer.consume(num)
                     } else {
@@ -507,146 +476,101 @@ impl BoxParser {
                     if skipped == 0 {
                         return Err(at!(Error::OutOfBounds(num)));
                     }
-                    s -= skipped as u64;
-                    if s == 0 {
+                    *s -= skipped as u64;
+                    if *s == 0 {
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::SkippableBox(s);
                     }
                 }
                 #[cfg(feature = "jpeg")]
-                ParseState::JbrdBox(mut remaining) => {
-                    // Read jbrd box content into buffer
-                    let num = remaining.min(usize::MAX as u64) as usize;
+                ParseState::JbrdBox(remaining) => {
                     let jbrd = self.jbrd_data.get_or_insert_with(Vec::new);
-                    if !self.box_buffer.is_empty() {
-                        let avail = self.box_buffer.len().min(num);
-                        jbrd.extend_from_slice(&self.box_buffer[..avail]);
-                        self.box_buffer.consume(avail);
-                        remaining -= avail as u64;
-                    } else {
-                        // Read from input using IoSliceMut
-                        let chunk_size = num.min(65536);
-                        let start = jbrd.len();
-                        jbrd.resize(start + chunk_size, 0);
-                        let read = input
-                            .read(&mut [std::io::IoSliceMut::new(&mut jbrd[start..])])
-                            .map_err(Error::from)?;
-                        if read == 0 {
-                            jbrd.truncate(start);
-                            return Err(at!(Error::OutOfBounds(num)));
-                        }
-                        jbrd.truncate(start + read);
-                        remaining -= read as u64;
-                    }
-                    if remaining == 0 {
+                    if read_sized_box_chunk(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        jbrd,
+                    )? {
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::JbrdBox(remaining);
                     }
                 }
-                ParseState::BufferingFrameIndex(mut remaining, mut buf) => {
-                    let num = remaining.min(usize::MAX as u64) as usize;
-                    if !self.box_buffer.is_empty() {
-                        let take = num.min(self.box_buffer.len());
-                        buf.extend_from_slice(&self.box_buffer[..take]);
-                        self.box_buffer.consume(take);
-                        remaining -= take as u64;
-                    } else {
-                        let old_len = buf.len();
-                        let step = metadata_grow_step(old_len, num);
-                        buf.try_reserve(step).map_err(|e| at!(Error::from(e)))?;
-                        buf.resize(old_len + step, 0);
-                        let read = input
-                            .read(&mut [IoSliceMut::new(&mut buf[old_len..])])
-                            .map_err(|e| at!(Error::from(e)))?;
-                        if read == 0 {
-                            return Err(at!(Error::OutOfBounds(num)));
-                        }
-                        buf.truncate(old_len + read);
-                        remaining -= read as u64;
-                    }
-                    if remaining == 0 {
+                ParseState::BufferingFrameIndex(remaining, buf) => {
+                    if read_sized_box_chunk(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        buf,
+                    )? {
                         // Parse the buffered frame index box.
-                        self.frame_index = Some(FrameIndexBox::parse(&buf)?);
+                        self.frame_index = Some(FrameIndexBox::parse(buf)?);
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::BufferingFrameIndex(remaining, buf);
                     }
                 }
-                ParseState::BufferingGainMap(mut remaining, mut buf) => {
-                    let num = remaining.min(usize::MAX as u64) as usize;
-                    if !self.box_buffer.is_empty() {
-                        let take = num.min(self.box_buffer.len());
-                        buf.extend_from_slice(&self.box_buffer[..take]);
-                        self.box_buffer.consume(take);
-                        remaining -= take as u64;
-                    } else {
-                        let old_len = buf.len();
-                        let step = metadata_grow_step(old_len, num);
-                        buf.try_reserve(step).map_err(|e| at!(Error::from(e)))?;
-                        buf.resize(old_len + step, 0);
-                        let read = input
-                            .read(&mut [IoSliceMut::new(&mut buf[old_len..])])
-                            .map_err(|e| at!(Error::from(e)))?;
-                        if read == 0 {
-                            return Err(at!(Error::OutOfBounds(num)));
-                        }
-                        buf.truncate(old_len + read);
-                        remaining -= read as u64;
-                    }
-                    if remaining == 0 {
+                ParseState::BufferingGainMap(remaining, buf) => {
+                    if read_sized_box_chunk(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        buf,
+                    )? {
                         // Parse the buffered gain map bundle.
-                        self.gain_map = Some(GainMapBundle::parse(&buf)?);
+                        self.gain_map = Some(GainMapBundle::parse(buf)?);
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::BufferingGainMap(remaining, buf);
                     }
                 }
-                ParseState::BufferingExif(remaining, mut buf) => {
-                    let (remaining, done) =
-                        fill_metadata_box(&mut self.box_buffer, input, remaining, &mut buf)?;
-                    if done {
+                ParseState::BufferingExif(remaining, buf) => {
+                    if fill_metadata_box(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        buf,
+                    )? {
                         // Exif box payload starts with a 4-byte TIFF header offset
-                        // (big-endian u32). Strip it to return raw EXIF/TIFF data.
-                        if buf.len() >= 4 {
-                            self.exif = Some(buf[4..].to_vec());
+                        // (big-endian u32). Strip it in place to return raw EXIF/TIFF data.
+                        let mut buf = std::mem::take(buf);
+                        if strip_exif_offset(&mut buf) {
+                            self.exif = Some(buf);
                         }
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::BufferingExif(remaining, buf);
                     }
                 }
-                ParseState::BufferingXmp(remaining, mut buf) => {
-                    let (remaining, done) =
-                        fill_metadata_box(&mut self.box_buffer, input, remaining, &mut buf)?;
-                    if done {
-                        self.xmp = Some(buf);
+                ParseState::BufferingXmp(remaining, buf) => {
+                    if fill_metadata_box(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        buf,
+                    )? {
+                        self.xmp = Some(std::mem::take(buf));
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::BufferingXmp(remaining, buf);
                     }
                 }
                 #[cfg(feature = "jpeg")]
-                ParseState::BufferingBrob(remaining, mut buf) => {
-                    let (remaining, done) =
-                        fill_metadata_box(&mut self.box_buffer, input, remaining, &mut buf)?;
-                    if done {
+                ParseState::BufferingBrob(remaining, buf) => {
+                    if fill_metadata_box(
+                        &mut self.box_buffer,
+                        &mut self.read_scratch,
+                        input,
+                        remaining,
+                        buf,
+                    )? {
                         // brob payload = [4-byte inner box type][brotli stream].
                         if buf.len() >= 4
-                            && let Some(out) = brotli_decompress_box(&buf[4..])
+                            && let Some(mut out) = brotli_decompress_box(&buf[4..])
                         {
                             match &buf[0..4] {
                                 // Same handling as a raw Exif box: strip the
-                                // 4-byte TIFF-header offset.
-                                b"Exif" if out.len() >= 4 => self.exif = Some(out[4..].to_vec()),
+                                // 4-byte TIFF-header offset in place.
+                                b"Exif" if strip_exif_offset(&mut out) => self.exif = Some(out),
                                 b"xml " => self.xmp = Some(out),
                                 _ => {}
                             }
                         }
                         self.state = ParseState::BoxNeeded;
-                    } else {
-                        self.state = ParseState::BufferingBrob(remaining, buf);
                     }
                 }
                 ParseState::BoxNeeded => {
@@ -925,92 +849,163 @@ impl BoxParser {
     }
 }
 
-/// One round of filling a metadata box's payload.
+/// Pull up to `max_bytes` from `box_buffer` (if non-empty) or `input` into
+/// `buf` using a bounded, lazily-initialized `read_scratch` buffer and fallible
+/// amortized `Vec::try_reserve` growth.
+///
+/// Using a reused initialized scratch slice (capped at 64 KiB) avoids both
+/// allocating untrusted declared box lengths up front and repeatedly zeroing a
+/// slice proportional to already-buffered payload length on short reads.
+/// Returns the number of bytes appended (`0` only when `box_buffer` is empty
+/// and `input.read` returns `0`).
+fn read_box_bytes(
+    box_buffer: &mut SmallBuffer,
+    read_scratch: &mut Vec<u8>,
+    input: &mut dyn JxlBitstreamInput,
+    max_bytes: usize,
+    buf: &mut Vec<u8>,
+) -> Result<usize> {
+    const INITIAL_SCRATCH: usize = 8 * 1024;
+    const READ_SCRATCH_CAP: usize = 64 * 1024;
+
+    if !box_buffer.is_empty() {
+        let take = max_bytes.min(box_buffer.len());
+        buf.try_reserve(take).map_err(|e| at!(Error::from(e)))?;
+        buf.extend_from_slice(&box_buffer[..take]);
+        box_buffer.consume(take);
+        return Ok(take);
+    }
+
+    if read_scratch.is_empty() {
+        let init = max_bytes.min(INITIAL_SCRATCH);
+        read_scratch
+            .try_reserve_exact(init)
+            .map_err(|e| at!(Error::from(e)))?;
+        read_scratch.resize(init, 0);
+    }
+    let step = max_bytes.min(read_scratch.len());
+    let read = input
+        .read(&mut [IoSliceMut::new(&mut read_scratch[..step])])
+        .map_err(|e| at!(Error::from(e)))?;
+    if read > 0 {
+        buf.try_reserve(read).map_err(|e| at!(Error::from(e)))?;
+        buf.extend_from_slice(&read_scratch[..read]);
+        // Grow the reused scratch up to READ_SCRATCH_CAP only after an actual
+        // full read, avoiding `available_bytes()` (which seeks on `BufReader`).
+        if read == read_scratch.len() && read < max_bytes && read_scratch.len() < READ_SCRATCH_CAP {
+            let next = (read_scratch.len() * 2).clamp(INITIAL_SCRATCH, READ_SCRATCH_CAP);
+            let grow = next - read_scratch.len();
+            read_scratch
+                .try_reserve(grow)
+                .map_err(|e| at!(Error::from(e)))?;
+            read_scratch.resize(next, 0);
+        }
+    }
+    Ok(read)
+}
+
+/// Pull one chunk of a sized box payload into `buf`, updating `*remaining` in
+/// place with fallible growth. Returns `Ok(true)` once `*remaining == 0`.
+fn read_sized_box_chunk(
+    box_buffer: &mut SmallBuffer,
+    read_scratch: &mut Vec<u8>,
+    input: &mut dyn JxlBitstreamInput,
+    remaining: &mut u64,
+    buf: &mut Vec<u8>,
+) -> Result<bool> {
+    if *remaining == 0 {
+        return Ok(true);
+    }
+    let num = (*remaining).min(usize::MAX as u64) as usize;
+    let read = read_box_bytes(box_buffer, read_scratch, input, num, buf)?;
+    if read == 0 {
+        return Err(at!(Error::OutOfBounds(num)));
+    }
+    *remaining -= read as u64;
+    Ok(*remaining == 0)
+}
+
+/// Strip the 4-byte big-endian TIFF header offset prefix from an `Exif` box
+/// payload in place. Returns `false` if the payload is shorter than 4 bytes.
+fn strip_exif_offset(buf: &mut Vec<u8>) -> bool {
+    if buf.len() < 4 {
+        return false;
+    }
+    let new_len = buf.len() - 4;
+    buf.copy_within(4.., 0);
+    buf.truncate(new_len);
+    true
+}
+
+/// Same 16 MB ceiling used by raw and compressed metadata boxes (`Exif`, `xml `, `brob`).
+const MAX_METADATA_BOX: usize = 16 * 1024 * 1024;
+
+/// Pull one chunk of a sized or unsized metadata box into `buf`, updating
+/// `*remaining` in place. Returns `Ok(true)` when buffering has finished.
 ///
 /// `remaining == u64::MAX` means the box declared size 0, i.e. "extends to the
 /// end of the file" (ISOBMFF; libjxl accepts this for any box type). Such a box
 /// has no length to count down, so it is read in bounded chunks and ends when
 /// the input does — a zero-length read is the normal terminator there, not the
 /// truncation it would be for a sized box.
-///
-/// How far to grow a metadata box buffer before the next read: what is left
-/// of the box, but at most the bytes already buffered (and at least 64 KiB).
-/// Box sizes are untrusted; sizing the buffer to the declared length made a
-/// few-byte file claiming a 256 MB `jhgm` box allocate and zero 256 MB.
-/// Doubling bounds the waste to the data actually delivered.
-fn metadata_grow_step(buffered: usize, remaining: usize) -> usize {
-    const MIN_STEP: usize = 64 * 1024;
-    remaining.min(buffered.max(MIN_STEP))
-}
-
-/// Returns `(new_remaining, done)`. `MAX_METADATA_BOX` caps an unsized box so a
-/// file cannot make us buffer without bound.
 fn fill_metadata_box(
     box_buffer: &mut SmallBuffer,
+    read_scratch: &mut Vec<u8>,
     input: &mut dyn JxlBitstreamInput,
-    remaining: u64,
+    remaining: &mut u64,
     buf: &mut Vec<u8>,
-) -> Result<(u64, bool)> {
-    /// Same 16 MB ceiling the sized paths use.
-    const MAX_METADATA_BOX: usize = 16 * 1024 * 1024;
+) -> Result<bool> {
     const EOF_CHUNK: usize = 64 * 1024;
 
-    let to_eof = remaining == u64::MAX;
+    let to_eof = *remaining == u64::MAX;
+    if !to_eof && *remaining == 0 {
+        return Ok(true);
+    }
     let num = if to_eof {
         EOF_CHUNK.min(MAX_METADATA_BOX.saturating_sub(buf.len()))
     } else {
-        remaining.min(usize::MAX as u64) as usize
+        (*remaining).min(usize::MAX as u64) as usize
     };
     if to_eof && num == 0 {
         // Hit the cap; keep what we have rather than growing forever.
-        return Ok((0, true));
+        *remaining = 0;
+        return Ok(true);
     }
 
-    if !box_buffer.is_empty() {
-        let take = num.min(box_buffer.len());
-        buf.extend_from_slice(&box_buffer[..take]);
-        box_buffer.consume(take);
-        let remaining = if to_eof {
-            u64::MAX
-        } else {
-            remaining - take as u64
-        };
-        return Ok((remaining, !to_eof && remaining == 0));
-    }
-
-    let old_len = buf.len();
-    let step = metadata_grow_step(old_len, num);
-    buf.try_reserve(step).map_err(|e| at!(Error::from(e)))?;
-    buf.resize(old_len + step, 0);
-    let read = input
-        .read(&mut [IoSliceMut::new(&mut buf[old_len..])])
-        .map_err(|e| at!(Error::from(e)))?;
-    buf.truncate(old_len + read);
+    let read = read_box_bytes(box_buffer, read_scratch, input, num, buf)?;
     if read == 0 {
         if to_eof {
-            return Ok((0, true));
+            *remaining = 0;
+            return Ok(true);
         }
         return Err(at!(Error::OutOfBounds(num)));
     }
-    let remaining = if to_eof {
-        u64::MAX
-    } else {
-        remaining - read as u64
-    };
-    Ok((remaining, !to_eof && remaining == 0))
+    if !to_eof {
+        *remaining -= read as u64;
+    }
+    Ok(!to_eof && *remaining == 0)
 }
 
 /// Brotli-decompress a `brob` box payload (the bytes after the 4-byte inner box
-/// type). Returns `None` on malformed input. Only built with the `jpeg` feature
-/// (which provides `brotli`); without it `brob` boxes are skipped.
+/// type). Returns `None` on malformed input or allocation failure. Only built
+/// with the `jpeg` feature (which provides `brotli`); without it `brob` boxes
+/// are skipped.
 #[cfg(feature = "jpeg")]
 fn brotli_decompress_box(compressed: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
+    let mut dec = brotli::Decompressor::new(compressed, 4096);
+    let mut scratch = [0u8; 8 * 1024];
     let mut out = Vec::new();
-    brotli::Decompressor::new(compressed, 4096)
-        .read_to_end(&mut out)
-        .ok()?;
-    Some(out)
+    loop {
+        match dec.read(&mut scratch) {
+            Ok(0) => return Some(out),
+            Ok(n) => {
+                out.try_reserve(n).ok()?;
+                out.extend_from_slice(&scratch[..n]);
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1173,5 +1168,158 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[test]
+    fn chunked_metadata_buffering_reuses_buffer_without_per_chunk_clones() {
+        let exif_body: Vec<u8> = (0..(128 * 1024)).map(|i| (i % 251) as u8).collect();
+        let xmp_body: Vec<u8> = (0..(128 * 1024)).map(|i| ((i * 3) % 251) as u8).collect();
+        let mut data = Vec::new();
+        // Sized Exif box (4-byte TIFF offset + payload)
+        data.extend_from_slice(&((8 + 4 + exif_body.len()) as u32).to_be_bytes());
+        data.extend_from_slice(b"Exif");
+        data.extend_from_slice(&0u32.to_be_bytes());
+        data.extend_from_slice(&exif_body);
+        // Sized XMP box
+        data.extend_from_slice(&((8 + xmp_body.len()) as u32).to_be_bytes());
+        data.extend_from_slice(b"xml ");
+        data.extend_from_slice(&xmp_body);
+
+        let mut parser = BoxParser::new();
+        parser.state = super::ParseState::BoxNeeded;
+        parser.ooo_jxlp.ftyp_seen = true;
+        parser.box_type = super::CodestreamBoxType::Jxlc;
+
+        let mut last_exif_ptr: Option<*const u8> = None;
+        let mut exif_ptr_changes = 0usize;
+        let mut last_xmp_ptr: Option<*const u8> = None;
+        let mut xmp_ptr_changes = 0usize;
+
+        for chunk in data.chunks(256) {
+            let mut slice = chunk;
+            match parser.get_more_codestream(&mut slice) {
+                Ok(0) => break,
+                Ok(other) => panic!("unexpected codestream bytes {other}"),
+                Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => {}
+                Err(e) => panic!("unexpected error: {e:?}"),
+            }
+            assert!(slice.is_empty(), "chunk was not fully consumed");
+            match &parser.state {
+                super::ParseState::BufferingExif(_, buf) if !buf.is_empty() => {
+                    let ptr = buf.as_ptr();
+                    if last_exif_ptr != Some(ptr) {
+                        exif_ptr_changes += 1;
+                        last_exif_ptr = Some(ptr);
+                    }
+                }
+                super::ParseState::BufferingXmp(_, buf) if !buf.is_empty() => {
+                    let ptr = buf.as_ptr();
+                    if last_xmp_ptr != Some(ptr) {
+                        xmp_ptr_changes += 1;
+                        last_xmp_ptr = Some(ptr);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Amortized geometric growth from 256 B -> 128 KiB needs O(log N) allocations
+        // across ~512 chunks; cloning on each iteration would change pointers hundreds of times.
+        assert!(
+            exif_ptr_changes <= 16,
+            "Exif buffer reallocated/cloned {exif_ptr_changes} times across 512 chunks"
+        );
+        assert!(
+            xmp_ptr_changes <= 16,
+            "XMP buffer reallocated/cloned {xmp_ptr_changes} times across 512 chunks"
+        );
+        assert!(
+            parser.read_scratch.len() <= 8 * 1024,
+            "read scratch grew past initial 8 KiB cap on 256-byte reads: {}",
+            parser.read_scratch.len()
+        );
+        assert_eq!(parser.exif.as_deref(), Some(exif_body.as_slice()));
+        assert_eq!(parser.xmp.as_deref(), Some(xmp_body.as_slice()));
+    }
+
+    #[test]
+    fn chunked_gain_map_preserves_payload_and_buffer_reuse() {
+        let payload = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/testdata/gain-map/structured.jhgm"
+        ))
+        .unwrap();
+        let mut boxed = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+        boxed.extend_from_slice(b"jhgm");
+        boxed.extend_from_slice(&payload);
+
+        let mut contiguous = BoxParser::new();
+        contiguous.state = super::ParseState::BoxNeeded;
+        contiguous.ooo_jxlp.ftyp_seen = true;
+        contiguous.box_type = super::CodestreamBoxType::Jxlc;
+        assert_eq!(
+            contiguous
+                .get_more_codestream(&mut boxed.as_slice())
+                .unwrap(),
+            0
+        );
+
+        let mut chunked = BoxParser::new();
+        chunked.state = super::ParseState::BoxNeeded;
+        chunked.ooo_jxlp.ftyp_seen = true;
+        chunked.box_type = super::CodestreamBoxType::Jxlc;
+        let mut last_ptr: Option<*const u8> = None;
+        let mut ptr_changes = 0usize;
+        for chunk in boxed.chunks(37) {
+            let mut slice = chunk;
+            match chunked.get_more_codestream(&mut slice) {
+                Ok(0) => break,
+                Ok(other) => panic!("unexpected codestream bytes {other}"),
+                Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => {}
+                Err(e) => panic!("unexpected error: {e:?}"),
+            }
+            if let super::ParseState::BufferingGainMap(_, buf) = &chunked.state
+                && !buf.is_empty()
+            {
+                let ptr = buf.as_ptr();
+                if last_ptr != Some(ptr) {
+                    ptr_changes += 1;
+                    last_ptr = Some(ptr);
+                }
+            }
+        }
+        assert!(ptr_changes <= 12, "unexpected buffer churn: {ptr_changes}");
+        assert!(chunked.read_scratch.len() <= 8 * 1024);
+        assert_eq!(chunked.gain_map, contiguous.gain_map);
+    }
+
+    #[cfg(feature = "jpeg")]
+    #[test]
+    fn chunked_jbrd_preserves_append_semantics() {
+        let mut data = Vec::new();
+        let part1 = b"first-jbrd-fragment";
+        let part2 = b"-second-jbrd-fragment";
+        for part in [part1.as_slice(), part2.as_slice()] {
+            data.extend_from_slice(&((8 + part.len()) as u32).to_be_bytes());
+            data.extend_from_slice(b"jbrd");
+            data.extend_from_slice(part);
+        }
+        let mut parser = BoxParser::new();
+        parser.state = super::ParseState::BoxNeeded;
+        parser.ooo_jxlp.ftyp_seen = true;
+        parser.box_type = super::CodestreamBoxType::Jxlc;
+        for chunk in data.chunks(13) {
+            let mut slice = chunk;
+            match parser.get_more_codestream(&mut slice) {
+                Ok(0) => break,
+                Ok(other) => panic!("unexpected codestream bytes {other}"),
+                Err(e) if matches!(e.error(), crate::error::Error::OutOfBounds(_)) => {}
+                Err(e) => panic!("unexpected error: {e:?}"),
+            }
+        }
+        let mut expected = Vec::new();
+        expected.extend_from_slice(part1);
+        expected.extend_from_slice(part2);
+        assert_eq!(parser.take_jbrd_data(), Some(expected));
     }
 }
