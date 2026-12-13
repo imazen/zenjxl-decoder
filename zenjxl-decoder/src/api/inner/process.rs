@@ -179,7 +179,8 @@ impl JxlDecoderInner {
 
     /// Like [`Self::process`], while also polling a borrowed per-call
     /// [`enough::Stop`] token (including any upcast `&dyn how_far::Pulse`)
-    /// alongside the decoder's retained [`JxlDecoderOptions::stop`].
+    /// alongside the decoder's retained
+    /// [`JxlDecoderOptions::stop`](crate::api::JxlDecoderOptions::stop).
     ///
     /// Both tokens are checked during box parsing, header/ICC parsing,
     /// `scan_frames_only` frame skipping, trailing-box draining, and frame
@@ -368,7 +369,8 @@ impl JxlDecoderInner {
     }
 
     /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
+    /// [`enough::Stop`] token alongside
+    /// [`JxlDecoderOptions::stop`](crate::api::JxlDecoderOptions::stop).
     pub fn flush_pixels_with_stop(
         &mut self,
         buffers: &mut [JxlOutputBuffer],
