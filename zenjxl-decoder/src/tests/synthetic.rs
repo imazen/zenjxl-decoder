@@ -8,7 +8,100 @@
 //! These small images are designed to exercise specific code paths
 //! that may have low coverage from other test suites.
 
-use crate::api::{JxlDecoder, JxlDecoderOptions, ProcessingResult, states};
+use crate::api::{
+    JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
+    ProcessingResult, states,
+};
+
+fn decode_synthetic_pixels(
+    data: &[u8],
+    chunk_size: Option<usize>,
+    #[cfg_attr(not(feature = "threads"), allow(unused_variables))] num_threads: usize,
+) -> Result<(usize, usize, Vec<u8>), String> {
+    // Feature fixtures include streams requiring Level 10 Modular buffers.
+    #[cfg_attr(not(feature = "threads"), allow(unused_mut))]
+    let mut options = JxlDecoderOptions::default().with_limits(
+        crate::api::JxlDecoderLimits::default()
+            .with_max_codestream_level(crate::api::JxlCodestreamLevel::Level10),
+    );
+    #[cfg(feature = "threads")]
+    {
+        options = options.with_parallel(num_threads > 0);
+    }
+
+    let mut decoder = JxlDecoder::<states::Initialized>::new(options);
+    let mut offset = 0usize;
+
+    let mut dec_info = loop {
+        let end = chunk_size.map_or(data.len(), |c| (offset + c).min(data.len()));
+        let mut slice = &data[offset..end];
+        let before = slice.len();
+        let res = decoder.process(&mut slice).map_err(|e| format!("{e:?}"))?;
+        offset += before - slice.len();
+        match res {
+            ProcessingResult::Complete { result } => break result,
+            ProcessingResult::NeedsMoreInput { fallback, .. } => {
+                if offset >= data.len() {
+                    return Err("Unexpected end of input during header".to_string());
+                }
+                decoder = fallback;
+            }
+        }
+    };
+
+    let info = dec_info.basic_info().clone();
+    let (w, h) = info.size;
+    let color_type = if info.uses_original_profile && info.extra_channels.is_empty() {
+        JxlColorType::Rgb
+    } else {
+        JxlColorType::Rgba
+    };
+    dec_info.set_pixel_format(JxlPixelFormat {
+        color_type,
+        color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+        extra_channel_format: vec![None; info.extra_channels.len()],
+    });
+
+    let mut dec_frame = loop {
+        let end = chunk_size.map_or(data.len(), |c| (offset + c).min(data.len()));
+        let mut slice = &data[offset..end];
+        let before = slice.len();
+        let res = dec_info.process(&mut slice).map_err(|e| format!("{e:?}"))?;
+        offset += before - slice.len();
+        match res {
+            ProcessingResult::Complete { result } => break result,
+            ProcessingResult::NeedsMoreInput { fallback, .. } => {
+                if offset >= data.len() {
+                    return Err("Unexpected end of input during frame header".to_string());
+                }
+                dec_info = fallback;
+            }
+        }
+    };
+
+    let row_bytes = w * color_type.samples_per_pixel();
+    let mut pixels = vec![0u8; h * row_bytes];
+    let mut buffers = [JxlOutputBuffer::new(&mut pixels, h, row_bytes)];
+
+    loop {
+        let end = chunk_size.map_or(data.len(), |c| (offset + c).min(data.len()));
+        let mut slice = &data[offset..end];
+        let before = slice.len();
+        let res = dec_frame
+            .process(&mut slice, &mut buffers)
+            .map_err(|e| format!("{e:?}"))?;
+        offset += before - slice.len();
+        match res {
+            ProcessingResult::Complete { .. } => return Ok((w, h, pixels)),
+            ProcessingResult::NeedsMoreInput { fallback, .. } => {
+                if offset >= data.len() {
+                    return Err("Unexpected end of input during frame decode".to_string());
+                }
+                dec_frame = fallback;
+            }
+        }
+    }
+}
 
 fn decode_synthetic(name: &str) -> Result<(usize, usize), String> {
     let path = format!(
@@ -18,29 +111,19 @@ fn decode_synthetic(name: &str) -> Result<(usize, usize), String> {
     );
     let data = std::fs::read(&path).map_err(|e| format!("Failed to read {}: {}", path, e))?;
 
-    // Feature fixtures include streams requiring Level 10 Modular buffers.
-    let options = JxlDecoderOptions::default().with_limits(
-        crate::api::JxlDecoderLimits::default()
-            .with_max_codestream_level(crate::api::JxlCodestreamLevel::Level10),
-    );
-    let mut decoder = JxlDecoder::<states::Initialized>::new(options);
-    let mut input = data.as_slice();
-
-    loop {
-        match decoder.process(&mut input) {
-            Ok(ProcessingResult::Complete { result }) => {
-                let info = result.basic_info();
-                return Ok((info.size.0, info.size.1));
-            }
-            Ok(ProcessingResult::NeedsMoreInput { fallback, .. }) => {
-                if input.is_empty() {
-                    return Err("Unexpected end of input".to_string());
-                }
-                decoder = fallback;
-            }
-            Err(e) => return Err(format!("{:?}", e)),
+    let (w, h, pix_1t) = decode_synthetic_pixels(&data, None, 0)?;
+    let (_, _, pix_chunk) = decode_synthetic_pixels(&data, Some(17), 0)?;
+    if pix_1t != pix_chunk {
+        return Err(format!("{name}: 17B chunked pixel mismatch"));
+    }
+    #[cfg(feature = "threads")]
+    {
+        let (_, _, pix_4t) = decode_synthetic_pixels(&data, None, 4)?;
+        if pix_1t != pix_4t {
+            return Err(format!("{name}: 4-thread pixel mismatch"));
         }
     }
+    Ok((w, h))
 }
 
 macro_rules! synthetic_test {

@@ -13,6 +13,7 @@ pub mod codec_corpus;
 #[cfg(feature = "threads")]
 pub mod concurrency;
 pub mod conformance;
+pub mod conformance_vectors;
 pub mod container_boxes;
 pub mod convenience;
 pub mod coverage_boost;

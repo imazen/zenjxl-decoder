@@ -576,4 +576,60 @@ mod test {
         let mut buf = [0u8; 6 * 2 + 3]; // one byte short of the last row
         let _ = JxlOutputBuffer::new_with_stride(&mut buf, 3, 4, 6);
     }
+
+    #[test]
+    fn rect_empty_and_debug_format() {
+        let mut buf = [0u8; 16];
+        let mut out = JxlOutputBuffer::new(&mut buf, 4, 4);
+        assert_eq!(format!("{out:?}"), "JxlOutputBuffer 4x4");
+        let empty = out.rect(super::Rect {
+            origin: (0, 0),
+            size: (0, 4),
+        });
+        assert_eq!(format!("{empty:?}"), "JxlOutputBuffer 0x0");
+    }
+
+    #[cfg(feature = "threads")]
+    #[test]
+    fn split_row_bands_and_col_fragments_contiguous_and_fragmented() {
+        // Contiguous buffer with stride padding: 4 rows, 6 useful bytes/row, stride 8.
+        let mut buf = [0xEEu8; 8 * 3 + 6];
+        {
+            let mut out = JxlOutputBuffer::new_with_stride(&mut buf, 4, 6, 8);
+            // Include empty leading band (0) and split at 2.
+            let mut bands = out.split_into_row_bands(&[0, 2]);
+            assert_eq!(bands.len(), 3);
+            assert_eq!(bands[0].num_rows, 0);
+            assert_eq!(bands[1].num_rows, 2);
+            assert_eq!(bands[2].num_rows, 2);
+            bands[1].row_mut(0).fill(1);
+            bands[1].row_mut(1).fill(2);
+            // Split band 2 into column fragments [2, 4] -> widths 2, 2, 2.
+            let mut frags = bands[2].split_into_col_fragments(&[2, 4]);
+            assert_eq!(frags.len(), 3);
+            for (fi, frag) in frags.iter_mut().enumerate() {
+                for r in 2..4 {
+                    frag.row_mut(r).fill(10 + fi as u8 + r as u8);
+                }
+            }
+            // Split a fragmented buffer again by rows & cols + rect().
+            let mut sub_bands = frags[0].split_into_row_bands(&[1]);
+            assert_eq!(sub_bands.len(), 2);
+            let mut sub_frags = sub_bands[1].split_into_col_fragments(&[1]);
+            assert_eq!(sub_frags.len(), 2);
+            let mut sub_rect = sub_frags[0].rect(super::Rect {
+                origin: (0, 3),
+                size: (1, 1),
+            });
+            sub_rect.row_mut(0)[0] = 99;
+        }
+        // Check padding preserved and rows written accurately.
+        assert_eq!(&buf[0..6], &[1; 6]);
+        assert_eq!(&buf[6..8], &[0xEE; 2]);
+        assert_eq!(&buf[8..14], &[2; 6]);
+        assert_eq!(&buf[14..16], &[0xEE; 2]);
+        assert_eq!(&buf[16..22], &[12, 12, 13, 13, 14, 14]);
+        assert_eq!(&buf[22..24], &[0xEE; 2]);
+        assert_eq!(&buf[24..30], &[99, 13, 14, 14, 15, 15]);
+    }
 }

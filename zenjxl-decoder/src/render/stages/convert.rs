@@ -802,4 +802,43 @@ mod test {
             );
         }
     }
+
+    #[test]
+    fn test_int_to_float_generic_custom_formats() {
+        // 24-bit custom float: 1 sign, 7 exp (bias 63), 16 mantissa
+        let mut out = [0.0f32; 8];
+        let input_24: [i32; 8] = [
+            0x00_0000, // +0.0
+            0x80_0000, // -0.0
+            0x3F_0000, // +1.0 (exp=63)
+            0xBF_8000, // -1.5 (exp=63, mant=0.5)
+            0x7F_0000, // +inf
+            0xFF_0000, // -inf
+            0x7F_0001, // NaN
+            0x00_0001, // smallest positive subnormal (2^-62 * 2^-16 = 2^-78)
+        ];
+        int_to_float_generic(&input_24, &mut out, 24, 7);
+        assert_eq!(out[0].to_bits(), 0.0f32.to_bits());
+        assert_eq!(out[1].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(out[2], 1.0);
+        assert_eq!(out[3], -1.5);
+        assert!(out[4].is_infinite() && out[4].is_sign_positive());
+        assert!(out[5].is_infinite() && out[5].is_sign_negative());
+        assert!(out[6].is_nan());
+        assert!((out[7] - 2.0f32.powi(-78)).abs() < 1e-28);
+
+        // 12-bit custom float: 1 sign, 4 exp (bias 7), 7 mantissa
+        let mut out12 = [0.0f32; 4];
+        let input_12: [i32; 4] = [
+            0x380, // +1.0 (exp=7)
+            0x001, // smallest subnormal (2^-6 * 2^-7 = 2^-13)
+            0x780, // +inf
+            0xF80, // -inf
+        ];
+        int_to_float_generic(&input_12, &mut out12, 12, 4);
+        assert_eq!(out12[0], 1.0);
+        assert!((out12[1] - 2.0f32.powi(-13)).abs() < 1e-8);
+        assert!(out12[2].is_infinite() && out12[2].is_sign_positive());
+        assert!(out12[3].is_infinite() && out12[3].is_sign_negative());
+    }
 }

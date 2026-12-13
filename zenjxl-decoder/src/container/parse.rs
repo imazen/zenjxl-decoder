@@ -293,3 +293,42 @@ impl std::fmt::Debug for ParseEvent<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_zero_aux_box_and_debug_formatting() {
+        // JXL container signature box (12 bytes) + size-0 trailing Exif box (8 bytes header + payload)
+        let mut data = vec![
+            0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A, //
+            0x00, 0x00, 0x00, 0x00, b'E', b'x', b'i', b'f', // size=0 -> extends to EOF
+            0x01, 0x02, 0x03, 0x04,
+        ];
+        let mut parser = ContainerParser::new();
+        let mut events = parser.process_bytes(&data);
+        let dbg_events = format!("{events:?}");
+        assert!(dbg_events.contains("ParseEvents"));
+        let mut collected = Vec::new();
+        for ev in &mut events {
+            let ev = ev.unwrap();
+            let dbg = format!("{ev:?}");
+            assert!(!dbg.is_empty());
+            if let ParseEvent::AuxiliaryBox { box_type, payload } = ev {
+                assert_eq!(box_type, ContainerBoxType::EXIF);
+                collected.extend_from_slice(payload);
+            }
+        }
+        assert_eq!(collected, vec![1, 2, 3, 4]);
+        // Second chunk continues the unbounded size-0 aux box.
+        data.clear();
+        let tail = [5u8, 6];
+        for ev in parser.process_bytes(&tail) {
+            if let ParseEvent::AuxiliaryBox { payload, .. } = ev.unwrap() {
+                collected.extend_from_slice(payload);
+            }
+        }
+        assert_eq!(collected, vec![1, 2, 3, 4, 5, 6]);
+    }
+}

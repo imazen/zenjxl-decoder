@@ -305,4 +305,36 @@ mod tests {
     fn tag_count_overflow_is_rejected() {
         assert!(run(vec![0], u32::MAX / 4).is_err());
     }
+
+    #[test]
+    fn shuffle_and_command_edge_cases() {
+        // Odd/remainder shuffle_w2 & shuffle_w4 lengths
+        assert_eq!(shuffle_w2(&[1, 2, 3, 4, 5]).unwrap(), vec![1, 4, 2, 5, 3]);
+        assert_eq!(
+            shuffle_w4(&[0, 1, 2, 3, 4, 5, 6]).unwrap(),
+            vec![0, 2, 4, 6, 1, 3, 5]
+        );
+        assert_eq!(shuffle_w4(&[10, 20]).unwrap(), vec![10, 20]);
+
+        // Command 4: invalid width (3) and invalid order (3) and stride < width
+        let mut profile = [0u8; 128];
+        {
+            let mut cur = Cursor::new(&mut profile[..]);
+            cur.set_position(32);
+            let mut data = IccStream::new(vec![0u8; 32]);
+            let mut cmds = Cursor::new(vec![2u8]); // width = (2&3)+1 = 3 -> invalid
+            assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_err());
+            let mut cmds = Cursor::new(vec![3u8 << 2]); // order = 3 -> invalid
+            assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_err());
+            // Explicit stride < width (flags: width=2 -> 1, custom stride -> 16; stride=1)
+            let mut cmds = Cursor::new(vec![1u8 | 16u8, 1u8]);
+            assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_err());
+            // Valid order=2, width=4, custom stride=4, num=4
+            let mut cmds = Cursor::new(vec![3u8 | (2u8 << 2) | 16u8, 4u8, 4u8]);
+            assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_ok());
+            // Unknown command -> InvalidIccStream
+            let mut cmds = Cursor::new(Vec::new());
+            assert!(read_single_command(&mut data, &mut cmds, &mut cur, 99).is_err());
+        }
+    }
 }
