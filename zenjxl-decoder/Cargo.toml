@@ -76,7 +76,6 @@ wasm128 = ["jxl_simd/wasm128"]
 cms = ["dep:lcms"]
 brob = ["dep:brotli"]
 jpeg = ["brob"]
-allow-unsafe = []
 # Dev-only: re-exports the pub(crate) transform kernels so benches/kernel_tiers.rs
 # can instantiate them against each SIMD descriptor. Never enable in a published
 # build — it is not public API.

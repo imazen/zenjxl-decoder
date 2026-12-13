@@ -80,47 +80,6 @@ impl<'a> JxlOutputBuffer<'a> {
         }
     }
 
-    /// Creates a new JxlOutputBuffer from raw pointers.
-    /// It is guaranteed that `buf` will never be used to write uninitialized data.
-    ///
-    /// # Safety
-    /// - `buf` must be valid for writes for all bytes in the range
-    ///   `buf[i*bytes_between_rows..i*bytes_between_rows+bytes_per_row]` for all values of `i`
-    ///   from `0` to `num_rows-1`.
-    /// - The bytes in these ranges must not be accessed as long as the returned `Self` is in scope.
-    /// - All the bytes in those ranges (and in between) must be part of the same allocated object.
-    #[cfg(feature = "allow-unsafe")]
-    #[allow(unsafe_code)]
-    pub unsafe fn new_from_ptr(
-        buf: *mut std::mem::MaybeUninit<u8>,
-        num_rows: usize,
-        bytes_per_row: usize,
-        bytes_between_rows: usize,
-    ) -> Self {
-        RawImageBuffer::check_vals(num_rows, bytes_per_row, bytes_between_rows);
-        let total_len = if num_rows == 0 {
-            0
-        } else {
-            (num_rows - 1) * bytes_between_rows + bytes_per_row
-        };
-        let data = if total_len == 0 {
-            &mut []
-        } else {
-            // SAFETY: Caller guarantees `buf` is valid for `total_len` bytes.
-            // MaybeUninit<u8> and u8 have identical layout.
-            unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, total_len) }
-        };
-        Self {
-            storage: BufferStorage::Contiguous {
-                data,
-                bytes_between_rows,
-            },
-            bytes_per_row,
-            num_rows,
-            row_offset: 0,
-        }
-    }
-
     pub(crate) fn reborrow(lender: &'a mut JxlOutputBuffer<'_>) -> JxlOutputBuffer<'a> {
         JxlOutputBuffer {
             storage: match &mut lender.storage {

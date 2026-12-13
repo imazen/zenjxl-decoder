@@ -249,9 +249,7 @@ pub fn decode_frames<In: JxlBitstreamInputExt>(
 
         let section_start = Instant::now();
 
-        // Use uninit allocation — the decoder fully populates every pixel.
-        // With allow-unsafe, this avoids page-faulting ~75MB of output memory
-        // upfront (saves ~40ms for 4K images).
+        // The decoder fills the visible pixels of these initialized buffers.
         let mut outputs = vec![OwnedRawImage::new_uninit((
             byte_size.0 * samples_per_pixel,
             byte_size.1,

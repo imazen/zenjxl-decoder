@@ -169,7 +169,6 @@ To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with
 | `threads` | — | Rayon-based parallel group decode and render |
 | `cms` | — | [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC-profile color transforms (`api::Lcms`, bit-exact port of Little CMS 2.20); custom CMS backends and raw CMYK do not require this feature |
 | `jpeg` | — | Lossless JPEG reconstruction from JXL containers (pulls in `brotli`) |
-| `allow-unsafe` | — | Opt into a small set of `unsafe` fast paths guarded by safe fallbacks (the default build is `#![forbid(unsafe_code)]`) |
 
 ## What's different from upstream
 

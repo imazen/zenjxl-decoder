@@ -143,7 +143,7 @@ heaptrack-decode *ARGS:
     heaptrack --output /tmp/zenjxl-ht ./target/release/examples/heaptrack_decode {{ARGS}}
 
 # Mirrors .github/workflows/ci.yml: fmt check, clippy with all / no features,
-# tests with all features, with none, and with `threads` but no `allow-unsafe`.
+# tests with all features, with none, and with `threads,all-simd`.
 # Local CI gate -- run before every push
 ci:
     cargo fmt --all -- --check

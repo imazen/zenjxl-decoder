@@ -78,9 +78,7 @@ jobs:
             features: avx512
           - os: ubuntu-24.04-arm
             features: neon
-          # The parallel decode path under `#![forbid(unsafe_code)]`: `threads`
-          # without `allow-unsafe` (the `all` run has both), one x86 and one
-          # aarch64 runner.
+          # Exercise parallel decoding with SIMD on x86 and aarch64.
           - os: ubuntu-latest
             features: threads-safe
           - os: ubuntu-24.04-arm
@@ -108,7 +106,7 @@ jobs:
         if: matrix.features == 'none'
         run: cargo test --release --all --no-fail-fast --no-default-features
 
-      - name: Test (threads, no allow-unsafe)
+      - name: Test (threads and SIMD)
         if: matrix.features == 'threads-safe'
         run: cargo test --release --all --no-fail-fast --no-default-features --features threads,all-simd
 

@@ -1,5 +1,5 @@
 # zenjxl-decoder public API — additions from non-default features
-# features: all-simd,allow-unsafe,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128
+# features: all-simd,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,threads,tracing,wasm128
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -12,21 +12,20 @@
 #   pub types (struct/enum/trait/alias)         1
 #   free functions                              5
 #   inherent methods                            5
-#   enum variants                               2
+#   enum variants                               1
 #   trait roster entries (type × trait)         4
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
-#   (root)                            3
+#   (root)                            2
 #   api                              10
 
-## items (11 lines)
+## items (10 lines)
 
 pub api::Error::InvalidJbrd(alloc::string::String)
 pub fn api::JxlDecoder<S>::take_jpeg_reconstruction(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn api::JxlDecoderInner::jpeg_reconstruction_error(&self) -> core::option::Option<&api::Error>
 pub fn api::JxlDecoderInner::take_jpeg_reconstruction(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
-pub unsafe fn api::JxlOutputBuffer<'a>::new_from_ptr(*mut core::mem::maybe_uninit::MaybeUninit<u8>, usize, usize, usize) -> Self
 pub struct api::Lcms
 pub fn api::Lcms::new() -> Self
 pub fn api::OwnedRawImage::prefault_parallel(&mut self, bool)

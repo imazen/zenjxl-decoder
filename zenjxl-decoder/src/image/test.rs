@@ -96,8 +96,7 @@ fn image_from_raw_rejects_misaligned_offset() {
     // Regression test (libjxl/jxl-rs#757): Image<T>::from_raw used to check the base
     // RawImageBuffer alignment but not OwnedRawImage's byte offset. This safe construction
     // leaves the allocation itself 4-byte aligned while making row(0) start one byte later;
-    // accepting it would let Image::<u32>::row create a misaligned &[u32], which is UB on the
-    // `allow-unsafe` cast path.
+    // accepting it would cause a later row conversion to panic on a misaligned address.
     let raw = OwnedRawImage::new_zeroed_with_padding((4, 1), (1, 0), (1, 0)).unwrap();
     let _ = Image::<u32>::from_raw(raw);
 }

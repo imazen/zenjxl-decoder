@@ -37,9 +37,7 @@
 //!
 //! # Safety
 //!
-//! The main `jxl` crate is `#![forbid(unsafe_code)]` by default. Enabling the
-//! `allow-unsafe` feature opts into a small set of `unsafe` fast paths guarded
-//! by safe fallbacks.
+//! The main `jxl` crate forbids unsafe code in every feature configuration.
 //!
 //! # Features
 //!
@@ -49,14 +47,12 @@
 //! - `brob` -- brotli decompression of `brob`-wrapped `Exif` / `xml ` metadata boxes.
 //! - `jpeg` -- lossless JPEG reconstruction from JXL containers (implies `brob`).
 //! - `all-simd` / `sse42` / `avx` / `avx512` / `neon` / `wasm128` -- SIMD backends.
-//! - `allow-unsafe` -- opt in to `unsafe` fast paths.
 //!
 //! # License
 //!
 //! BSD-3-Clause, matching upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs).
 
-#![cfg_attr(not(feature = "allow-unsafe"), forbid(unsafe_code))]
-#![cfg_attr(feature = "allow-unsafe", deny(unsafe_code))]
+#![forbid(unsafe_code)]
 
 // Enables `at!()` source-location tracking (`whereat`) and clickable GitHub
 // links in error traces. The `path` matches this crate's location within the
