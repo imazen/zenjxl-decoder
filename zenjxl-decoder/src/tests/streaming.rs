@@ -1089,19 +1089,35 @@ mod explicit_eof_streaming_tests {
     #[cfg(feature = "jpeg")]
     #[test]
     fn chunked_jpeg_reconstruction_matches_oneshot() {
-        let data = crate::util::test::fixture_bytes("3x3_jpeg_recompression.jxl");
-        let expected_jpeg = crate::api::reconstruct_jpeg(&data)
-            .unwrap()
-            .expect("3x3_jpeg_recompression.jxl carries jbrd");
+        for (name, data, chunks) in [
+            (
+                "3x3_jpeg_recompression.jxl",
+                crate::util::test::fixture_bytes("3x3_jpeg_recompression.jxl"),
+                &[13usize, 64][..],
+            ),
+            (
+                "jpeg-multigroup/crop_520x264_420.jxl",
+                testdata_bytes("jpeg-multigroup/crop_520x264_420.jxl"),
+                &[256usize, 1024][..],
+            ),
+        ] {
+            let expected_jpeg = crate::api::reconstruct_jpeg(&data)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name} carries jbrd"));
 
-        for &chunk_size in &[13usize, 64] {
-            let mut feeder = ChunkFeeder::from_chunk_size(&data, chunk_size, false);
-            let got = decode_typed_feeder(
-                &mut feeder,
-                JxlDecoderOptions::default().with_parallel(false),
-            )
-            .unwrap();
-            assert_eq!(got.jpeg.as_deref(), Some(expected_jpeg.as_slice()));
+            for &chunk_size in chunks {
+                let mut feeder = ChunkFeeder::from_chunk_size(&data, chunk_size, false);
+                let got = decode_typed_feeder(
+                    &mut feeder,
+                    JxlDecoderOptions::default().with_parallel(false),
+                )
+                .unwrap();
+                assert_eq!(
+                    got.jpeg.as_deref(),
+                    Some(expected_jpeg.as_slice()),
+                    "{name} chunk={chunk_size}"
+                );
+            }
         }
     }
 

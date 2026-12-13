@@ -841,23 +841,16 @@ impl CodestreamParser {
                     self.process_without_output = false;
                     self.auto_skipping_visible = false;
                     if regular_frame && !was_skipping {
-                        // JBRD reconstruction: the trailing Exif / XMP / brob
-                        // metadata boxes follow the frame's codestream. When the
-                        // codestream is large the section reads stop exactly at
-                        // the frame end without over-reading the trailing boxes,
-                        // so drive the box parser through them now — otherwise
-                        // EXIF/XMP/ICC are silently dropped from the reconstructed
-                        // APPn markers. `OutOfBounds` is the clean EOF after the
-                        // last box; only fires when a reconstruction is pending,
-                        // so non-JPEG decodes are unaffected.
+                        // JBRD reconstruction: trailing Exif / XMP / brob
+                        // metadata boxes follow the final frame's codestream.
+                        // Once no more frames remain (`!self.has_more_frames`),
+                        // drive the box parser through them so a single-buffer
+                        // caller calling `take_jpeg_reconstruction` immediately
+                        // after frame decode sees trailing APPn metadata, while
+                        // avoiding skipping unread subsequent frames when
+                        // `has_more_frames` is still true.
                         #[cfg(feature = "jpeg")]
-                        if self.jpeg_recon.is_some() {
-                            match box_parser.drain_after_codestream(input) {
-                                Ok(()) => {}
-                                Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {}
-                                Err(e) => return Err(e),
-                            }
-                        }
+                        self.maybe_drain_jpeg_trailing_boxes(box_parser, input)?;
                         return Ok(());
                     }
                     continue;
@@ -1133,5 +1126,107 @@ impl CodestreamParser {
             embedded_color_profile.clone()
         };
         self.output_color_profile = Some(output_color_profile);
+    }
+
+    /// Eagerly drains trailing container boxes once the final frame of a JBRD
+    /// transcode has finished (`!self.has_more_frames`). Guarding on
+    /// `!self.has_more_frames` ensures unread bytes of subsequent frames are
+    /// never skipped. `drain_after_codestream` turns `OutOfBounds` at EOF into
+    /// `Ok(())`, so an `OutOfBounds` ignored here signals a temporary short
+    /// read (`!input.is_eof()`) to be resumed by the caller's trailing
+    /// `process` call.
+    #[cfg(feature = "jpeg")]
+    fn maybe_drain_jpeg_trailing_boxes(
+        &self,
+        box_parser: &mut BoxParser,
+        input: &mut dyn JxlBitstreamInput,
+    ) -> Result<()> {
+        if self.jpeg_recon.is_some() && !self.has_more_frames {
+            match box_parser.drain_after_codestream(input) {
+                Ok(()) => {}
+                Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "jpeg"))]
+mod jpeg_drain_tests {
+    use super::*;
+    use crate::jpeg::data::JpegData;
+
+    fn empty_jpeg_data() -> JpegData {
+        JpegData {
+            width: 0,
+            height: 0,
+            restart_interval: 0,
+            app_data: Vec::new(),
+            app_marker_type: Vec::new(),
+            com_data: Vec::new(),
+            quant: Vec::new(),
+            huffman_code: Vec::new(),
+            components: Vec::new(),
+            scan_info: Vec::new(),
+            marker_order: Vec::new(),
+            inter_marker_data: Vec::new(),
+            tail_data: Vec::new(),
+            has_zero_padding_bit: false,
+            padding_bits: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn jpeg_eager_drain_does_not_skip_unread_frames_while_has_more_frames() {
+        let mut container = vec![0, 0, 0, 12, b'J', b'X', b'L', b' ', 13, 10, 0x87, 10];
+        let ftyp = b"jxl \0\0\0\0jxl ";
+        container.extend_from_slice(&((8 + ftyp.len()) as u32).to_be_bytes());
+        container.extend_from_slice(b"ftyp");
+        container.extend_from_slice(ftyp);
+        // jxlc holding 4 bytes of Frame 0 + 32 unread bytes of Frame 1
+        let jxlc_payload = [0x11u8; 36];
+        container.extend_from_slice(&((8 + jxlc_payload.len()) as u32).to_be_bytes());
+        container.extend_from_slice(b"jxlc");
+        container.extend_from_slice(&jxlc_payload);
+        // Trailing Exif box
+        let exif_body = b"\0\0\0\0II*\0trailing";
+        container.extend_from_slice(&((8 + exif_body.len()) as u32).to_be_bytes());
+        container.extend_from_slice(b"Exif");
+        container.extend_from_slice(exif_body);
+
+        let mut box_parser = BoxParser::new();
+        let mut slice = container.as_slice();
+        // Enter jxlc and consume only Frame 0's 4 bytes, leaving 32 bytes for Frame 1.
+        let avail = box_parser.get_more_codestream(&mut slice).unwrap();
+        assert_eq!(avail, 36);
+        let mut frame0 = [0u8; 4];
+        let take = box_parser
+            .box_buffer
+            .take(&mut [IoSliceMut::new(&mut frame0)]);
+        assert_eq!(take, 4);
+        box_parser.consume_codestream(4);
+
+        let buffered_before = box_parser.box_buffer.len();
+        let slice_len_before = slice.len();
+
+        let mut cs_parser = CodestreamParser::new();
+        cs_parser.jpeg_recon = Some(empty_jpeg_data());
+        cs_parser.has_more_frames = true;
+
+        // While has_more_frames is true, eager drain must not touch Frame 1 bytes or Exif.
+        cs_parser
+            .maybe_drain_jpeg_trailing_boxes(&mut box_parser, &mut slice)
+            .unwrap();
+        assert_eq!(box_parser.box_buffer.len(), buffered_before);
+        assert_eq!(slice.len(), slice_len_before);
+        assert!(box_parser.exif.is_none());
+
+        // Once the final frame finishes (!has_more_frames), eager drain captures Exif.
+        cs_parser.has_more_frames = false;
+        cs_parser
+            .maybe_drain_jpeg_trailing_boxes(&mut box_parser, &mut slice)
+            .unwrap();
+        assert_eq!(box_parser.exif.as_deref(), Some(&b"II*\0trailing"[..]));
     }
 }
