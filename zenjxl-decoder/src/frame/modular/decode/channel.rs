@@ -411,8 +411,96 @@ fn try_decode_single_gradient_ans(
     true
 }
 
+/// Cold row-0 helper for `decode_single_gradient_ans_lz77_inner`: decoded once
+/// per channel outside the 12-way `(LOG_ALPHA, UINT_KIND)` monomorphization.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn decode_single_gradient_ans_lz77_row0(
+    channel: &mut ModularChannel,
+    ans: &AnsCodes,
+    cluster: usize,
+    dist_cluster: usize,
+    uint: HybridUint,
+    len_uint: HybridUint,
+    dist_uint: HybridUint,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+) {
+    let width = channel.data.size().0;
+    let mut fb = br.take_fast();
+    let (lz, mut ans_state, lz77_repeat, arithmetic_overflow, err_nbits_acc) =
+        reader.as_lz77_parts().unwrap();
+    let min_symbol = lz.min_symbol();
+    let min_length = lz.min_length();
+    let mut copy_pos = lz.copy_pos();
+    let mut num_to_copy = lz.num_to_copy();
+    let mut num_decoded = lz.num_decoded();
+    let mut nbits_acc = 0u32;
+
+    let row = &mut channel.data.row_mut(0)[..width];
+    let mut left = 0i32;
+    let mut x = 0usize;
+    while x < width {
+        if num_to_copy > 0 {
+            let run = (num_to_copy as usize).min(width - x);
+            let window = lz.window_mut();
+            for p in &mut row[x..x + run] {
+                let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
+                copy_pos += 1;
+                window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                num_decoded += 1;
+                left = left.wrapping_add(unpack_signed(sym));
+                *p = left;
+            }
+            num_to_copy -= run as u32;
+            x += run;
+            continue;
+        }
+        fb.refill_optimistic();
+        let token = ans.read_fast(&mut fb, &mut ans_state, cluster);
+        if let Some(lz_token) = token.checked_sub(min_symbol) {
+            if num_decoded == 0 {
+                *lz77_repeat = true;
+                row[x] = left;
+                x += 1;
+                continue;
+            }
+            let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
+            let Some(count) = count.checked_add(min_length) else {
+                *arithmetic_overflow = true;
+                row[x] = left;
+                x += 1;
+                continue;
+            };
+            fb.refill_optimistic();
+            let dist_tok = ans.read_fast(&mut fb, &mut ans_state, dist_cluster);
+            let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
+            lz.set_copy_progress(copy_pos, 0, num_decoded);
+            lz.apply_copy(dist_sym, count);
+            copy_pos = lz.copy_pos();
+            num_to_copy = lz.num_to_copy();
+            num_decoded = lz.num_decoded();
+        } else {
+            let sym = uint.read_fast(token, &mut fb, &mut nbits_acc);
+            let window = lz.window_mut();
+            window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+            num_decoded += 1;
+            left = left.wrapping_add(unpack_signed(sym));
+            row[x] = left;
+            x += 1;
+        }
+    }
+
+    lz.set_copy_progress(copy_pos, num_to_copy, num_decoded);
+    *err_nbits_acc |= nbits_acc;
+    reader.set_ans_state(ans_state);
+    br.put_fast(fb);
+}
+
 /// Dedicated tight row loop for a single-Gradient leaf decoded with ANS and
 /// non-RLE LZ77 (common in `cjxl --faster_decoding=4` on maps/screenshots).
+/// Caller decodes row 0 via `decode_single_gradient_ans_lz77_row0`.
 #[archmage::attune(_v3, dispatch)]
 #[allow(clippy::too_many_arguments)]
 fn decode_single_gradient_ans_lz77_inner<
@@ -451,69 +539,9 @@ fn decode_single_gradient_ans_lz77_inner<
         }};
     }
 
-    for y in 0..height {
+    for y in 1..height {
         let [row, top] = channel.data.distinct_full_rows_mut([y + 2, y + 1]);
         let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
-        if y == 0 {
-            let mut left = 0i32;
-            let mut x = 0usize;
-            while x < width {
-                if num_to_copy > 0 {
-                    let run = (num_to_copy as usize).min(width - x);
-                    let window = lz.window_mut();
-                    for p in &mut row[x..x + run] {
-                        let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
-                        copy_pos += 1;
-                        window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
-                        num_decoded += 1;
-                        left = left.wrapping_add(unpack_signed(sym));
-                        *p = left;
-                    }
-                    num_to_copy -= run as u32;
-                    x += run;
-                    continue;
-                }
-                fb.refill_optimistic();
-                let token =
-                    AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(buckets, &mut fb, &mut ans_state);
-                if let Some(lz_token) = token.checked_sub(min_symbol) {
-                    if num_decoded == 0 {
-                        *lz77_repeat = true;
-                        row[x] = left;
-                        x += 1;
-                        continue;
-                    }
-                    let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
-                    let Some(count) = count.checked_add(min_length) else {
-                        *arithmetic_overflow = true;
-                        row[x] = left;
-                        x += 1;
-                        continue;
-                    };
-                    fb.refill_optimistic();
-                    let dist_tok = AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(
-                        dist_buckets,
-                        &mut fb,
-                        &mut ans_state,
-                    );
-                    let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
-                    lz.set_copy_progress(copy_pos, 0, num_decoded);
-                    lz.apply_copy(dist_sym, count);
-                    copy_pos = lz.copy_pos();
-                    num_to_copy = lz.num_to_copy();
-                    num_decoded = lz.num_decoded();
-                } else {
-                    let sym = decode_lit!(token);
-                    let window = lz.window_mut();
-                    window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
-                    num_decoded += 1;
-                    left = left.wrapping_add(unpack_signed(sym));
-                    row[x] = left;
-                    x += 1;
-                }
-            }
-            continue;
-        }
 
         let top = &top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
         let mut left = top[0];
@@ -595,6 +623,93 @@ fn decode_single_gradient_ans_lz77_inner<
     br.put_fast(fb);
 }
 
+/// Cold row-0 helper for `decode_single_gradient_prefix_lz77_inner`.
+#[cold]
+#[inline(never)]
+fn decode_single_gradient_prefix_lz77_row0(
+    channel: &mut ModularChannel,
+    parts: &PrefixLz77Parts<'_>,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+) {
+    let &PrefixLz77Parts {
+        table,
+        dist_table,
+        uint,
+        len_uint,
+        dist_uint,
+    } = parts;
+    let width = channel.data.size().0;
+    let mut fb = br.take_fast();
+    let (lz, _ans_state, lz77_repeat, arithmetic_overflow, err_nbits_acc) =
+        reader.as_lz77_parts().unwrap();
+    let min_symbol = lz.min_symbol();
+    let min_length = lz.min_length();
+    let mut copy_pos = lz.copy_pos();
+    let mut num_to_copy = lz.num_to_copy();
+    let mut num_decoded = lz.num_decoded();
+    let mut nbits_acc = 0u32;
+
+    let row = &mut channel.data.row_mut(0)[..width];
+    let mut left = 0i32;
+    let mut x = 0usize;
+    while x < width {
+        if num_to_copy > 0 {
+            let run = (num_to_copy as usize).min(width - x);
+            let window = lz.window_mut();
+            for p in &mut row[x..x + run] {
+                let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
+                copy_pos += 1;
+                window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+                num_decoded += 1;
+                left = left.wrapping_add(unpack_signed(sym));
+                *p = left;
+            }
+            num_to_copy -= run as u32;
+            x += run;
+            continue;
+        }
+        fb.refill_optimistic();
+        let token = table.read_fast(&mut fb);
+        if let Some(lz_token) = token.checked_sub(min_symbol) {
+            if num_decoded == 0 {
+                *lz77_repeat = true;
+                row[x] = left;
+                x += 1;
+                continue;
+            }
+            let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
+            let Some(count) = count.checked_add(min_length) else {
+                warn!(count, min_length, "LZ77 num_to_copy overflow");
+                *arithmetic_overflow = true;
+                row[x] = left;
+                x += 1;
+                continue;
+            };
+            fb.refill_optimistic();
+            let dist_tok = dist_table.read_fast(&mut fb);
+            let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
+            lz.set_copy_progress(copy_pos, 0, num_decoded);
+            lz.apply_copy(dist_sym, count);
+            copy_pos = lz.copy_pos();
+            num_to_copy = lz.num_to_copy();
+            num_decoded = lz.num_decoded();
+        } else {
+            let sym = uint.read_fast(token, &mut fb, &mut nbits_acc);
+            let window = lz.window_mut();
+            window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
+            num_decoded += 1;
+            left = left.wrapping_add(unpack_signed(sym));
+            row[x] = left;
+            x += 1;
+        }
+    }
+
+    lz.set_copy_progress(copy_pos, num_to_copy, num_decoded);
+    *err_nbits_acc |= nbits_acc;
+    br.put_fast(fb);
+}
+
 /// Dedicated tight row loop for a single-Gradient leaf decoded with prefix
 /// codes and non-RLE LZ77. This is the lossless shape written by jixel's
 /// fast encoder: `Speed::Fast` uses Huffman codes, while
@@ -602,7 +717,7 @@ fn decode_single_gradient_ans_lz77_inner<
 /// Gradient leaf per channel. The generic reader pays the LZ77 state machine,
 /// `Codes` dispatch, and hybrid-uint indirection for every sample; this loop
 /// keeps the bit cursor and copy state in registers like the ANS counterpart
-/// above.
+/// above. Caller decodes row 0 via `decode_single_gradient_prefix_lz77_row0`.
 #[archmage::attune(_v3, dispatch)]
 fn decode_single_gradient_prefix_lz77_inner<const UINT_KIND: u8>(
     channel: &mut ModularChannel,
@@ -639,65 +754,9 @@ fn decode_single_gradient_prefix_lz77_inner<const UINT_KIND: u8>(
         }};
     }
 
-    for y in 0..height {
+    for y in 1..height {
         let [row, top] = channel.data.distinct_full_rows_mut([y + 2, y + 1]);
         let row = &mut row[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
-        if y == 0 {
-            let mut left = 0i32;
-            let mut x = 0usize;
-            while x < width {
-                if num_to_copy > 0 {
-                    let run = (num_to_copy as usize).min(width - x);
-                    let window = lz.window_mut();
-                    for p in &mut row[x..x + run] {
-                        let sym = window[(copy_pos & Lz77State::WINDOW_MASK) as usize];
-                        copy_pos += 1;
-                        window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
-                        num_decoded += 1;
-                        left = left.wrapping_add(unpack_signed(sym));
-                        *p = left;
-                    }
-                    num_to_copy -= run as u32;
-                    x += run;
-                    continue;
-                }
-                fb.refill_optimistic();
-                let token = table.read_fast(&mut fb);
-                if let Some(lz_token) = token.checked_sub(min_symbol) {
-                    if num_decoded == 0 {
-                        *lz77_repeat = true;
-                        row[x] = left;
-                        x += 1;
-                        continue;
-                    }
-                    let count = len_uint.read_fast(lz_token, &mut fb, &mut nbits_acc);
-                    let Some(count) = count.checked_add(min_length) else {
-                        warn!(count, min_length, "LZ77 num_to_copy overflow");
-                        *arithmetic_overflow = true;
-                        row[x] = left;
-                        x += 1;
-                        continue;
-                    };
-                    fb.refill_optimistic();
-                    let dist_tok = dist_table.read_fast(&mut fb);
-                    let dist_sym = dist_uint.read_fast(dist_tok, &mut fb, &mut nbits_acc);
-                    lz.set_copy_progress(copy_pos, 0, num_decoded);
-                    lz.apply_copy(dist_sym, count);
-                    copy_pos = lz.copy_pos();
-                    num_to_copy = lz.num_to_copy();
-                    num_decoded = lz.num_decoded();
-                } else {
-                    let sym = decode_lit!(token);
-                    let window = lz.window_mut();
-                    window[(num_decoded & Lz77State::WINDOW_MASK) as usize] = sym;
-                    num_decoded += 1;
-                    left = left.wrapping_add(unpack_signed(sym));
-                    row[x] = left;
-                    x += 1;
-                }
-            }
-            continue;
-        }
 
         let top = &top[IMAGE_OFFSET.0..IMAGE_OFFSET.0 + width];
         let mut left = top[0];
@@ -811,10 +870,15 @@ fn try_decode_single_gradient_prefix_lz77(
     } else {
         0
     };
-    match uint_kind {
-        1 => decode_single_gradient_prefix_lz77_inner::<1>(channel, parts, reader, br),
-        2 => decode_single_gradient_prefix_lz77_inner::<2>(channel, parts, reader, br),
-        _ => decode_single_gradient_prefix_lz77_inner::<0>(channel, parts, reader, br),
+    if height > 0 {
+        decode_single_gradient_prefix_lz77_row0(channel, &parts, reader, br);
+    }
+    if height > 1 {
+        match uint_kind {
+            1 => decode_single_gradient_prefix_lz77_inner::<1>(channel, parts, reader, br),
+            2 => decode_single_gradient_prefix_lz77_inner::<2>(channel, parts, reader, br),
+            _ => decode_single_gradient_prefix_lz77_inner::<0>(channel, parts, reader, br),
+        }
     }
     #[cfg(test)]
     tests::record_prefix_lz77_use();
@@ -841,6 +905,10 @@ fn try_decode_single_gradient_ans_lz77(
     if reader.as_lz77_parts().is_none() {
         return false;
     }
+    let log_alpha = ans.log_alpha_size();
+    if !(5..=8).contains(&log_alpha) {
+        return false;
+    }
     let dist_cluster = histograms.lz_dist_cluster();
     let buckets = ans.cluster_buckets(cluster);
     let dist_buckets = ans.cluster_buckets(dist_cluster);
@@ -853,6 +921,24 @@ fn try_decode_single_gradient_ans_lz77(
     } else {
         0
     };
+
+    let height = channel.data.size().1;
+    if height > 0 {
+        decode_single_gradient_ans_lz77_row0(
+            channel,
+            ans,
+            cluster,
+            dist_cluster,
+            uint,
+            len_uint,
+            dist_uint,
+            reader,
+            br,
+        );
+    }
+    if height <= 1 {
+        return true;
+    }
 
     macro_rules! dispatch_lz {
         ($log_alpha:expr, $n:expr) => {{
@@ -872,12 +958,12 @@ fn try_decode_single_gradient_ans_lz77(
         }};
     }
 
-    match ans.log_alpha_size() {
+    match log_alpha {
         5 => dispatch_lz!(5, 32),
         6 => dispatch_lz!(6, 64),
         7 => dispatch_lz!(7, 128),
         8 => dispatch_lz!(8, 256),
-        _ => return false,
+        _ => unreachable!(),
     }
     true
 }
@@ -889,12 +975,7 @@ fn try_decode_single_gradient_ans_lz77(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn decode_bitset_ans_edge<
-    'a,
-    const HAS_WP: bool,
-    const LEAF_BUCKETS: usize,
-    const CONFIG_420: bool,
->(
+fn decode_bitset_ans_edge<'a, const HAS_WP: bool, const CONFIG_420: bool>(
     bitset: &BitsetTreeView<'_>,
     ans: &AnsCodes,
     uint_configs: &[HybridUint],
@@ -917,9 +998,7 @@ fn decode_bitset_ans_edge<
         property_buffer,
         used_mask,
     );
-    let pred_res = bitset
-        .leaf::<LEAF_BUCKETS>(property_buffer)
-        .prediction(pd, wp_pred);
+    let pred_res = bitset.leaf_dynamic(property_buffer).prediction(pd, wp_pred);
     cursor.fb.refill_optimistic();
     let ctx = pred_res.context as usize;
     let tok = ans.read_fast(&mut cursor.fb, &mut cursor.ans, ctx);
@@ -987,7 +1066,7 @@ fn decode_bitset_ans<
         if y == 0 || width <= 4 {
             for x in 0..width {
                 let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-                let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, LEAF_BUCKETS, CONFIG_420>(
+                let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, CONFIG_420>(
                     bitset,
                     ans,
                     uint_configs,
@@ -1016,7 +1095,7 @@ fn decode_bitset_ans<
         let mut last = 0i32;
         for x in 0..2 {
             pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, LEAF_BUCKETS, CONFIG_420>(
+            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, CONFIG_420>(
                 bitset,
                 ans,
                 uint_configs,
@@ -1076,7 +1155,7 @@ fn decode_bitset_ans<
 
         for x in width - 2..width {
             let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, LEAF_BUCKETS, CONFIG_420>(
+            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, CONFIG_420>(
                 bitset,
                 ans,
                 uint_configs,
@@ -1107,11 +1186,78 @@ fn decode_bitset_ans<
     }
 }
 
-/// Generic-reader channel loop for `BitsetTreeView` (Huffman, LZ77,
-/// or single-symbol constant residuals).
-#[archmage::attune(_v3, dispatch)]
+/// Out-of-line symbol read for the non-ANS `BitsetTreeView` fallback so the
+/// full Huffman/LZ77/RLE state machine is never duplicated per loop or branch.
+#[inline(never)]
+fn read_signed_generic_symbol(
+    reader: &mut SymbolReader,
+    histograms: &Histograms,
+    br: &mut BitReader<'_>,
+    single_value: Option<i32>,
+    config_420: bool,
+    cluster: usize,
+) -> i32 {
+    if let Some(sv) = single_value {
+        sv
+    } else if config_420 {
+        reader.read_signed_clustered_config_420(histograms, br, cluster)
+    } else {
+        unpack_signed(reader.read_unsigned_clustered(histograms, br, cluster))
+    }
+}
+
+/// Cold border-pixel helper for `decode_bitset_generic`.
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize, const DEFAULT_WP: bool>(
+fn decode_bitset_generic_edge<const HAS_WP: bool>(
+    bitset: &BitsetTreeView<'_>,
+    histograms: &Histograms,
+    reader: &mut SymbolReader,
+    br: &mut BitReader<'_>,
+    single_value: Option<i32>,
+    config_420: bool,
+    pd: PredictionData,
+    x: usize,
+    y: usize,
+    wp_cursor: Option<&mut crate::frame::modular::predict::WpRowCursor<'_>>,
+    references: &Image<i32>,
+    property_buffer: &mut [i32],
+    used_mask: u32,
+) -> i32 {
+    let mut wp_cur = wp_cursor;
+    let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, false, false>(
+        pd,
+        wp_cur.as_deref_mut(),
+        x,
+        y,
+        references,
+        property_buffer,
+        used_mask,
+    );
+    let pred_res = bitset.leaf_dynamic(property_buffer).prediction(pd, wp_pred);
+    let dec = read_signed_generic_symbol(
+        reader,
+        histograms,
+        br,
+        single_value,
+        config_420,
+        pred_res.context as usize,
+    );
+    let val = make_pixel(dec, pred_res.multiplier, pred_res.guess);
+    if HAS_WP {
+        wp_cur.unwrap().update_errors(x, val);
+    }
+    val
+}
+
+/// Generic-reader channel loop for `BitsetTreeView` (Huffman, LZ77,
+/// or single-symbol constant residuals). Kept compact with out-of-line
+/// symbol/leaf/edge helpers so code size stays small while plain-ANS lossless
+/// uses the specialized `decode_bitset_ans` path.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn decode_bitset_generic<const HAS_WP: bool>(
     buffers: &mut [&mut ModularChannel],
     chan: usize,
     bitset: &BitsetTreeView<'_>,
@@ -1128,35 +1274,6 @@ fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize, const DE
     let mut wp_state = wp_state;
     let (width, height) = buffers[chan].data.size();
     let uses_refs = used_mask >> 16 != 0;
-
-    macro_rules! decode_px {
-        ($pd:expr, $x:expr, $y:expr, $wp_cur:expr, $interior:expr) => {{
-            let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, $interior, DEFAULT_WP>(
-                $pd,
-                $wp_cur.as_mut(),
-                $x,
-                $y,
-                references,
-                property_buffer,
-                used_mask,
-            );
-            let pred_res = bitset
-                .leaf::<LEAF_BUCKETS>(property_buffer)
-                .prediction($pd, wp_pred);
-            let dec = if let Some(sv) = single_value {
-                sv
-            } else if config_420 {
-                reader.read_signed_clustered_config_420(histograms, br, pred_res.context as usize)
-            } else {
-                reader.read_signed_clustered_inline(histograms, br, pred_res.context as usize)
-            };
-            let val = make_pixel(dec, pred_res.multiplier, pred_res.guess);
-            if HAS_WP {
-                $wp_cur.as_mut().unwrap().update_errors($x, val);
-            }
-            val
-        }};
-    }
 
     for y in 0..height {
         if uses_refs {
@@ -1178,7 +1295,21 @@ fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize, const DE
         if y == 0 || width <= 4 {
             for x in 0..width {
                 let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-                let val = decode_px!(pd, x, y, wp_cursor, false);
+                let val = decode_bitset_generic_edge::<HAS_WP>(
+                    bitset,
+                    histograms,
+                    reader,
+                    br,
+                    single_value,
+                    config_420,
+                    pd,
+                    x,
+                    y,
+                    wp_cursor.as_mut(),
+                    references,
+                    property_buffer,
+                    used_mask,
+                );
                 row[x] = val;
             }
             continue;
@@ -1188,7 +1319,21 @@ fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize, const DE
         let mut last = 0i32;
         for x in 0..2 {
             pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let val = decode_px!(pd, x, y, wp_cursor, false);
+            let val = decode_bitset_generic_edge::<HAS_WP>(
+                bitset,
+                histograms,
+                reader,
+                br,
+                single_value,
+                config_420,
+                pd,
+                x,
+                y,
+                wp_cursor.as_mut(),
+                references,
+                property_buffer,
+                used_mask,
+            );
             row[x] = val;
             last = val;
         }
@@ -1199,14 +1344,49 @@ fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize, const DE
         for (i, ((r, &trr), &tt)) in row_mid.iter_mut().zip(top_trr).zip(toptop_mid).enumerate() {
             let x = 2 + i;
             pd = pd.update_for_interior_row_fast(last, trr, tt);
-            let val = decode_px!(pd, x, y, wp_cursor, true);
+            let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, true, false>(
+                pd,
+                wp_cursor.as_mut(),
+                x,
+                y,
+                references,
+                property_buffer,
+                used_mask,
+            );
+            let pred_res = bitset.leaf_dynamic(property_buffer).prediction(pd, wp_pred);
+            let dec = read_signed_generic_symbol(
+                reader,
+                histograms,
+                br,
+                single_value,
+                config_420,
+                pred_res.context as usize,
+            );
+            let val = make_pixel(dec, pred_res.multiplier, pred_res.guess);
+            if HAS_WP {
+                wp_cursor.as_mut().unwrap().update_errors(x, val);
+            }
             *r = val;
             last = val;
         }
 
         for x in width - 2..width {
             let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let val = decode_px!(pd, x, y, wp_cursor, false);
+            let val = decode_bitset_generic_edge::<HAS_WP>(
+                bitset,
+                histograms,
+                reader,
+                br,
+                single_value,
+                config_420,
+                pd,
+                x,
+                y,
+                wp_cursor.as_mut(),
+                references,
+                property_buffer,
+                used_mask,
+            );
             row[x] = val;
         }
     }
@@ -1307,53 +1487,52 @@ fn decode_bitset_channel(
             (true, true, true, 1) => run_ans!(true, 1, true, true, wp_state.as_mut()),
             (true, true, true, 2) => run_ans!(true, 2, true, true, wp_state.as_mut()),
             (true, true, true, _) => run_ans!(true, 4, true, true, wp_state.as_mut()),
-            (true, true, false, 1) => run_ans!(true, 1, false, true, wp_state.as_mut()),
-            (true, true, false, 2) => run_ans!(true, 2, false, true, wp_state.as_mut()),
-            (true, true, false, _) => run_ans!(true, 4, false, true, wp_state.as_mut()),
             (true, false, _, 1) => run_ans!(false, 1, false, true, None),
             (true, false, _, 2) => run_ans!(false, 2, false, true, None),
             (true, false, _, _) => run_ans!(false, 4, false, true, None),
             (false, true, true, 1) => run_ans!(true, 1, true, false, wp_state.as_mut()),
             (false, true, true, 2) => run_ans!(true, 2, true, false, wp_state.as_mut()),
             (false, true, true, _) => run_ans!(true, 4, true, false, wp_state.as_mut()),
-            (false, true, false, 1) => run_ans!(true, 1, false, false, wp_state.as_mut()),
-            (false, true, false, 2) => run_ans!(true, 2, false, false, wp_state.as_mut()),
-            (false, true, false, _) => run_ans!(true, 4, false, false, wp_state.as_mut()),
+            // Non-default custom WP parameters are rare; share the general
+            // uint_configs path (bit-exact for config_420 as well).
+            (_, true, false, 1) => run_ans!(true, 1, false, false, wp_state.as_mut()),
+            (_, true, false, 2) => run_ans!(true, 2, false, false, wp_state.as_mut()),
+            (_, true, false, _) => run_ans!(true, 4, false, false, wp_state.as_mut()),
             (false, false, _, 1) => run_ans!(false, 1, false, false, None),
             (false, false, _, 2) => run_ans!(false, 2, false, false, None),
             (false, false, _, _) => run_ans!(false, 4, false, false, None),
         };
         reader.finish_plain_cursor(cursor, br);
+    } else if plan.uses_wp {
+        decode_bitset_generic::<true>(
+            buffers,
+            chan,
+            &bitset,
+            &tree.histograms,
+            reader,
+            br,
+            single_value,
+            plan.config_420,
+            wp_state.as_mut(),
+            references,
+            property_buffer,
+            plan.used_mask,
+        );
     } else {
-        macro_rules! run_generic {
-            ($wp:expr, $b:expr, $dwp:expr, $ws:expr) => {
-                decode_bitset_generic::<$wp, $b, $dwp>(
-                    buffers,
-                    chan,
-                    &bitset,
-                    &tree.histograms,
-                    reader,
-                    br,
-                    single_value,
-                    plan.config_420,
-                    $ws,
-                    references,
-                    property_buffer,
-                    plan.used_mask,
-                )
-            };
-        }
-        match (plan.uses_wp, default_wp, buckets) {
-            (true, true, 1) => run_generic!(true, 1, true, wp_state.as_mut()),
-            (true, true, 2) => run_generic!(true, 2, true, wp_state.as_mut()),
-            (true, true, _) => run_generic!(true, 4, true, wp_state.as_mut()),
-            (true, false, 1) => run_generic!(true, 1, false, wp_state.as_mut()),
-            (true, false, 2) => run_generic!(true, 2, false, wp_state.as_mut()),
-            (true, false, _) => run_generic!(true, 4, false, wp_state.as_mut()),
-            (false, _, 1) => run_generic!(false, 1, false, None),
-            (false, _, 2) => run_generic!(false, 2, false, None),
-            (false, _, _) => run_generic!(false, 4, false, None),
-        }
+        decode_bitset_generic::<false>(
+            buffers,
+            chan,
+            &bitset,
+            &tree.histograms,
+            reader,
+            br,
+            single_value,
+            plan.config_420,
+            None,
+            references,
+            property_buffer,
+            plan.used_mask,
+        );
     }
 
     if let Some(wp) = wp_state {
