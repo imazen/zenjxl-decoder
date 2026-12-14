@@ -383,19 +383,22 @@ impl<'a> BitsetTreeView<'a> {
     }
 
     #[inline(always)]
-    pub(super) fn leaf<const LEAF_BUCKETS: usize>(&self, properties: &[i32]) -> &TreeLeaf {
-        if self.num_properties == 1 {
-            let p = properties[self.properties[0] as usize];
-            let leaf = self.property_luts[0][p_to_idx(p)];
-            return &self.leaves[leaf as usize];
+    fn leaf_props<const PROPERTIES: usize, const LEAF_BUCKETS: usize>(
+        &self,
+        properties: &[i32],
+    ) -> &TreeLeaf {
+        let mut ps = [0i32; PROPERTIES];
+        for i in 0..PROPERTIES {
+            ps[i] = properties[self.properties[i] as usize];
         }
-        let num_props = self.num_properties;
+        let mut ivs = [0usize; PROPERTIES];
+        for i in 0..PROPERTIES {
+            ivs[i] = self.property_luts[i][p_to_idx(ps[i])] as usize;
+        }
         match LEAF_BUCKETS {
             1 => {
                 let mut m0 = !0u64;
-                for i in 0..num_props {
-                    let p = properties[self.properties[i] as usize];
-                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                for &iv in &ivs {
                     m0 &= self.leaf_masks_1[iv];
                 }
                 &self.leaves[m0.trailing_zeros() as usize]
@@ -403,9 +406,7 @@ impl<'a> BitsetTreeView<'a> {
             2 => {
                 let mut m0 = !0u64;
                 let mut m1 = !0u64;
-                for i in 0..num_props {
-                    let p = properties[self.properties[i] as usize];
-                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                for &iv in &ivs {
                     let mask = self.leaf_masks_2[iv];
                     m0 &= mask[0];
                     m1 &= mask[1];
@@ -419,9 +420,7 @@ impl<'a> BitsetTreeView<'a> {
             }
             _ => {
                 let mut m = [!0u64; 4];
-                for i in 0..num_props {
-                    let p = properties[self.properties[i] as usize];
-                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                for &iv in &ivs {
                     let mask = self.leaf_masks_4[iv];
                     m[0] &= mask[0];
                     m[1] &= mask[1];
@@ -439,6 +438,24 @@ impl<'a> BitsetTreeView<'a> {
                 };
                 &self.leaves[leaf as usize]
             }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn leaf<const LEAF_BUCKETS: usize>(&self, properties: &[i32]) -> &TreeLeaf {
+        match self.num_properties {
+            1 => {
+                let p = properties[self.properties[0] as usize];
+                let leaf = self.property_luts[0][p_to_idx(p)];
+                &self.leaves[leaf as usize]
+            }
+            2 => self.leaf_props::<2, LEAF_BUCKETS>(properties),
+            3 => self.leaf_props::<3, LEAF_BUCKETS>(properties),
+            4 => self.leaf_props::<4, LEAF_BUCKETS>(properties),
+            5 => self.leaf_props::<5, LEAF_BUCKETS>(properties),
+            6 => self.leaf_props::<6, LEAF_BUCKETS>(properties),
+            7 => self.leaf_props::<7, LEAF_BUCKETS>(properties),
+            _ => self.leaf_props::<8, LEAF_BUCKETS>(properties),
         }
     }
 }

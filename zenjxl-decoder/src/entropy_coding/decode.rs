@@ -1129,6 +1129,12 @@ impl Histograms {
         self.lz77_params.enabled
     }
 
+    /// Returns the per-cluster HybridUint configs.
+    #[inline]
+    pub fn uint_configs(&self) -> &[HybridUint] {
+        &self.uint_configs
+    }
+
     pub fn can_use_config_420_fast_path(&self) -> bool {
         !self.lz77_params.enabled && self.uint_configs.iter().all(|cfg| cfg.is_config_420())
     }
