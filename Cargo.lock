@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder"
-version = "0.5.0"
+version = "0.4.0"
 dependencies = [
  "almost-enough",
  "arbtest",
@@ -2388,7 +2388,7 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder-cli"
-version = "0.5.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2412,7 +2412,7 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder-macros"
-version = "0.5.0"
+version = "0.4.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder-simd"
-version = "0.5.0"
+version = "0.4.0"
 dependencies = [
  "arbtest",
  "archmage",

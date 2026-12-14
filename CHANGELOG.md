@@ -8,44 +8,6 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ## [Unreleased]
 
-### 0.5.0 (in preparation)
-
-#### Migrating from 0.4.0
-
-**True `no_std + alloc` support.** `zenjxl-decoder` and `zenjxl-decoder-simd`
-now build with `#![no_std]` + `alloc` when `default-features = false` (verified
-on `thumbv7em-none-eabihf`, `aarch64-unknown-none`, and
-`wasm32-unknown-unknown`). Default features are now `["std", "all-simd"]`.
-`threads`, `cms`, `brob`, `jpeg`, `profiling`, `Error::IOError`, and
-`impl JxlBitstreamInput for BufReader<R>` are gated on `std`. The `byteorder`
-dependency has been removed.
-
-**Single unified `how-far` `Pulse` route.** Cancellation and progress reporting
-now share one interface through [`how-far`](https://docs.rs/how-far) (`Pulse`,
-`SharedPulse`, `NoPulse`, `StopOnly`, `WithStop` re-exported from `api`).
-
-**Signature and type changes**
-
-| 0.4.0 | 0.5.0 |
-|---|---|
-| `allow-unsafe` feature & `JxlOutputBuffer::new_from_ptr` | removed (`#![forbid(unsafe_code)]` unconditionally); pass `&mut [u8]` to `new` / `new_with_stride` |
-| `JxlBitstreamInput::read(&mut [IoSliceMut<'_>]) -> std::io::Result<usize>` | `read(&mut [&mut [u8]]) -> crate::api::Result<usize>` (`no_std`-native; `available_bytes` and `skip` also return `api::Result<usize>`) |
-| `JxlDecoderOptions::stop: Arc<dyn Stop>` & `with_stop(Arc<dyn Stop>)` | `pulse()` getter, `with_pulse(impl Pulse + 'static)`, and `with_stop(impl Stop + 'static)` (accepts bare tokens or `Arc<dyn Stop>`; `.with_stop(s).with_pulse(p)` and `.with_pulse(p).with_stop(s)` both compose cleanly) |
-| `process_with_stop`, `flush_pixels_with_stop`, `skip_frame_with_stop` (8 methods) | removed; use `process_with_pulse`, `flush_pixels_with_pulse`, `skip_frame_with_pulse` (wrap `&dyn Stop` without allocation via `&StopOnly::borrowed(stop)`) |
-| `JxlDecoderOptions::recover_partial_image` + `parallel_streaming_batches` booleans | `StreamingMode::{Incremental, RecoverPartial, ParallelBatches}` via `with_streaming_mode` / `streaming_mode()` (and `set_streaming_mode` on `JxlDecoderInner`) |
-| Public fields on `JxlDecoderOptions` and `JxlDecoderLimits` | crate-private fields with fluent `with_*` builders, `&self` getters, `limits_mut()`, `set_desired_intensity_target`, `set_cms`, and `JxlDecoderLimits::set_max_*` |
-| `JxlDecoder<WithImageInfo>::start_new_frame(..) -> ()` + `try_start_new_frame(..) -> Result<()>` | single fallible `start_new_frame(..) -> Result<()>`; `try_start_new_frame` removed |
-| `api::{JxlDecoderInner, OwnedRawImage, Image, ImageDataType, DataTypeTag, ImageRect, ImageRectMut, RawImageRect, RawImageRectMut, print_profile_report}` | moved to `api::low_level::*` |
-| `OwnedRawImage::new_uninit`, `Image::new_uninit` | removed (identical to `new`) |
-| `profile!` macro export & `api::compute_md5` | crate-private (`pub(crate)`) |
-
-#### Highlights since 0.4.0
-
-- **Root ergonomics & `Debug`:** re-exported `Error`, `ErrorClass`, `JxlDecoderLimits`, `JxlDecoderOptions`, `JxlImage`, `JxlImageInfo`, and `Result` at crate root alongside `decode_with` / `read_header_with`; implemented `Debug` for `JxlBasicInfo`, `ToneMapping`, `JxlImageInfo`, `JxlDecoderOptions`, and `JxlImage` (compact `data_len` summary).
-- **Native streaming & parallel batching:** explicit EOF trailer handling, bounded fallible `SmallBuffer` growth, `StreamingMode::ParallelBatches` for multithreaded incremental streams without preview flushes, and real completed `(group, pass)` `how-far` progress reporting.
-- **Modular architecture & conformance:** decomposed monolithic decoder/color/render modules (`< 2,000` lines per production file), added comprehensive self-contained JXL feature conformance vectors, and kept 40/40 `libjxl/conformance` passing.
-- **Debloat & `wasm32` footprint:** dropped 5 normal dependencies (`aligned-vec`, `equator`, `equator-macro`, `array-init`, direct `paste`), removed dead/test-only production code (-819 lines, gating `BufferStorage::Fragmented` on `threads`), and trimmed modular bitset fallback monomorphization and cold row-0 duplication — shrinking the linked `opt-level = "z"` LTO `wasm32` binary by **564 KiB (-24.6% raw, -11.3% gzip)**.
-
 ### QUEUED BREAKING CHANGES
 <!-- Breaking changes that will ship together in the next 0.x minor release.
      Add items here as you discover them. Do NOT ship these piecemeal. -->
@@ -55,13 +17,22 @@ now share one interface through [`how-far`](https://docs.rs/how-far) (`Pulse`,
   (`pixel_format_can_change_between_frames`), so this would only be for
   upstream API parity, and it would remove per-frame format switching.
 
-## [0.4.0] - 2026-12-11
+## [0.4.0] - 2026-12-14
 
 ### Migrating from 0.3.10
 
-Verified against crates.io `0.3.10` with `cargo public-api diff` (default and
-all features) and `cargo semver-checks`. Default features (`all-simd`) and the
-MSRV (1.89) are unchanged.
+MSRV (1.89 for the library crates, 1.93 for the CLI) is unchanged.
+
+**True `no_std + alloc` support.** `zenjxl-decoder` and `zenjxl-decoder-simd`
+now build with `#![no_std]` + `alloc` when `default-features = false` (verified
+on `thumbv7em-none-eabihf`, `aarch64-unknown-none`, and
+`wasm32-unknown-unknown`). Default features are now `["std", "all-simd"]`.
+`threads`, `cms`, `brob`, `jpeg`, `profiling`, `Error::IOError`, and
+`impl JxlBitstreamInput for BufReader<R>` are gated on `std`.
+
+**Unconditionally `#![forbid(unsafe_code)]`.** The `allow-unsafe` feature and
+`JxlOutputBuffer::new_from_ptr` have been removed. Pass `&mut [u8]` to
+`JxlOutputBuffer::new` / `new_with_stride`.
 
 **Errors carry a source location.** The `Result` alias is now
 `Result<T, At<Error>>` ([`whereat`](https://docs.rs/whereat)) instead of
@@ -87,11 +58,24 @@ Borrow the cause with `e.error()` or take it with `e.decompose().0`. A custom
 `LimitExceeded`, `OutOfMemory`, `Cancelled`, `Unsupported`, …). Match on it
 when you only need the category.
 
+**Single unified `how-far` `Pulse` route.** Cancellation and progress reporting
+share one interface through [`how-far`](https://docs.rs/how-far) (`Pulse`,
+`SharedPulse`, `NoPulse`, `StopOnly`, `WithStop` re-exported from `api`).
+
 **Signature and type changes**
 
 | 0.3.10 | 0.4.0 |
 |---|---|
-| `flush_pixels(..) -> Result<()>` (both decoder states, `JxlDecoderInner`) | `-> Result<bool>`: `true` when new pixels were written since the previous call |
+| `allow-unsafe` feature & `JxlOutputBuffer::new_from_ptr` | removed (`#![forbid(unsafe_code)]` unconditionally); pass `&mut [u8]` to `new` / `new_with_stride` |
+| `JxlBitstreamInput::read(&mut [IoSliceMut<'_>]) -> std::io::Result<usize>` | `read(&mut [&mut [u8]]) -> crate::api::Result<usize>` (`no_std`-native; `available_bytes` and `skip` also return `api::Result<usize>`) |
+| `JxlDecoderOptions::stop: Arc<dyn Stop>` & `with_stop(Arc<dyn Stop>)` | `pulse()` getter, `with_pulse(impl Pulse + 'static)`, and `with_stop(impl Stop + 'static)` (accepts bare tokens or `Arc<dyn Stop>`; `.with_stop(s).with_pulse(p)` and `.with_pulse(p).with_stop(s)` compose cleanly) |
+| Public fields on `JxlDecoderOptions` and `JxlDecoderLimits` | crate-private fields with fluent `with_*` builders, `&self` getters, `limits_mut()`, `set_desired_intensity_target`, `set_cms`, and `JxlDecoderLimits::set_max_*` |
+| `JxlDecoderOptions::recover_partial_image` | `StreamingMode::{Incremental, RecoverPartial, ParallelBatches}` via `with_streaming_mode` / `streaming_mode()` (and `set_streaming_mode` on `JxlDecoderInner`) |
+| `JxlDecoder<WithImageInfo>::start_new_frame(..) -> ()` | fallible `start_new_frame(..) -> Result<()>` |
+| `flush_pixels(..) -> Result<()>` (both decoder states, `JxlDecoderInner`) | `-> Result<bool>`: `true` when new pixels were written since the previous call (plus `process_with_pulse`, `flush_pixels_with_pulse`, `skip_frame_with_pulse`) |
+| `api::{JxlDecoderInner, OwnedRawImage, Image, ImageDataType, DataTypeTag, ImageRect, ImageRectMut, RawImageRect, RawImageRectMut, print_profile_report}` | moved to `api::low_level::*` |
+| `OwnedRawImage::new_uninit`, `Image::new_uninit` | removed (identical to `new`) |
+| `profile!` macro export & `api::compute_md5` | crate-private (`pub(crate)`) |
 | `JxlColorType` had 6 variants | adds `Cmyk`; exhaustive `match`es need an arm |
 | `JxlColorType::add_alpha() -> Self` | `-> Option<Self>` (`None` for `Cmyk`) |
 | `trait JxlCms` | `trait JxlCms: Send` (no `Sync` bound) |
@@ -116,8 +100,9 @@ when you only need the category.
   `e.error().kind() == ErrorClass::Cancelled` or `stop_reason()` to catch both.
 - **Damaged containers end instead of stalling.** A complete last codestream
   box whose codestream is short returns `Error::UnexpectedCodestreamBoxEnd`
-  instead of asking for more input forever. To render what was decoded, set
-  `recover_partial_image` and call `flush_pixels` when `codestream_ended()`.
+  instead of asking for more input forever. To render what was decoded, select
+  `StreamingMode::RecoverPartial` and call `flush_pixels` when
+  `codestream_ended()`.
 - **`coalescing(false)` is enforced.** 0.3.10 accepted and ignored it. It now
   yields local F32 layers (`frame_layer_info()`) or returns
   `UncoalescedOutputUnsupported` / `UncoalescedOutputRequirement` for
@@ -144,12 +129,16 @@ or `benches/`. Test fixtures download on demand through `codec-corpus`.
 
 ### Highlights since 0.3.10
 
+- **True `no_std + alloc`, `#![forbid(unsafe_code)]`, and unified `how-far` `Pulse`:** `#![no_std]` + `alloc` support across `zenjxl-decoder` and `zenjxl-decoder-simd`, unconditional safe Rust with `allow-unsafe` removed, crate-root ergonomics (`Error`, `ErrorClass`, `JxlDecoderLimits`, `JxlDecoderOptions`, `JxlImage`, `JxlImageInfo`, `Result`, `decode_with`, `read_header_with`, `Debug` impls), and real completed `(group, pass)` `how-far` progress + borrowed in-flight cancellation.
+- **Native streaming & parallel batching:** explicit EOF trailer handling, bounded fallible `SmallBuffer` growth, `StreamingMode::ParallelBatches` for multithreaded incremental streams without preview flushes, and bounded `hCdR` HDR box access.
+- **Debloat & `wasm32` footprint:** dropped 6 normal dependencies (`aligned-vec`, `byteorder`, `equator`, `equator-macro`, `array-init`, direct `paste`), removed dead/test-only production code (-819 lines, gating `BufferStorage::Fragmented` on `threads`), and trimmed modular bitset fallback monomorphization and cold row-0 duplication — shrinking the linked `opt-level = "z"` LTO `wasm32` binary by **564 KiB (-24.6% raw, -11.3% gzip)**.
+- **Modular architecture & conformance:** decomposed monolithic decoder/color/render modules (`< 2,000` lines per production file), added comprehensive self-contained JXL feature conformance vectors, and kept 40/40 `libjxl/conformance` passing.
 - **Upstream `libjxl/jxl-rs` conformance & safety sync (through `7fae9ff8`):** fixed O(k²) dictionary scanning in `perform_blending` no-blending fast path (`1a5b5d31`), rejected `ExtraChannel::Reserved0..=Reserved7` in `ExtraChannelInfo::check` (`36e789de`), decoded header `String` names as UTF-8 (`a86e738a`), accepted `ColorSpace::Unknown` when `want_icc == true` (`ae0e74a3`), installed `ExtendToImageDimensionsStage` for cropped post-CT `ReferenceOnly` frames (`06ed615e`), replaced and recycled pending pipeline buffers on duplicate channel sends (`0de63fe6`), and documented the post-error drop/rewind contract on `flush_pixels` (`7fae9ff8`).
 - **Uncoalesced layer output & API additions:** added raw/local F32 uncoalesced layer output (`coalescing: false`, `JxlLayerInfo` / `JxlLayerBlend` / `JxlLayerBlendMode`), `JxlPixelFormat::cmyk_f32`, `JxlColorProfile::try_as_icc_with_intensity_target`, `Error::Stopped` + `Error::stop_reason()`, `JxlDecoderLimits::max_frame_headers`, and source extra-channel / frame-timecode metadata APIs.
 - **Lossless prefix + LZ77 decode acceleration:** added a dedicated single-Gradient row loop for prefix-coded non-RLE LZ77 modular streams, improving `jixel` fast-decode throughput by 1.80× single-threaded (RGB8) / 1.78× (RGB16) on AMD Zen 4 and 1.31× (RGB8, 29-image corpus) / 1.69× (RGB16, 6-image corpus) on Apple M6 ARM64 with bit-exact parity.
 - **VarDCT lossy DC-only bypass:** skipped dequantization, IDCT, and scatter for single-pass AC-empty 8×8 VarDCT blocks (with exact bit-level guards for `-0.0`, non-finite, and AFV range limits, plus multi-pass coefficient-persistence protection), improving 29-image q80 lossy decode throughput by 1.2–1.6% aggregate on AMD Zen 4 (up to 4.4% on flat/UI content) and 0.7% aggregate on Apple M6 ARM64 (up to 1.45% on large interiors) with bit-exact parity.
 - **Pure-Rust `lcms` color management:** migrated both `zenjxl-decoder` (`cms` feature, `api::Lcms`, sharing one immutable `lcms::api::Plan` across workers) and `zenjxl-decoder-cli` (replacing C `lcms2`) to Imazen's `#![forbid(unsafe_code)]` [`lcms`](https://crates.io/crates/lcms) `0.1.2` (bit-exact port of Little CMS 2.20), matching `djxl`'s CMYK reference bytes identically with zero C dependencies.
-- **Release packaging & dependency alignment:** aligned `zenjxl-decoder`, `zenjxl-decoder-simd`, and `zenjxl-decoder-macros` at `0.4.0`; removed `[patch.crates-io]` git pins; switched `zenjxl-decoder-cli` to published `zenpng 0.2.0` (`zenpixels 0.6` / `zencodec 0.2`); updated `archmage`/`magetypes` `0.9.33`, `brotli` `9.1.5`, `byteorder` `1.5.1`, `vergen-gitcl` `10.1.0`; trimmed `zenjxl-decoder` `.crate` package to `/src/**` and `/LICENSE*` (778 KiB).
+- **Release packaging & dependency alignment:** aligned `zenjxl-decoder`, `zenjxl-decoder-simd`, and `zenjxl-decoder-macros` at `0.4.0`; removed `[patch.crates-io]` git pins; switched `zenjxl-decoder-cli` to published `zenpng 0.2.0` (`zenpixels 0.6` / `zencodec 0.2`); updated `archmage`/`magetypes` `0.9.33`, `brotli` `9.1.5`, `vergen-gitcl` `10.1.0`; trimmed `zenjxl-decoder` `.crate` package to `/src/**` and `/LICENSE*`.
 
 ### Details
 
