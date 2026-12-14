@@ -174,7 +174,15 @@ fn channel_sads<D: SimdDescriptor>(
     scale: D::F32Vec,
     sads: &mut [D::F32Vec; 12],
 ) {
-    let ch = rows.map(|r| window::<D>(r, x));
+    let ch = [
+        window::<D>(rows[0], x),
+        window::<D>(rows[1], x),
+        window::<D>(rows[2], x),
+        window::<D>(rows[3], x),
+        window::<D>(rows[4], x),
+        window::<D>(rows[5], x),
+        window::<D>(rows[6], x),
+    ];
     let p30 = D::F32Vec::load_from(d, ch[0], 3);
     let p21 = D::F32Vec::load_from(d, ch[1], 2);
     let p31 = D::F32Vec::load_from(d, ch[1], 3);
@@ -274,7 +282,15 @@ fn channel_out<D: SimdDescriptor>(
     inv_w: D::F32Vec,
     sigma_mask: D::Mask,
 ) -> D::F32Vec {
-    let ch = rows.map(|r| window::<D>(r, x));
+    let ch = [
+        window::<D>(rows[0], x),
+        window::<D>(rows[1], x),
+        window::<D>(rows[2], x),
+        window::<D>(rows[3], x),
+        window::<D>(rows[4], x),
+        window::<D>(rows[5], x),
+        window::<D>(rows[6], x),
+    ];
     let mut out = D::F32Vec::load_from(d, ch[3], 3);
     out = D::F32Vec::load_from(d, ch[5], 3).mul_add(sads[11], out);
     out = D::F32Vec::load_from(d, ch[4], 4).mul_add(sads[10], out);

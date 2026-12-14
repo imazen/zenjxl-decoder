@@ -545,7 +545,7 @@ impl Frame {
         let tree = &lf_global.tree;
         let header = &self.header;
         let tracker = &self.decoder_state.memory_tracker;
-        sections.into_par_iter().try_for_each(|(group, data, len)| {
+        let decode_one = |(group, data, len): (usize, Vec<u8>, usize)| -> Result<()> {
             crate::error::check_stop(stop)?;
             let mut br = BitReader::new_padded(&data, len)?;
             modular.read_stream(
@@ -555,7 +555,12 @@ impl Frame {
                 &mut br,
                 tracker,
             )
-        })
+        };
+        if sections.len() <= 1 || rayon::current_num_threads() <= 1 {
+            sections.into_iter().try_for_each(decode_one)
+        } else {
+            sections.into_par_iter().try_for_each(decode_one)
+        }
     }
 
     /// Parallel LF group decode for VarDCT frames.
@@ -604,146 +609,155 @@ impl Frame {
             epf_local: Image<u8>,
         }
 
-        let results: Vec<LfGroupOutput> = sections
-            .into_par_iter()
-            .map(|(group, data, len)| -> Result<LfGroupOutput> {
-                crate::error::check_stop(stop)?;
-                let mut br = BitReader::new_padded(&data, len)?;
-                let r = header.lf_group_rect(group);
+        let decode_one = |(group, data, len): (usize, Vec<u8>, usize)| -> Result<LfGroupOutput> {
+            crate::error::check_stop(stop)?;
+            let mut br = BitReader::new_padded(&data, len)?;
+            let r = header.lf_group_rect(group);
 
-                // Phase 1: Decode VarDCT LF coefficients into local images.
-                let (lf_local, quant_lf_local) = if !has_lf_frame {
-                    let extra_precision = br.read(2)?;
-                    let mul = 1.0 / (1 << extra_precision) as f32;
-                    let stream_id = ModularStreamId::VarDCTLF(group).get_id(header);
-                    let shrink_rect = |size: (usize, usize), c| {
-                        (size.0 >> header.hshift(c), size.1 >> header.vshift(c))
-                    };
-                    let mut buffers = [
-                        super::modular::ModularChannel::new(
-                            shrink_rect(r.size, 1),
-                            image_metadata.bit_depth,
-                        )?,
-                        super::modular::ModularChannel::new(
-                            shrink_rect(r.size, 0),
-                            image_metadata.bit_depth,
-                        )?,
-                        super::modular::ModularChannel::new(
-                            shrink_rect(r.size, 2),
-                            image_metadata.bit_depth,
-                        )?,
-                    ];
-                    super::modular::decode::decode_modular_subbitstream(
-                        buffers.iter_mut().collect(),
-                        stream_id,
-                        None,
-                        tree,
-                        &mut br,
-                        memory_tracker,
-                        limits,
-                    )?;
-
-                    // Allocate local images for this group's rect.
-                    let lf_sizes: [(usize, usize); 3] = if header.is444() {
-                        [r.size; 3]
-                    } else {
-                        core::array::from_fn(|c| shrink_rect(r.size, c))
-                    };
-                    let mut lf_images: [Image<f32>; 3] = [
-                        Image::new(lf_sizes[0])?,
-                        Image::new(lf_sizes[1])?,
-                        Image::new(lf_sizes[2])?,
-                    ];
-                    let mut quant_lf_img = Image::<u8>::new(r.size)?;
-
-                    // dequant_lf writes into these local images.
-                    // Destructure to avoid multiple mutable borrows of the array.
-                    let full_rect = |sz: (usize, usize)| Rect {
-                        origin: (0, 0),
-                        size: sz,
-                    };
-                    let [ref mut lf0, ref mut lf1, ref mut lf2] = lf_images;
-                    let lf_rects = [
-                        lf0.get_rect_mut(full_rect(lf_sizes[0])),
-                        lf1.get_rect_mut(full_rect(lf_sizes[1])),
-                        lf2.get_rect_mut(full_rect(lf_sizes[2])),
-                    ];
-                    let quant_lf_rect = quant_lf_img.get_rect_mut(full_rect(r.size));
-                    super::modular::dequant_lf(
-                        r,
-                        lf_rects,
-                        quant_lf_rect,
-                        [&buffers[0].data, &buffers[1].data, &buffers[2].data],
-                        color_correlation,
-                        quant_params,
-                        lf_quant,
-                        mul,
-                        header,
-                        bctx,
-                    )?;
-                    (Some(lf_images), Some(quant_lf_img))
-                } else {
-                    (None, None)
+            // Phase 1: Decode VarDCT LF coefficients into local images.
+            let (lf_local, quant_lf_local) = if !has_lf_frame {
+                let extra_precision = br.read(2)?;
+                let mul = 1.0 / (1 << extra_precision) as f32;
+                let stream_id = ModularStreamId::VarDCTLF(group).get_id(header);
+                let shrink_rect = |size: (usize, usize), c| {
+                    (size.0 >> header.hshift(c), size.1 >> header.vshift(c))
                 };
-
-                // Phase 2: Modular LF stream (uses RefCell internally, already thread-safe).
-                modular.read_stream(
-                    ModularStreamId::ModularLF(group),
-                    header,
+                let mut buffers = [
+                    super::modular::ModularChannel::new(
+                        shrink_rect(r.size, 1),
+                        image_metadata.bit_depth,
+                    )?,
+                    super::modular::ModularChannel::new(
+                        shrink_rect(r.size, 0),
+                        image_metadata.bit_depth,
+                    )?,
+                    super::modular::ModularChannel::new(
+                        shrink_rect(r.size, 2),
+                        image_metadata.bit_depth,
+                    )?,
+                ];
+                super::modular::decode::decode_modular_subbitstream(
+                    buffers.iter_mut().collect(),
+                    stream_id,
+                    None,
                     tree,
-                    &mut br,
-                    memory_tracker,
-                )?;
-
-                // Phase 3: Decode HF metadata into local images.
-                let cr = Rect {
-                    origin: (r.origin.0 >> 3, r.origin.1 >> 3),
-                    size: (r.size.0.div_ceil(8), r.size.1.div_ceil(8)),
-                };
-                let mut ytox_local = Image::<i8>::new(cr.size)?;
-                let mut ytob_local = Image::<i8>::new(cr.size)?;
-                let mut transform_local =
-                    Image::<u8>::new_with_value(r.size, HfTransformType::INVALID_TRANSFORM)?;
-                let mut raw_quant_local = Image::<i32>::new(r.size)?;
-                let mut epf_local = Image::<u8>::new(r.size)?;
-                let full_cr = Rect {
-                    origin: (0, 0),
-                    size: cr.size,
-                };
-                let full_r = Rect {
-                    origin: (0, 0),
-                    size: r.size,
-                };
-                let used = decode_hf_metadata_into_rects(
-                    group,
-                    header,
-                    image_metadata,
-                    tree,
-                    r,
-                    cr,
-                    ytox_local.get_rect_mut(full_cr),
-                    ytob_local.get_rect_mut(full_cr),
-                    transform_local.get_rect_mut(full_r),
-                    raw_quant_local.get_rect_mut(full_r),
-                    epf_local.get_rect_mut(full_r),
                     &mut br,
                     memory_tracker,
                     limits,
                 )?;
-                used_hf_types.fetch_or(used, Ordering::Relaxed);
 
-                Ok(LfGroupOutput {
-                    group,
-                    lf_local,
-                    quant_lf_local,
-                    ytox_local,
-                    ytob_local,
-                    transform_local,
-                    raw_quant_local,
-                    epf_local,
-                })
+                // Allocate local images for this group's rect.
+                let lf_sizes: [(usize, usize); 3] = if header.is444() {
+                    [r.size; 3]
+                } else {
+                    core::array::from_fn(|c| shrink_rect(r.size, c))
+                };
+                let mut lf_images: [Image<f32>; 3] = [
+                    Image::new(lf_sizes[0])?,
+                    Image::new(lf_sizes[1])?,
+                    Image::new(lf_sizes[2])?,
+                ];
+                let mut quant_lf_img = Image::<u8>::new(r.size)?;
+
+                // dequant_lf writes into these local images.
+                // Destructure to avoid multiple mutable borrows of the array.
+                let full_rect = |sz: (usize, usize)| Rect {
+                    origin: (0, 0),
+                    size: sz,
+                };
+                let [ref mut lf0, ref mut lf1, ref mut lf2] = lf_images;
+                let lf_rects = [
+                    lf0.get_rect_mut(full_rect(lf_sizes[0])),
+                    lf1.get_rect_mut(full_rect(lf_sizes[1])),
+                    lf2.get_rect_mut(full_rect(lf_sizes[2])),
+                ];
+                let quant_lf_rect = quant_lf_img.get_rect_mut(full_rect(r.size));
+                super::modular::dequant_lf(
+                    r,
+                    lf_rects,
+                    quant_lf_rect,
+                    [&buffers[0].data, &buffers[1].data, &buffers[2].data],
+                    color_correlation,
+                    quant_params,
+                    lf_quant,
+                    mul,
+                    header,
+                    bctx,
+                )?;
+                (Some(lf_images), Some(quant_lf_img))
+            } else {
+                (None, None)
+            };
+
+            // Phase 2: Modular LF stream (uses RefCell internally, already thread-safe).
+            modular.read_stream(
+                ModularStreamId::ModularLF(group),
+                header,
+                tree,
+                &mut br,
+                memory_tracker,
+            )?;
+
+            // Phase 3: Decode HF metadata into local images.
+            let cr = Rect {
+                origin: (r.origin.0 >> 3, r.origin.1 >> 3),
+                size: (r.size.0.div_ceil(8), r.size.1.div_ceil(8)),
+            };
+            let mut ytox_local = Image::<i8>::new(cr.size)?;
+            let mut ytob_local = Image::<i8>::new(cr.size)?;
+            let mut transform_local =
+                Image::<u8>::new_with_value(r.size, HfTransformType::INVALID_TRANSFORM)?;
+            let mut raw_quant_local = Image::<i32>::new(r.size)?;
+            let mut epf_local = Image::<u8>::new(r.size)?;
+            let full_cr = Rect {
+                origin: (0, 0),
+                size: cr.size,
+            };
+            let full_r = Rect {
+                origin: (0, 0),
+                size: r.size,
+            };
+            let used = decode_hf_metadata_into_rects(
+                group,
+                header,
+                image_metadata,
+                tree,
+                r,
+                cr,
+                ytox_local.get_rect_mut(full_cr),
+                ytob_local.get_rect_mut(full_cr),
+                transform_local.get_rect_mut(full_r),
+                raw_quant_local.get_rect_mut(full_r),
+                epf_local.get_rect_mut(full_r),
+                &mut br,
+                memory_tracker,
+                limits,
+            )?;
+            used_hf_types.fetch_or(used, Ordering::Relaxed);
+
+            Ok(LfGroupOutput {
+                group,
+                lf_local,
+                quant_lf_local,
+                ytox_local,
+                ytob_local,
+                transform_local,
+                raw_quant_local,
+                epf_local,
             })
-            .collect::<Result<Vec<_>>>()?;
+        };
+        let results: Vec<LfGroupOutput> =
+            if sections.len() <= 1 || rayon::current_num_threads() <= 1 {
+                sections
+                    .into_iter()
+                    .map(decode_one)
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                sections
+                    .into_par_iter()
+                    .map(decode_one)
+                    .collect::<Result<Vec<_>>>()?
+            };
 
         // Sequential copy-back: write each group's local images into the parent images.
         let lf_image = self.lf_image.as_mut().unwrap();
@@ -977,9 +991,8 @@ impl Frame {
         let (lf_result, hf_result) = rayon::join(
             || -> Result<(Vec<LfGroupOutput>, std::time::Duration)> {
                 let par_start = crate::util::clock::Instant::now();
-                let results: Vec<LfGroupOutput> = lf_sections
-                    .into_par_iter()
-                    .map(|(group, data, len)| -> Result<LfGroupOutput> {
+                let decode_lf_one =
+                    |(group, data, len): (usize, Vec<u8>, usize)| -> Result<LfGroupOutput> {
                         crate::error::check_stop(stop)?;
                         let mut br = BitReader::new_padded(&data, len)?;
                         let r = header.lf_group_rect(group);
@@ -1111,8 +1124,19 @@ impl Frame {
                             raw_quant_local,
                             epf_local,
                         })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                    };
+                let results: Vec<LfGroupOutput> =
+                    if lf_sections.len() <= 1 || rayon::current_num_threads() <= 1 {
+                        lf_sections
+                            .into_iter()
+                            .map(decode_lf_one)
+                            .collect::<Result<Vec<_>>>()?
+                    } else {
+                        lf_sections
+                            .into_par_iter()
+                            .map(decode_lf_one)
+                            .collect::<Result<Vec<_>>>()?
+                    };
                 Ok((results, par_start.elapsed()))
             },
             || -> Result<(HfGlobalOutput, std::time::Duration)> {
@@ -1422,7 +1446,10 @@ impl Frame {
             return Ok(false);
         }
 
-        if self.header.has_noise() && do_render {
+        let has_output = buffer_splitter.has_output();
+        let need_pixels = do_render && has_output;
+
+        if self.header.has_noise() && need_pixels {
             self.render_noise_for_group(group, complete, buffer_splitter)?;
         }
 
@@ -1440,7 +1467,7 @@ impl Frame {
                     c[group].as_mut_slice(),
                 ]
             });
-            let mut pixels = if do_render {
+            let mut pixels = if need_pixels {
                 Some([
                     pipeline!(self, p, p.get_buffer(0))?,
                     pipeline!(self, p, p.get_buffer(1))?,
@@ -1453,7 +1480,7 @@ impl Frame {
                 Some(b) => b,
                 None => self.vardct_buffers.insert(VarDctBuffers::new()?),
             };
-            if pass_to_render.is_none() && do_render {
+            if pass_to_render.is_none() && need_pixels {
                 upsample_lf_group(
                     group,
                     pixels.as_mut().unwrap(),
@@ -1461,7 +1488,7 @@ impl Frame {
                     &self.header,
                     &self.decoder_state.file_header.transform_data,
                 )?;
-            } else {
+            } else if need_pixels || !passes.is_empty() {
                 decode_vardct_group(
                     group,
                     passes,

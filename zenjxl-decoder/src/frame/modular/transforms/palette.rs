@@ -483,7 +483,11 @@ where
 {
     const PARALLEL_MIN_PIXELS: usize = 16 * 1024;
     #[cfg(feature = "threads")]
-    if parallel && buf_out.len() > slab_len && pixels_per_channel >= PARALLEL_MIN_PIXELS {
+    if parallel
+        && buf_out.len() > slab_len
+        && pixels_per_channel >= PARALLEL_MIN_PIXELS
+        && rayon::current_num_threads() > 1
+    {
         use rayon::prelude::*;
         return buf_out
             .par_chunks_mut(slab_len)

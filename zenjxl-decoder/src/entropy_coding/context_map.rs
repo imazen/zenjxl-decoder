@@ -6,7 +6,6 @@
 use crate::bit_reader::BitReader;
 use crate::error::{Error, Result};
 use crate::util::TryVecExt;
-use std::collections::HashSet;
 use whereat::at;
 
 use crate::entropy_coding::decode::*;
@@ -31,8 +30,20 @@ fn inverse_move_to_front(v: &mut [u8]) {
 }
 
 fn verify_context_map(ctx_map: &[u8]) -> Result<(), Error> {
-    let num_histograms = *ctx_map.iter().max().unwrap() as u32 + 1;
-    let distinct_histograms = ctx_map.iter().collect::<HashSet<_>>().len() as u32;
+    if ctx_map.is_empty() {
+        return Ok(());
+    }
+    let mut max_val = 0u8;
+    let mut seen = [0u64; 4];
+    for &v in ctx_map {
+        if v > max_val {
+            max_val = v;
+        }
+        seen[(v >> 6) as usize] |= 1u64 << (v & 63);
+    }
+    let num_histograms = max_val as u32 + 1;
+    let distinct_histograms =
+        seen[0].count_ones() + seen[1].count_ones() + seen[2].count_ones() + seen[3].count_ones();
     if distinct_histograms != num_histograms {
         return Err(Error::InvalidContextMapHole(
             num_histograms,
@@ -108,5 +119,28 @@ mod tests {
             matches!(res, Err(ref e) if matches!(e.error(), Error::InvalidContextMapHole(..))),
             "a context map with a hole must be rejected, got {res:?}"
         );
+    }
+
+    #[test]
+    fn verify_context_map_bitset_cases() {
+        use super::verify_context_map;
+
+        assert!(verify_context_map(&[]).is_ok());
+        assert!(verify_context_map(&[0]).is_ok());
+        assert!(verify_context_map(&[2, 0, 1, 2, 1]).is_ok());
+
+        let all_256: Vec<u8> = (0..=255).collect();
+        assert!(verify_context_map(&all_256).is_ok());
+
+        let missing_254: Vec<u8> = (0..=255).filter(|&v| v != 254).collect();
+        assert!(matches!(
+            verify_context_map(&missing_254),
+            Err(Error::InvalidContextMapHole(256, 255))
+        ));
+
+        assert!(matches!(
+            verify_context_map(&[0, 2]),
+            Err(Error::InvalidContextMapHole(3, 2))
+        ));
     }
 }

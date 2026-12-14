@@ -81,7 +81,11 @@ pub fn adaptive_lf_smoothing(
     }
 
     #[cfg(feature = "threads")]
-    if parallel && ysize > 4 {
+    if parallel
+        && ysize >= 64
+        && xsize.saturating_mul(ysize) >= 16_384
+        && rayon::current_num_threads() > 1
+    {
         use rayon::prelude::*;
 
         // Zero-allocation parallel smoothing: write directly into pre-allocated

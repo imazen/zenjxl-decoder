@@ -882,16 +882,22 @@ fn try_decode_single_gradient_ans_lz77(
     true
 }
 
-/// Cold edge-pixel helper for `decode_bitset_ans_420`: keeps boundary handling
+/// Cold edge-pixel helper for `decode_bitset_ans`: keeps boundary handling
 /// (`y == 0`, `x < 2`, `x >= width - 2`) out of the hot interior loop so the
 /// interior loop fits in the CPU op-cache with minimal register spilling.
 /// Passes `PlainCursor` by value so `FastBits` never escapes to the stack.
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn decode_bitset_ans_420_edge<'a, const HAS_WP: bool, const LEAF_BUCKETS: usize>(
+fn decode_bitset_ans_edge<
+    'a,
+    const HAS_WP: bool,
+    const LEAF_BUCKETS: usize,
+    const CONFIG_420: bool,
+>(
     bitset: &BitsetTreeView<'_>,
     ans: &AnsCodes,
+    uint_configs: &[HybridUint],
     mut cursor: PlainCursor<'a>,
     pd: PredictionData,
     x: usize,
@@ -915,8 +921,13 @@ fn decode_bitset_ans_420_edge<'a, const HAS_WP: bool, const LEAF_BUCKETS: usize>
         .leaf::<LEAF_BUCKETS>(property_buffer)
         .prediction(pd, wp_pred);
     cursor.fb.refill_optimistic();
-    let tok = ans.read_fast(&mut cursor.fb, &mut cursor.ans, pred_res.context as usize);
-    let raw = HybridUint::read_config_420_fast(tok, &mut cursor.fb, &mut cursor.nbits_acc);
+    let ctx = pred_res.context as usize;
+    let tok = ans.read_fast(&mut cursor.fb, &mut cursor.ans, ctx);
+    let raw = if CONFIG_420 {
+        HybridUint::read_config_420_fast(tok, &mut cursor.fb, &mut cursor.nbits_acc)
+    } else {
+        uint_configs[ctx].read_fast(tok, &mut cursor.fb, &mut cursor.nbits_acc)
+    };
     let val = make_pixel(unpack_signed(raw), pred_res.multiplier, pred_res.guess);
     if HAS_WP {
         wp_cur.unwrap().update_errors(x, val);
@@ -925,21 +936,24 @@ fn decode_bitset_ans_420_edge<'a, const HAS_WP: bool, const LEAF_BUCKETS: usize>
 }
 
 /// Hot channel loop for `BitsetTreeView` (<= 8 properties, <= 256 leaves) with
-/// config-420 ANS entropy coding and register-resident `FastBits` + `WpRowCursor`.
+/// plain ANS entropy coding (both config-420 and general per-cluster HybridUint
+/// configs) and register-resident `FastBits` + `WpRowCursor`.
 /// Dispatched on x86-64 V3 (`avx2+bmi1+bmi2+lzcnt`) so `ilog2`/`trailing_zeros`
 /// and variable shifts compile to single-cycle `lzcnt`/`tzcnt`/`shrx`.
 #[archmage::attune(_v3, dispatch)]
 #[allow(clippy::too_many_arguments)]
-fn decode_bitset_ans_420<
+fn decode_bitset_ans<
     'a,
     const HAS_WP: bool,
     const LEAF_BUCKETS: usize,
     const DEFAULT_WP: bool,
+    const CONFIG_420: bool,
 >(
     buffers: &mut [&mut ModularChannel],
     chan: usize,
     bitset: &BitsetTreeView<'_>,
     ans: &AnsCodes,
+    uint_configs: &[HybridUint],
     cursor: PlainCursor<'a>,
     wp_state: Option<&mut WeightedPredictorState>,
     references: &mut Image<i32>,
@@ -973,9 +987,10 @@ fn decode_bitset_ans_420<
         if y == 0 || width <= 4 {
             for x in 0..width {
                 let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-                let (val, next_cur) = decode_bitset_ans_420_edge::<HAS_WP, LEAF_BUCKETS>(
+                let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, LEAF_BUCKETS, CONFIG_420>(
                     bitset,
                     ans,
+                    uint_configs,
                     PlainCursor {
                         fb,
                         ans: ans_state,
@@ -1001,9 +1016,10 @@ fn decode_bitset_ans_420<
         let mut last = 0i32;
         for x in 0..2 {
             pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let (val, next_cur) = decode_bitset_ans_420_edge::<HAS_WP, LEAF_BUCKETS>(
+            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, LEAF_BUCKETS, CONFIG_420>(
                 bitset,
                 ans,
+                uint_configs,
                 PlainCursor {
                     fb,
                     ans: ans_state,
@@ -1043,8 +1059,13 @@ fn decode_bitset_ans_420<
                 .leaf::<LEAF_BUCKETS>(property_buffer)
                 .prediction(pd, wp_pred);
             fb.refill_optimistic();
-            let tok = ans.read_fast(&mut fb, &mut ans_state, pred_res.context as usize);
-            let raw = HybridUint::read_config_420_fast(tok, &mut fb, &mut nbits_acc);
+            let ctx = pred_res.context as usize;
+            let tok = ans.read_fast(&mut fb, &mut ans_state, ctx);
+            let raw = if CONFIG_420 {
+                HybridUint::read_config_420_fast(tok, &mut fb, &mut nbits_acc)
+            } else {
+                uint_configs[ctx].read_fast(tok, &mut fb, &mut nbits_acc)
+            };
             let val = make_pixel(unpack_signed(raw), pred_res.multiplier, pred_res.guess);
             if HAS_WP {
                 wp_cursor.as_mut().unwrap().update_errors(x, val);
@@ -1055,9 +1076,10 @@ fn decode_bitset_ans_420<
 
         for x in width - 2..width {
             let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let (val, next_cur) = decode_bitset_ans_420_edge::<HAS_WP, LEAF_BUCKETS>(
+            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, LEAF_BUCKETS, CONFIG_420>(
                 bitset,
                 ans,
+                uint_configs,
                 PlainCursor {
                     fb,
                     ans: ans_state,
@@ -1085,11 +1107,11 @@ fn decode_bitset_ans_420<
     }
 }
 
-/// Generic-reader channel loop for `BitsetTreeView` (Huffman, LZ77, non-420
-/// HybridUint configs, or single-symbol constant residuals).
-#[inline(never)]
+/// Generic-reader channel loop for `BitsetTreeView` (Huffman, LZ77,
+/// or single-symbol constant residuals).
+#[archmage::attune(_v3, dispatch)]
 #[allow(clippy::too_many_arguments)]
-fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize>(
+fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize, const DEFAULT_WP: bool>(
     buffers: &mut [&mut ModularChannel],
     chan: usize,
     bitset: &BitsetTreeView<'_>,
@@ -1098,17 +1120,18 @@ fn decode_bitset_generic<const HAS_WP: bool, const LEAF_BUCKETS: usize>(
     br: &mut BitReader<'_>,
     single_value: Option<i32>,
     config_420: bool,
-    mut wp_state: Option<&mut WeightedPredictorState>,
+    wp_state: Option<&mut WeightedPredictorState>,
     references: &mut Image<i32>,
     property_buffer: &mut [i32],
     used_mask: u32,
 ) {
+    let mut wp_state = wp_state;
     let (width, height) = buffers[chan].data.size();
     let uses_refs = used_mask >> 16 != 0;
 
     macro_rules! decode_px {
         ($pd:expr, $x:expr, $y:expr, $wp_cur:expr, $interior:expr) => {{
-            let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, $interior, false>(
+            let wp_pred = compute_properties_with_wp_cursor::<HAS_WP, $interior, DEFAULT_WP>(
                 $pd,
                 $wp_cur.as_mut(),
                 $x,
@@ -1259,199 +1282,77 @@ fn decode_bitset_channel(
     let default_wp = wp_state.as_ref().is_some_and(|w| w.is_default());
     let single_value = plan.single_symbol.map(unpack_signed);
     if allow_cursor
-        && plan.config_420
         && single_value.is_none()
         && let Some(ans) = tree.histograms.ans_codes()
         && let Some(cursor) = reader.plain_cursor(br)
     {
-        let cursor = match (plan.uses_wp, default_wp, buckets) {
-            (true, true, 1) => decode_bitset_ans_420::<true, 1, true>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (true, true, 2) => decode_bitset_ans_420::<true, 2, true>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (true, true, _) => decode_bitset_ans_420::<true, 4, true>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (true, false, 1) => decode_bitset_ans_420::<true, 1, false>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (true, false, 2) => decode_bitset_ans_420::<true, 2, false>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (true, false, _) => decode_bitset_ans_420::<true, 4, false>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (false, _, 1) => decode_bitset_ans_420::<false, 1, false>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                None,
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (false, _, 2) => decode_bitset_ans_420::<false, 2, false>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                None,
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (false, _, _) => decode_bitset_ans_420::<false, 4, false>(
-                buffers,
-                chan,
-                &bitset,
-                ans,
-                cursor,
-                None,
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
+        let uint_configs = tree.histograms.uint_configs();
+        macro_rules! run_ans {
+            ($wp:expr, $b:expr, $dwp:expr, $c420:expr, $ws:expr) => {
+                decode_bitset_ans::<$wp, $b, $dwp, $c420>(
+                    buffers,
+                    chan,
+                    &bitset,
+                    ans,
+                    uint_configs,
+                    cursor,
+                    $ws,
+                    references,
+                    property_buffer,
+                    plan.used_mask,
+                )
+            };
+        }
+        let cursor = match (plan.config_420, plan.uses_wp, default_wp, buckets) {
+            (true, true, true, 1) => run_ans!(true, 1, true, true, wp_state.as_mut()),
+            (true, true, true, 2) => run_ans!(true, 2, true, true, wp_state.as_mut()),
+            (true, true, true, _) => run_ans!(true, 4, true, true, wp_state.as_mut()),
+            (true, true, false, 1) => run_ans!(true, 1, false, true, wp_state.as_mut()),
+            (true, true, false, 2) => run_ans!(true, 2, false, true, wp_state.as_mut()),
+            (true, true, false, _) => run_ans!(true, 4, false, true, wp_state.as_mut()),
+            (true, false, _, 1) => run_ans!(false, 1, false, true, None),
+            (true, false, _, 2) => run_ans!(false, 2, false, true, None),
+            (true, false, _, _) => run_ans!(false, 4, false, true, None),
+            (false, true, true, 1) => run_ans!(true, 1, true, false, wp_state.as_mut()),
+            (false, true, true, 2) => run_ans!(true, 2, true, false, wp_state.as_mut()),
+            (false, true, true, _) => run_ans!(true, 4, true, false, wp_state.as_mut()),
+            (false, true, false, 1) => run_ans!(true, 1, false, false, wp_state.as_mut()),
+            (false, true, false, 2) => run_ans!(true, 2, false, false, wp_state.as_mut()),
+            (false, true, false, _) => run_ans!(true, 4, false, false, wp_state.as_mut()),
+            (false, false, _, 1) => run_ans!(false, 1, false, false, None),
+            (false, false, _, 2) => run_ans!(false, 2, false, false, None),
+            (false, false, _, _) => run_ans!(false, 4, false, false, None),
         };
         reader.finish_plain_cursor(cursor, br);
     } else {
-        match (plan.uses_wp, buckets) {
-            (true, 1) => decode_bitset_generic::<true, 1>(
-                buffers,
-                chan,
-                &bitset,
-                &tree.histograms,
-                reader,
-                br,
-                single_value,
-                plan.config_420,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (true, 2) => decode_bitset_generic::<true, 2>(
-                buffers,
-                chan,
-                &bitset,
-                &tree.histograms,
-                reader,
-                br,
-                single_value,
-                plan.config_420,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (true, _) => decode_bitset_generic::<true, 4>(
-                buffers,
-                chan,
-                &bitset,
-                &tree.histograms,
-                reader,
-                br,
-                single_value,
-                plan.config_420,
-                wp_state.as_mut(),
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (false, 1) => decode_bitset_generic::<false, 1>(
-                buffers,
-                chan,
-                &bitset,
-                &tree.histograms,
-                reader,
-                br,
-                single_value,
-                plan.config_420,
-                None,
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (false, 2) => decode_bitset_generic::<false, 2>(
-                buffers,
-                chan,
-                &bitset,
-                &tree.histograms,
-                reader,
-                br,
-                single_value,
-                plan.config_420,
-                None,
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
-            (false, _) => decode_bitset_generic::<false, 4>(
-                buffers,
-                chan,
-                &bitset,
-                &tree.histograms,
-                reader,
-                br,
-                single_value,
-                plan.config_420,
-                None,
-                references,
-                property_buffer,
-                plan.used_mask,
-            ),
+        macro_rules! run_generic {
+            ($wp:expr, $b:expr, $dwp:expr, $ws:expr) => {
+                decode_bitset_generic::<$wp, $b, $dwp>(
+                    buffers,
+                    chan,
+                    &bitset,
+                    &tree.histograms,
+                    reader,
+                    br,
+                    single_value,
+                    plan.config_420,
+                    $ws,
+                    references,
+                    property_buffer,
+                    plan.used_mask,
+                )
+            };
+        }
+        match (plan.uses_wp, default_wp, buckets) {
+            (true, true, 1) => run_generic!(true, 1, true, wp_state.as_mut()),
+            (true, true, 2) => run_generic!(true, 2, true, wp_state.as_mut()),
+            (true, true, _) => run_generic!(true, 4, true, wp_state.as_mut()),
+            (true, false, 1) => run_generic!(true, 1, false, wp_state.as_mut()),
+            (true, false, 2) => run_generic!(true, 2, false, wp_state.as_mut()),
+            (true, false, _) => run_generic!(true, 4, false, wp_state.as_mut()),
+            (false, _, 1) => run_generic!(false, 1, false, None),
+            (false, _, 2) => run_generic!(false, 2, false, None),
+            (false, _, _) => run_generic!(false, 4, false, None),
         }
     }
 

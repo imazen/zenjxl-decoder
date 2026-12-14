@@ -1412,7 +1412,15 @@ impl FullModularImage {
     /// or without `parallel`, they run in order.
     fn run_layer(&self, frame_header: &FrameHeader, runs: &[(usize, bool)]) -> Result<()> {
         #[cfg(feature = "threads")]
-        if self.parallel && runs.len() > 1 {
+        if self.parallel
+            && runs.len() > 1
+            && rayon::current_num_threads() > 1
+            && frame_header
+                .size_upsampled()
+                .0
+                .saturating_mul(frame_header.size_upsampled().1)
+                >= 65_536
+        {
             let mut seen = BTreeSet::new();
             let disjoint = runs
                 .iter()
