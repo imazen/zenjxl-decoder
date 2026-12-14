@@ -165,20 +165,30 @@ impl CodestreamParser {
                 let lf_global_dur = t0.elapsed();
 
                 #[cfg(feature = "threads")]
-                let use_parallel_lf = frame.decoder_state.parallel && self.lf_sections.len() > 1;
+                let use_parallel_lf = frame.decoder_state.parallel
+                    && self.lf_sections.len() > 1
+                    && rayon::current_num_threads() > 1;
                 #[cfg(not(feature = "threads"))]
                 let use_parallel_lf = false;
 
                 // When VarDCT parallel and HF global section is ready, overlap LF group
                 // decode with HF global parsing. decode_hf_global only depends on lf_global
                 // (the LF Global section), not on LF group data — so both can run concurrently.
-                // Also with a single LF group (images up to 2048x2048), where
-                // the LF group is otherwise decoded alone on one thread.
+                // Skip tiny single-group frames where rayon wake/park cost exceeds decode time.
                 #[cfg(feature = "threads")]
                 let use_overlap = frame.decoder_state.parallel
                     && !self.lf_sections.is_empty()
                     && frame.header().encoding != crate::headers::frame_header::Encoding::Modular
-                    && self.hf_global_section.is_some();
+                    && self.hf_global_section.is_some()
+                    && rayon::current_num_threads() > 1
+                    && (self.lf_sections.len() > 1
+                        || frame.header().num_groups() > 1
+                        || frame
+                            .header()
+                            .size_upsampled()
+                            .0
+                            .saturating_mul(frame.header().size_upsampled().1)
+                            >= 262_144);
 
                 #[cfg(not(feature = "threads"))]
                 let use_overlap = false;

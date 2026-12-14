@@ -1052,11 +1052,18 @@ impl LowMemoryRenderPipeline {
         // to copy pixel data into topbottom/leftright buffers. Parallelize with rayon.
         use rayon::prelude::*;
 
-        let extracted: Vec<bool> = self
-            .input_buffers
-            .par_iter_mut()
-            .map(|buf| extract_borders(buf, shared, border_size, false))
-            .collect::<Result<Vec<_>>>()?;
+        let extracted: Vec<bool> =
+            if self.input_buffers.len() <= 1 || rayon::current_num_threads() <= 1 {
+                self.input_buffers
+                    .iter_mut()
+                    .map(|buf| extract_borders(buf, shared, border_size, false))
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                self.input_buffers
+                    .par_iter_mut()
+                    .map(|buf| extract_borders(buf, shared, border_size, false))
+                    .collect::<Result<Vec<_>>>()?
+            };
 
         for (g, did_extract) in extracted.iter().enumerate() {
             if *did_extract {
@@ -1089,9 +1096,8 @@ impl LowMemoryRenderPipeline {
                 group_has_items.push((g, has));
             }
         } else {
-            let results: Vec<(usize, Vec<group_scheduler::RenderWorkItem>)> = extracted_groups
-                .par_iter()
-                .map(|&g| {
+            let compute_one =
+                |&g: &usize| -> Result<(usize, Vec<group_scheduler::RenderWorkItem>)> {
                     let items = group_scheduler::compute_work_items(
                         g,
                         &is_ready,
@@ -1100,8 +1106,19 @@ impl LowMemoryRenderPipeline {
                         FullReadiness::No,
                     )?;
                     Ok((g, items))
-                })
-                .collect::<Result<Vec<_>>>()?;
+                };
+            let results: Vec<(usize, Vec<group_scheduler::RenderWorkItem>)> =
+                if extracted_groups.len() <= 1 || rayon::current_num_threads() <= 1 {
+                    extracted_groups
+                        .iter()
+                        .map(compute_one)
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    extracted_groups
+                        .par_iter()
+                        .map(compute_one)
+                        .collect::<Result<Vec<_>>>()?
+                };
             for (g, group_items) in results {
                 let has = !group_items.is_empty();
                 items.extend(group_items);
@@ -1206,19 +1223,34 @@ impl LowMemoryRenderPipeline {
         use group_scheduler::extract_borders;
         use rayon::prelude::*;
 
-        let extracted: Vec<bool> = self
-            .input_buffers
-            .par_iter_mut()
-            .zip(pending_stores.par_iter_mut())
-            .map(|(buf, store)| {
-                if let Some((pixels, _complete)) = store.take() {
-                    for (c, img) in pixels.into_iter().enumerate() {
-                        buf.set_buffer(c, img);
-                    }
-                }
-                extract_borders(buf, shared, border_size, false)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let extracted: Vec<bool> =
+            if self.input_buffers.len() <= 1 || rayon::current_num_threads() <= 1 {
+                self.input_buffers
+                    .iter_mut()
+                    .zip(pending_stores.iter_mut())
+                    .map(|(buf, store)| {
+                        if let Some((pixels, _complete)) = store.take() {
+                            for (c, img) in pixels.into_iter().enumerate() {
+                                buf.set_buffer(c, img);
+                            }
+                        }
+                        extract_borders(buf, shared, border_size, false)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                self.input_buffers
+                    .par_iter_mut()
+                    .zip(pending_stores.par_iter_mut())
+                    .map(|(buf, store)| {
+                        if let Some((pixels, _complete)) = store.take() {
+                            for (c, img) in pixels.into_iter().enumerate() {
+                                buf.set_buffer(c, img);
+                            }
+                        }
+                        extract_borders(buf, shared, border_size, false)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
 
         for (g, did_extract) in extracted.iter().enumerate() {
             if *did_extract {
@@ -1251,9 +1283,8 @@ impl LowMemoryRenderPipeline {
                 group_has_items.push((g, has));
             }
         } else {
-            let results: Vec<(usize, Vec<group_scheduler::RenderWorkItem>)> = extracted_groups
-                .par_iter()
-                .map(|&g| {
+            let compute_one =
+                |&g: &usize| -> Result<(usize, Vec<group_scheduler::RenderWorkItem>)> {
                     let items = group_scheduler::compute_work_items(
                         g,
                         &is_ready,
@@ -1262,8 +1293,19 @@ impl LowMemoryRenderPipeline {
                         FullReadiness::No,
                     )?;
                     Ok((g, items))
-                })
-                .collect::<Result<Vec<_>>>()?;
+                };
+            let results: Vec<(usize, Vec<group_scheduler::RenderWorkItem>)> =
+                if extracted_groups.len() <= 1 || rayon::current_num_threads() <= 1 {
+                    extracted_groups
+                        .iter()
+                        .map(compute_one)
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    extracted_groups
+                        .par_iter()
+                        .map(compute_one)
+                        .collect::<Result<Vec<_>>>()?
+                };
             for (g, group_items) in results {
                 let has = !group_items.is_empty();
                 items.extend(group_items);

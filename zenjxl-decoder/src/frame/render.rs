@@ -869,53 +869,55 @@ impl Frame {
                         });
                         let workers = num_threads.min(order.len());
                         let queue = std::sync::Mutex::new(order.into_iter());
-                        (0..workers)
-                            .into_par_iter()
-                            .try_for_each(|_| -> Result<()> {
-                                let mut mod_worker = super::modular::InlineModularWorker::default();
-                                loop {
-                                    crate::error::check_stop(stop)?;
-                                    let next =
-                                        queue.lock().unwrap_or_else(PoisonError::into_inner).next();
-                                    let Some(gw) = next else {
-                                        return Ok(());
-                                    };
-                                    let res = (|| -> Result<()> {
-                                        let channels =
-                                            lf_global.modular_global.decode_group_inline(
-                                                &plan,
-                                                gw.group,
-                                                header,
-                                                &lf_global.tree,
-                                                &mut gw.passes[0].1,
-                                                tracker,
-                                                &mut mod_worker,
-                                            )?;
-                                        inline.render_modular(
-                                            &view,
-                                            gw.group,
-                                            channels,
-                                            &mut mod_worker,
-                                        )?;
-                                        gw.rendered = true;
-                                        if let Some(r) = report {
-                                            r.advance(gw.passes.len() as u64);
-                                        }
-                                        #[cfg(test)]
-                                        inline_render_tests::USES
-                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        Ok(())
-                                    })();
-                                    if let Err(e) = res {
-                                        queue
-                                            .lock()
-                                            .unwrap_or_else(PoisonError::into_inner)
-                                            .by_ref()
-                                            .for_each(drop);
-                                        return Err(e);
+                        let run_worker = |_| -> Result<()> {
+                            let mut mod_worker = super::modular::InlineModularWorker::default();
+                            loop {
+                                crate::error::check_stop(stop)?;
+                                let next =
+                                    queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                                let Some(gw) = next else {
+                                    return Ok(());
+                                };
+                                let res = (|| -> Result<()> {
+                                    let channels = lf_global.modular_global.decode_group_inline(
+                                        &plan,
+                                        gw.group,
+                                        header,
+                                        &lf_global.tree,
+                                        &mut gw.passes[0].1,
+                                        tracker,
+                                        &mut mod_worker,
+                                    )?;
+                                    inline.render_modular(
+                                        &view,
+                                        gw.group,
+                                        channels,
+                                        &mut mod_worker,
+                                    )?;
+                                    gw.rendered = true;
+                                    if let Some(r) = report {
+                                        r.advance(gw.passes.len() as u64);
                                     }
+                                    #[cfg(test)]
+                                    inline_render_tests::USES
+                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    Ok(())
+                                })();
+                                if let Err(e) = res {
+                                    queue
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .by_ref()
+                                        .for_each(drop);
+                                    return Err(e);
                                 }
-                            })?;
+                            }
+                        };
+                        if workers <= 1 || rayon::current_num_threads() <= 1 {
+                            run_worker(0)?;
+                        } else {
+                            (0..workers).into_par_iter().try_for_each(run_worker)?;
+                        }
                         true
                     } else {
                         false
@@ -1245,56 +1247,59 @@ impl Frame {
                 // Groups whose render reads their neighbours are rendered as
                 // soon as the neighbours are decoded, ahead of further decodes.
                 let deferred = inline.as_ref().filter(|i| i.needs_neighbours);
-                (0..workers)
-                    .into_par_iter()
-                    .try_for_each(|_| -> Result<()> {
-                        // A panicking worker must not leave the others waiting
-                        // for renders it would have unlocked.
-                        let _guard = deferred.map(|d| FailOnUnwind(&d.failed));
-                        loop {
-                            if let Some(d) = deferred {
-                                if d.failed.load(std::sync::atomic::Ordering::Relaxed) {
-                                    return Ok(());
-                                }
-                                if let Some(g) = d.pop_ready() {
-                                    if let Err(e) = d.render_decoded(&view, g) {
-                                        d.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                        queue
-                                            .lock()
-                                            .unwrap_or_else(PoisonError::into_inner)
-                                            .by_ref()
-                                            .for_each(drop);
-                                        return Err(e);
-                                    }
-                                    continue;
-                                }
+                let run_worker = |_| -> Result<()> {
+                    // A panicking worker must not leave the others waiting
+                    // for renders it would have unlocked.
+                    let _guard = deferred.map(|d| FailOnUnwind(&d.failed));
+                    loop {
+                        if let Some(d) = deferred {
+                            if d.failed.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Ok(());
                             }
-                            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
-                            let Some(gw) = next else {
-                                match deferred {
-                                    // Renders still to be unlocked by groups other
-                                    // workers are decoding.
-                                    Some(d) if !d.all_rendered() => {
-                                        std::thread::yield_now();
-                                        continue;
-                                    }
-                                    _ => return Ok(()),
-                                }
-                            };
-                            if let Err(e) = decode_group(gw) {
-                                // Leave nothing for the other workers.
-                                queue
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .by_ref()
-                                    .for_each(drop);
-                                if let Some(d) = deferred {
+                            if let Some(g) = d.pop_ready() {
+                                if let Err(e) = d.render_decoded(&view, g) {
                                     d.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    queue
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .by_ref()
+                                        .for_each(drop);
+                                    return Err(e);
                                 }
-                                return Err(e);
+                                continue;
                             }
                         }
-                    })?;
+                        let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                        let Some(gw) = next else {
+                            match deferred {
+                                // Renders still to be unlocked by groups other
+                                // workers are decoding.
+                                Some(d) if !d.all_rendered() => {
+                                    std::thread::yield_now();
+                                    continue;
+                                }
+                                _ => return Ok(()),
+                            }
+                        };
+                        if let Err(e) = decode_group(gw) {
+                            // Leave nothing for the other workers.
+                            queue
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .by_ref()
+                                .for_each(drop);
+                            if let Some(d) = deferred {
+                                d.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            return Err(e);
+                        }
+                    }
+                };
+                if workers <= 1 || rayon::current_num_threads() <= 1 {
+                    run_worker(0)?;
+                } else {
+                    (0..workers).into_par_iter().try_for_each(run_worker)?;
+                }
             }
             phase2_dur += phase2_start.elapsed();
             for gw in &work[batch_start..batch_end] {
@@ -1569,104 +1574,125 @@ impl Frame {
                 let (all_layouts, fragments) =
                     split_output_for_items(p, buffer_splitter.get_full_buffers(), &all_items);
                 if let Some((mut item_fragments, item_col_offsets)) = fragments {
-                    // Process all tiles in parallel with direct fragment writes.
-                    item_fragments
-                        .par_iter_mut()
-                        .enumerate()
-                        .try_for_each_init(
-                            || ctx_pool.take().ok(),
-                            |ctx_opt, (item_idx, slot_bufs)| -> Result<()> {
-                                crate::error::check_stop(stop)?;
-                                let ctx = ctx_opt
-                                    .as_mut()
-                                    .ok_or(Error::ImageOutOfMemory(0, 0))?
-                                    .get_mut();
-                                let item = &all_items[item_idx];
-                                // Create rect sub-views from fragments.
-                                // Fragments cover the full band; rect() narrows
-                                // to the tile's exact row range and resets to 0-based.
-                                let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
-                                    .iter_mut()
-                                    .enumerate()
-                                    .map(|(slot_idx, frag_opt)| {
-                                        let frag = frag_opt.as_mut()?;
-                                        let cr = all_layouts[item_idx]
-                                            .iter()
-                                            .find(|&&(s, _, _, _)| s == slot_idx)
-                                            .map(|&(_, _, _, cr)| cr)?;
-                                        // Adjust column origin: fragment starts at
-                                        // col_offset, tile starts at cr.origin.0.
-                                        let col_offset = item_col_offsets[item_idx][slot_idx];
-                                        Some(frag.rect(Rect {
-                                            origin: (cr.origin.0 - col_offset, cr.origin.1),
-                                            size: cr.size,
-                                        }))
-                                    })
-                                    .collect();
-                                render_group::render(
-                                    ctx,
-                                    &view,
-                                    (item.gx, item.gy),
-                                    item.image_area,
-                                    &mut local_bufs,
-                                )?;
-                                Ok(())
-                            },
-                        )?;
+                    let render_frag =
+                        |ctx_opt: &mut Option<
+                            crate::render::low_memory_pipeline::PooledContext<'_>,
+                        >,
+                         (item_idx, slot_bufs): (usize, &mut Vec<Option<JxlOutputBuffer<'_>>>)|
+                         -> Result<()> {
+                            crate::error::check_stop(stop)?;
+                            let ctx = ctx_opt
+                                .as_mut()
+                                .ok_or(Error::ImageOutOfMemory(0, 0))?
+                                .get_mut();
+                            let item = &all_items[item_idx];
+                            // Create rect sub-views from fragments.
+                            // Fragments cover the full band; rect() narrows
+                            // to the tile's exact row range and resets to 0-based.
+                            let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
+                                .iter_mut()
+                                .enumerate()
+                                .map(|(slot_idx, frag_opt)| {
+                                    let frag = frag_opt.as_mut()?;
+                                    let cr = all_layouts[item_idx]
+                                        .iter()
+                                        .find(|&&(s, _, _, _)| s == slot_idx)
+                                        .map(|&(_, _, _, cr)| cr)?;
+                                    // Adjust column origin: fragment starts at
+                                    // col_offset, tile starts at cr.origin.0.
+                                    let col_offset = item_col_offsets[item_idx][slot_idx];
+                                    Some(frag.rect(Rect {
+                                        origin: (cr.origin.0 - col_offset, cr.origin.1),
+                                        size: cr.size,
+                                    }))
+                                })
+                                .collect();
+                            render_group::render(
+                                ctx,
+                                &view,
+                                (item.gx, item.gy),
+                                item.image_area,
+                                &mut local_bufs,
+                            )?;
+                            Ok(())
+                        };
+                    if item_fragments.len() <= 1 || rayon::current_num_threads() <= 1 {
+                        let mut ctx_opt = ctx_pool.take().ok();
+                        for entry in item_fragments.iter_mut().enumerate() {
+                            render_frag(&mut ctx_opt, entry)?;
+                        }
+                    } else {
+                        // Process all tiles in parallel with direct fragment writes.
+                        item_fragments
+                            .par_iter_mut()
+                            .enumerate()
+                            .try_for_each_init(|| ctx_pool.take().ok(), render_frag)?;
+                    }
 
                     drop(item_fragments);
                 } else {
                     // Fallback: two-phase render (owned buffers + copy-back).
                     // Used when band splitting isn't possible (single gy band
                     // or overlapping row ranges).
+                    let render_owned =
+                        |ctx_opt: &mut Option<
+                            crate::render::low_memory_pipeline::PooledContext<'_>,
+                        >,
+                         (idx, item): (
+                            usize,
+                            &crate::render::low_memory_pipeline::group_scheduler::RenderWorkItem,
+                        )|
+                         -> Result<Vec<buffer_splitter::OwnedLocalBuffer>> {
+                            crate::error::check_stop(stop)?;
+                            let ctx = ctx_opt
+                                .as_mut()
+                                .ok_or(Error::ImageOutOfMemory(0, 0))?
+                                .get_mut();
+                            let layouts = &all_layouts[idx];
+                            let mut owned: Vec<buffer_splitter::OwnedLocalBuffer> = layouts
+                                .iter()
+                                .map(|&(slot, bpr, nr, cr)| buffer_splitter::OwnedLocalBuffer {
+                                    data: vec![0u8; bpr * nr],
+                                    bytes_per_row: bpr,
+                                    num_rows: nr,
+                                    channel_rect: cr,
+                                    buffer_index: slot,
+                                })
+                                .collect();
+                            let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> =
+                                (0..num_buffer_slots).map(|_| None).collect();
+                            for olb in owned.iter_mut() {
+                                local_bufs[olb.buffer_index] = Some(JxlOutputBuffer::new(
+                                    &mut olb.data,
+                                    olb.num_rows,
+                                    olb.bytes_per_row,
+                                ));
+                            }
+                            render_group::render(
+                                ctx,
+                                &view,
+                                (item.gx, item.gy),
+                                item.image_area,
+                                &mut local_bufs,
+                            )?;
+                            drop(local_bufs);
+                            Ok(owned)
+                        };
                     let render_outputs: Vec<Vec<buffer_splitter::OwnedLocalBuffer>> =
-                        all_items
-                            .par_iter()
-                            .enumerate()
-                            .map_init(
-                                || ctx_pool.take().ok(),
-                                |ctx_opt, (idx, item)| -> Result<Vec<buffer_splitter::OwnedLocalBuffer>> {
-                                    crate::error::check_stop(stop)?;
-                                    let ctx = ctx_opt
-                                        .as_mut()
-                                        .ok_or(Error::ImageOutOfMemory(0, 0))?
-                                        .get_mut();
-                                    let layouts = &all_layouts[idx];
-                                    let mut owned: Vec<buffer_splitter::OwnedLocalBuffer> =
-                                        layouts
-                                            .iter()
-                                            .map(|&(slot, bpr, nr, cr)| {
-                                                buffer_splitter::OwnedLocalBuffer {
-                                                    data: vec![0u8; bpr * nr],
-                                                    bytes_per_row: bpr,
-                                                    num_rows: nr,
-                                                    channel_rect: cr,
-                                                    buffer_index: slot,
-                                                }
-                                            })
-                                            .collect();
-                                    let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> =
-                                        (0..num_buffer_slots).map(|_| None).collect();
-                                    for olb in owned.iter_mut() {
-                                        local_bufs[olb.buffer_index] =
-                                            Some(JxlOutputBuffer::new(
-                                                &mut olb.data,
-                                                olb.num_rows,
-                                                olb.bytes_per_row,
-                                            ));
-                                    }
-                                    render_group::render(
-                                        ctx,
-                                        &view,
-                                        (item.gx, item.gy),
-                                        item.image_area,
-                                        &mut local_bufs,
-                                    )?;
-                                    drop(local_bufs);
-                                    Ok(owned)
-                                },
-                            )
-                            .collect::<Result<Vec<_>>>()?;
+                        if all_items.len() <= 1 || rayon::current_num_threads() <= 1 {
+                            let mut ctx_opt = ctx_pool.take().ok();
+                            all_items
+                                .iter()
+                                .enumerate()
+                                .map(|entry| render_owned(&mut ctx_opt, entry))
+                                .collect::<Result<Vec<_>>>()?
+                        } else {
+                            all_items
+                                .par_iter()
+                                .enumerate()
+                                .map_init(|| ctx_pool.take().ok(), render_owned)
+                                .collect::<Result<Vec<_>>>()?
+                        };
 
                     // Sequential copy-back (no band split available).
                     let output = buffer_splitter.get_full_buffers();
