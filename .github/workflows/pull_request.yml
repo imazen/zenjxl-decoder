@@ -43,9 +43,72 @@ jobs:
     - uses: actions/checkout@v7
     - run: ./ci/author_check.sh
 
-  coverage:
+  coverage-build:
     if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Restore cached v0.12 reference corpus
+      id: ref-cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/jxl-reference-corpus
+        key: jxl-ref-v012-8e10d4d7-${{ hashFiles('scripts/upstream-audit/**') }}
+
+    - name: Checkout pinned JXL corpus
+      if: steps.ref-cache.outputs.cache-hit != 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: imazen/codec-corpus
+        ref: 8e10d4d765667c1c49d74413878fc4bfb46dcf8d
+        path: corpus
+        sparse-checkout: jxl
+        lfs: true
+
+    - name: Install reference build dependencies
+      if: steps.ref-cache.outputs.cache-hit != 'true'
+      run: sudo apt-get update && sudo apt-get install -y cmake ninja-build curl pkg-config libbrotli-dev liblcms2-dev libpng-dev libjpeg-dev
+
+    - name: Build pinned v0.12 reference and prepare required PNGs
+      if: steps.ref-cache.outputs.cache-hit != 'true'
+      run: |
+        bash scripts/upstream-audit/build_pinned_reference.sh "$RUNNER_TEMP/jxl-v012-reference"
+        python3 scripts/upstream-audit/prepare_feature_references.py --corpus "$GITHUB_WORKSPACE/corpus" --output "$RUNNER_TEMP/jxl-reference-corpus" --djxl "$RUNNER_TEMP/jxl-v012-reference/build/tools/djxl"
+
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: llvm-tools-preview
+
+    - uses: taiki-e/install-action@cargo-llvm-cov
+
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Build instrumented release test binaries
+      run: python3 ci/run_coverage_shard.py build --locked --out-dir "$RUNNER_TEMP/coverage-bins"
+
+    - name: Upload instrumented test binaries
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-bins
+        path: ${{ runner.temp }}/coverage-bins
+        retention-days: 1
+
+  coverage-shard:
+    if: github.repository_owner == 'imazen'
+    needs: coverage-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - lib-0
+          - lib-1
+          - lib-2
+          - lib-3
+          - workspace-other
     steps:
     - uses: actions/checkout@v7
 
@@ -58,34 +121,84 @@ jobs:
         sparse-checkout: jxl
         lfs: true
 
-    - name: Install reference build dependencies
-      run: sudo apt-get update && sudo apt-get install -y cmake ninja-build curl pkg-config libbrotli-dev liblcms2-dev libpng-dev libjpeg-dev
-
-    - name: Build pinned v0.12 reference and prepare required PNGs
-      run: |
-        bash scripts/upstream-audit/build_pinned_reference.sh "$RUNNER_TEMP/jxl-v012-reference"
-        python3 scripts/upstream-audit/prepare_feature_references.py --corpus "$GITHUB_WORKSPACE/corpus" --output "$RUNNER_TEMP/jxl-reference-corpus" --djxl "$RUNNER_TEMP/jxl-v012-reference/build/tools/djxl"
-
     - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: llvm-tools-preview
 
-    - uses: Swatinem/rust-cache@v2
+    - name: Restore cached v0.12 reference corpus
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/jxl-reference-corpus
+        key: jxl-ref-v012-8e10d4d7-${{ hashFiles('scripts/upstream-audit/**') }}
 
-    - name: Install llvm-cov
-      run: cargo +stable install cargo-llvm-cov --locked
-
-    - name: Build and gather coverage
+    - name: Verify reference corpus integrity
       env:
         CODEC_CORPUS_PATH: ${{ runner.temp }}/jxl-reference-corpus
-      run: env -u ZENJXL_ALLOW_MISSING_CORPUS cargo llvm-cov --no-report --release
+      run: python3 scripts/upstream-audit/prepare_feature_references.py --check
 
-    - name: Generate JSON report
-      run: cargo llvm-cov report --json --release --output-path=coverage.json
+    - name: Download instrumented test binaries
+      uses: actions/download-artifact@v7
+      with:
+        name: coverage-bins
+        path: ${{ runner.temp }}/coverage-bins
+
+    - name: Mark binaries executable
+      run: chmod +x "$RUNNER_TEMP"/coverage-bins/bins/*
+
+    - name: Run coverage shard (${{ matrix.shard }})
+      env:
+        RAYON_NUM_THREADS: 4
+      run: |
+        python3 ci/run_coverage_shard.py run \
+          --bins-dir "$RUNNER_TEMP/coverage-bins" \
+          --shard "${{ matrix.shard }}" \
+          --corpus "$RUNNER_TEMP/jxl-reference-corpus" \
+          --test-threads 2 \
+          --out-dir "$RUNNER_TEMP/coverage-shard-out"
+
+    - name: Upload shard profile data
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-shard-${{ matrix.shard }}
+        path: ${{ runner.temp }}/coverage-shard-out
+        retention-days: 1
+
+  coverage:
+    if: github.repository_owner == 'imazen'
+    needs: [coverage-build, coverage-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: llvm-tools-preview
+
+    - name: Download instrumented test binaries
+      uses: actions/download-artifact@v7
+      with:
+        name: coverage-bins
+        path: ${{ runner.temp }}/coverage-bins
+
+    - name: Download all shard profiles
+      uses: actions/download-artifact@v7
+      with:
+        pattern: coverage-shard-*
+        path: ${{ runner.temp }}/coverage-shards
+        merge-multiple: true
+
+    - name: Merge profiles and generate reports
+      run: |
+        chmod +x "$RUNNER_TEMP"/coverage-bins/bins/*
+        python3 ci/run_coverage_shard.py report \
+          --bins-dir "$RUNNER_TEMP/coverage-bins" \
+          --shards-dir "$RUNNER_TEMP/coverage-shards" \
+          --json-out coverage.json \
+          --html-dir coverage_html/html
 
     - name: Distill summary
       run: ./ci/coverage_summary.py >> $GITHUB_STEP_SUMMARY
-
-    - name: Generate HTML report
-      run: cargo llvm-cov report --html --release --output-dir=coverage_html
 
     - name: Upload HTML report
       uses: actions/upload-artifact@v7

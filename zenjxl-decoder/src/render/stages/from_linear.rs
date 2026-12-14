@@ -420,4 +420,41 @@ mod test {
 
         Ok(())
     }
+
+    #[test]
+    fn try_from_custom_transfer_function_all_variants() {
+        use crate::headers::color_encoding::{
+            CustomTransferFunction, TransferFunction as HeaderTf,
+        };
+        let mk = |tf, have_gamma, gamma| CustomTransferFunction {
+            have_gamma,
+            gamma,
+            transfer_function: tf,
+        };
+        assert!(matches!(
+            TransferFunction::try_from(mk(HeaderTf::BT709, false, 0)),
+            Ok(TransferFunction::Bt709)
+        ));
+        assert!(matches!(
+            TransferFunction::try_from(mk(HeaderTf::SRGB, false, 0)),
+            Ok(TransferFunction::Srgb)
+        ));
+        assert!(matches!(
+            TransferFunction::try_from(mk(HeaderTf::Linear, false, 0)),
+            Ok(TransferFunction::Gamma(g)) if (g - 1.0).abs() < 1e-6
+        ));
+        assert!(matches!(
+            TransferFunction::try_from(mk(HeaderTf::DCI, false, 0)),
+            Ok(TransferFunction::Gamma(_))
+        ));
+        assert!(TransferFunction::try_from(mk(HeaderTf::Unknown, false, 0)).is_err());
+        assert!(TransferFunction::try_from(mk(HeaderTf::PQ, false, 0)).is_err());
+        assert!(TransferFunction::try_from(mk(HeaderTf::HLG, false, 0)).is_err());
+        assert!(matches!(
+            TransferFunction::try_from(mk(HeaderTf::Unknown, true, 10_000_000)),
+            Ok(TransferFunction::Gamma(_))
+        ));
+        let stage = FromLinearSrgbToU8Stage::new(0, 8, false);
+        assert!(format!("{stage}").contains("Fused sRGB"));
+    }
 }

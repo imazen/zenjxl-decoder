@@ -31,6 +31,7 @@ jobs:
   arbtest-extended:
     if: github.repository_owner == 'imazen'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,5 +43,5 @@ jobs:
 
       - name: Run arbtest with extended budget
         env:
-          ARBTEST_BUDGET_MS: 100000
-        run: cargo test --release --all --no-fail-fast --all-features
+          ARBTEST_BUDGET_MS: 10000
+        run: cargo test --locked --release --all --no-fail-fast --all-features

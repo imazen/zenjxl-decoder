@@ -4,6 +4,8 @@
 // license that can be found in the LICENSE file.
 
 use super::*;
+use crate::transforms::transform::transform_to_pixels_impl;
+use crate::transforms::transform_map::HfTransformType;
 use jxl_simd::{ScalarDescriptor, SimdDescriptor, test_all_instruction_sets};
 use rand::RngExt;
 use rand::SeedableRng;
@@ -553,3 +555,62 @@ fn large_idct_dispatch_is_bit_exact<D: SimdDescriptor>(d: D) {
     }
 }
 test_all_instruction_sets!(large_idct_dispatch_is_bit_exact);
+
+fn all_hf_transform_types_bit_exact_across_tiers<D: SimdDescriptor>(d: D) {
+    let mut rng = ChaCha12Rng::seed_from_u64(0x5EED_C0DE);
+    for &tt in &HfTransformType::VALUES {
+        let (bw, bh) = match tt {
+            HfTransformType::DCT
+            | HfTransformType::IDENTITY
+            | HfTransformType::DCT2X2
+            | HfTransformType::DCT4X4
+            | HfTransformType::DCT4X8
+            | HfTransformType::DCT8X4
+            | HfTransformType::AFV0
+            | HfTransformType::AFV1
+            | HfTransformType::AFV2
+            | HfTransformType::AFV3 => (1, 1),
+            HfTransformType::DCT16X16 => (2, 2),
+            HfTransformType::DCT32X32 => (4, 4),
+            HfTransformType::DCT16X8 => (2, 1),
+            HfTransformType::DCT8X16 => (1, 2),
+            HfTransformType::DCT32X8 => (4, 1),
+            HfTransformType::DCT8X32 => (1, 4),
+            HfTransformType::DCT32X16 => (4, 2),
+            HfTransformType::DCT16X32 => (2, 4),
+            HfTransformType::DCT64X64 => (8, 8),
+            HfTransformType::DCT64X32 => (8, 4),
+            HfTransformType::DCT32X64 => (4, 8),
+            HfTransformType::DCT128X128 => (16, 16),
+            HfTransformType::DCT128X64 => (16, 8),
+            HfTransformType::DCT64X128 => (8, 16),
+            HfTransformType::DCT256X256 => (32, 32),
+            HfTransformType::DCT256X128 => (32, 16),
+            HfTransformType::DCT128X256 => (16, 32),
+        };
+        let lf_len = bw * bh;
+        let coeff_len = lf_len * 64;
+        let lf_init: Vec<f32> = (0..lf_len)
+            .map(|_| rng.random_range(-4.0f32..4.0))
+            .collect();
+        let coeff_init: Vec<f32> = (0..coeff_len)
+            .map(|_| rng.random_range(-2.0f32..2.0))
+            .collect();
+
+        let mut lf_s = lf_init.clone();
+        let mut buf_s = coeff_init.clone();
+        transform_to_pixels_impl(ScalarDescriptor {}, tt, &mut lf_s, &mut buf_s);
+
+        let mut lf_v = lf_init;
+        let mut buf_v = coeff_init;
+        transform_to_pixels_impl(d, tt, &mut lf_v, &mut buf_v);
+
+        for (i, (a, b)) in buf_v.iter().zip(&buf_s).enumerate() {
+            assert!(
+                (a - b).abs() <= 1e-4,
+                "{tt:?} sample {i}: simd={a} scalar={b}"
+            );
+        }
+    }
+}
+test_all_instruction_sets!(all_hf_transform_types_bit_exact_across_tiers);

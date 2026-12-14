@@ -359,4 +359,35 @@ mod test {
         let result = decode_lehmer_code(&code, &permutation_slice);
         assert!(result.is_err());
     }
+
+    #[test]
+    fn permutation_error_paths_and_oob_estimate() {
+        let tracker = MemoryTracker::unlimited();
+        // end > size - skip -> InvalidPermutationSize
+        assert!(matches!(
+            Permutation::decode_inner(4, 2, 3, &tracker, |_| Ok(0))
+                .unwrap_err()
+                .error(),
+            Error::InvalidPermutationSize { .. }
+        ));
+        // OutOfBounds from reader -> estimated remaining bits
+        assert!(matches!(
+            Permutation::decode_inner(6, 0, 6, &tracker, |_| Err(at!(Error::OutOfBounds(1))))
+                .unwrap_err()
+                .error(),
+            Error::OutOfBounds(9)
+        ));
+        // Lehmer code >= size - idx -> InvalidPermutationLehmerCode
+        assert!(matches!(
+            Permutation::decode_inner(4, 0, 4, &tracker, |_| Ok(4))
+                .unwrap_err()
+                .error(),
+            Error::InvalidPermutationLehmerCode { .. }
+        ));
+        // Empty slice -> InvalidPermutationLehmerCode
+        assert!(decode_lehmer_code(&[], &[]).is_err());
+        assert!(decode_lehmer_code_naive(&[], &[]).is_err());
+        assert!(decode_lehmer_code_naive(&[0, 0], &[1]).is_err());
+        assert!(decode_lehmer_code_naive(&[2], &[1]).is_err());
+    }
 }
