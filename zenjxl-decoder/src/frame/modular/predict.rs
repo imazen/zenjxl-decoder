@@ -148,69 +148,7 @@ impl PredictionData {
         }
     }
 
-    #[allow(dead_code)] // Convenience wrapper used by some decode paths
-    pub fn get(rect: &Image<i32>, x: usize, y: usize) -> Self {
-        Self::get_rows(
-            rect.row(y),
-            rect.row(y.saturating_sub(1)),
-            rect.row(y.saturating_sub(2)),
-            x,
-            y,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[allow(dead_code)] // Cross-group neighbor variant for tiled decode
-    pub fn get_with_neighbors(
-        rect: &Image<i32>,
-        rect_left: Option<&Image<i32>>,
-        rect_top: Option<&Image<i32>>,
-        rect_top_left: Option<&Image<i32>>,
-        rect_right: Option<&Image<i32>>,
-        rect_top_right: Option<&Image<i32>>,
-        x: usize,
-        y: usize,
-        xsize: usize,
-        ysize: usize,
-    ) -> Self {
-        let row_y = rect.row(y);
-        let left = if x > 0 {
-            row_y[x - 1]
-        } else if let Some(l) = rect_left {
-            l.row(y)[xsize - 1]
-        } else if y > 0 {
-            rect.row(y - 1)[0]
-        } else if let Some(t) = rect_top {
-            t.row(ysize - 1)[0]
-        } else {
-            0
-        };
-        let leftleft = if x > 1 {
-            row_y[x - 2]
-        } else if let Some(l) = rect_left {
-            l.row(y)[xsize + x - 2]
-        } else {
-            left
-        };
-        Self::from_hoisted_neighbors(
-            left,
-            leftleft,
-            if y > 0 { Some(rect.row(y - 1)) } else { None },
-            if y > 1 { Some(rect.row(y - 2)) } else { None },
-            rect.size().0,
-            rect_left,
-            rect_top,
-            rect_top_left,
-            rect_right,
-            rect_top_right,
-            x,
-            y,
-            xsize,
-            ysize,
-        )
-    }
-
-    /// Like [`get_with_neighbors`], but takes pre-fetched values and row slices
+    /// Computes neighbor prediction data from pre-fetched values and row slices
     /// instead of an `&Image<i32>`. This avoids per-pixel `Image::row()`
     /// overhead when called in a tight loop.
     ///

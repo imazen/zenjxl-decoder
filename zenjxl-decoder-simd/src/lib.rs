@@ -12,6 +12,9 @@
 #[cfg(feature = "std")]
 use libm as _;
 
+#[doc(hidden)]
+pub use paste as __paste;
+
 use core::{
     fmt::Debug,
     ops::{

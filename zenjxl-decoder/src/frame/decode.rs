@@ -322,31 +322,6 @@ impl Frame {
                 && self.header.num_extra_channels == 0)
     }
 
-    /// Given a bit reader pointing at the end of the TOC, returns a vector of `BitReader`s, each
-    /// of which reads a specific section.
-    #[allow(dead_code)] // TOC-based section splitting for future incremental decode
-    pub fn sections<'a>(&self, br: &'a mut BitReader) -> Result<Vec<BitReader<'a>>> {
-        debug!(toc = ?self.toc);
-        let ret = self
-            .toc
-            .entries
-            .iter()
-            .scan(br, |br, count| Some(br.split_at(*count as usize)))
-            .collect::<Result<Vec<_>, Error>>()?;
-        if !self.toc.permuted {
-            return Ok(ret);
-        }
-        let mut inv_perm = vec![0; ret.len()];
-        for (i, pos) in self.toc.permutation.iter().enumerate() {
-            inv_perm[*pos as usize] = i;
-        }
-        let mut shuffled_ret = ret.clone();
-        for (br, pos) in ret.into_iter().zip(inv_perm) {
-            shuffled_ret[pos] = br;
-        }
-        Ok(shuffled_ret)
-    }
-
     #[instrument(level = "debug", skip_all)]
     pub fn decode_lf_global(&mut self, br: &mut BitReader, stop: &dyn enough::Stop) -> Result<()> {
         // Check for cancellation at start of major decode step

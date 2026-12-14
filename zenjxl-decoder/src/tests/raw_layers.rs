@@ -334,17 +334,18 @@ fn raw_layer_output_refusals_preserve_sequential_decode() {
         ));
     }
     assert!(data.iter().all(|p| p.to_bits() == sentinel.to_bits()));
-    let mut output = [JxlOutputBuffer::new(
-        bytemuck::cast_slice_mut(&mut data),
-        height,
-        width * 12,
-    )];
-    let decoder = advance(frame, &mut input, usize::MAX, |d, i| {
-        d.process(i, &mut output)
-    })
-    .unwrap();
-    assert!(!decoder.has_more_frames());
-    drop(output);
+    {
+        let mut output = [JxlOutputBuffer::new(
+            bytemuck::cast_slice_mut(&mut data),
+            height,
+            width * 12,
+        )];
+        let decoder = advance(frame, &mut input, usize::MAX, |d, i| {
+            d.process(i, &mut output)
+        })
+        .unwrap();
+        assert!(!decoder.has_more_frames());
+    }
     let expected = native_layers(&bytes, usize::MAX, false);
     assert_eq!(expected.len(), 1);
     for (index, pixel) in data.chunks_exact(3).enumerate() {
@@ -380,35 +381,37 @@ fn raw_layer_output_rechecks_low_level_format_before_writing() {
     ));
     let (width, height) = decoder.frame_header().unwrap().size;
     let mut data = vec![f32::NAN; width * height * 3];
-    let mut output = [JxlOutputBuffer::new(
-        bytemuck::cast_slice_mut(&mut data),
-        height,
-        width * 12,
-    )];
-    decoder.set_pixel_format(JxlPixelFormat {
-        color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
-        ..format.clone()
-    });
-    let remaining = input.len();
-    let error = decoder.process(&mut input, Some(&mut output)).unwrap_err();
-    assert!(matches!(
-        error.error(),
-        Error::UncoalescedOutputRequirement(_)
-    ));
-    assert_eq!(input.len(), remaining);
-    drop(output);
+    {
+        let mut output = [JxlOutputBuffer::new(
+            bytemuck::cast_slice_mut(&mut data),
+            height,
+            width * 12,
+        )];
+        decoder.set_pixel_format(JxlPixelFormat {
+            color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+            ..format.clone()
+        });
+        let remaining = input.len();
+        let error = decoder.process(&mut input, Some(&mut output)).unwrap_err();
+        assert!(matches!(
+            error.error(),
+            Error::UncoalescedOutputRequirement(_)
+        ));
+        assert_eq!(input.len(), remaining);
+    }
     assert!(data.iter().all(|p| p.to_bits() == f32::NAN.to_bits()));
     decoder.set_pixel_format(format);
-    let mut output = [JxlOutputBuffer::new(
-        bytemuck::cast_slice_mut(&mut data),
-        height,
-        width * 12,
-    )];
-    assert!(matches!(
-        decoder.process(&mut input, Some(&mut output)).unwrap(),
-        ProcessingResult::Complete { .. }
-    ));
-    drop(output);
+    {
+        let mut output = [JxlOutputBuffer::new(
+            bytemuck::cast_slice_mut(&mut data),
+            height,
+            width * 12,
+        )];
+        assert!(matches!(
+            decoder.process(&mut input, Some(&mut output)).unwrap(),
+            ProcessingResult::Complete { .. }
+        ));
+    }
     assert!(data.iter().all(|p| p.is_finite()));
 }
 

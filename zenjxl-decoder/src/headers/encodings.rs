@@ -231,8 +231,11 @@ impl<T: UnconditionalCoder<Config>, Config, const N: usize> UnconditionalCoder<C
         br: &mut BitReader,
         nonserialized: &Self::Nonserialized,
     ) -> Result<[T; N], Error> {
-        use array_init::try_array_init;
-        try_array_init(|_| T::read_unconditional(config, br, nonserialized))
+        let mut slots: [Option<T>; N] = core::array::from_fn(|_| None);
+        for slot in &mut slots {
+            *slot = Some(T::read_unconditional(config, br, nonserialized)?);
+        }
+        Ok(slots.map(|o| o.unwrap()))
     }
 }
 

@@ -496,7 +496,7 @@ macro_rules! test_all_instruction_sets {
     (
         $name:ident
     ) => {
-        paste::paste! {
+        $crate::__paste::paste! {
             #[test]
             fn [<$name _scalar>]() {
                 use $crate::SimdDescriptor;

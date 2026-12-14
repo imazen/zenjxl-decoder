@@ -24,7 +24,7 @@ macro_rules! simd_function {
         $(#[$($attr)*])*
         $pub fn $name<$descr_ty: $crate::SimdDescriptor>($descr: $descr_ty, $($arg: $ty),*) $(-> $ret)? $body
 
-        paste::paste! {
+        $crate::__paste::paste! {
             #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
             #[$crate::__arcane]
             $(#[$($attr)*])*
@@ -77,7 +77,7 @@ macro_rules! test_all_instruction_sets {
     (
         $name:ident
     ) => {
-        paste::paste! {
+        $crate::__paste::paste! {
             #[test]
             fn [<$name _scalar>]() {
                 use $crate::SimdDescriptor;
@@ -96,7 +96,7 @@ macro_rules! test_all_instruction_sets {
 #[macro_export]
 macro_rules! test_sse42 {
     ($name:ident) => {
-        paste::paste! {
+        $crate::__paste::paste! {
             #[test]
             fn [<$name _sse42>]() {
                 use $crate::__SimdToken;
@@ -116,7 +116,7 @@ macro_rules! test_sse42 {
 #[macro_export]
 macro_rules! test_avx {
     ($name:ident) => {
-        paste::paste! {
+        $crate::__paste::paste! {
             #[test]
             fn [<$name _avx>]() {
                 use $crate::__SimdToken;
@@ -136,7 +136,7 @@ macro_rules! test_avx {
 #[macro_export]
 macro_rules! test_avx512 {
     ($name:ident) => {
-        paste::paste! {
+        $crate::__paste::paste! {
             #[test]
             fn [<$name _avx512>]() {
                 use $crate::__SimdToken;

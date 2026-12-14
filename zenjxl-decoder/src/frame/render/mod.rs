@@ -591,28 +591,4 @@ impl Frame {
     pub(crate) fn is_parallel_streaming_locked(&self) -> bool {
         self.parallel_streaming_locked
     }
-
-    /// Run `prepare_render_pipeline` and `finalize_lf` together, overlapping
-    /// the pipeline build with adaptive LF smoothing via `std::thread::scope`.
-    ///
-    /// Both operations access disjoint fields of `Frame`:
-    /// - Pipeline: reads header/lf_global/hf_meta/decoder_state, writes render_pipeline
-    /// - finalize_lf: reads header/lf_global, writes lf_image
-    ///
-    /// The pipeline build captures `cms: &dyn JxlCms` which is not `Sync`,
-    /// so it must stay on the main thread. `finalize_lf` (which doesn't need
-    /// `cms`) runs on a scoped OS thread.
-    #[cfg(feature = "threads")]
-    #[allow(dead_code)] // Parallel pipeline+LF preparation for threaded decode
-    pub fn prepare_pipeline_and_finalize_lf(
-        &mut self,
-        pixel_format: &JxlPixelFormat,
-        cms: Option<&dyn JxlCms>,
-        input_profile: &JxlColorProfile,
-        output_profile: &JxlColorProfile,
-        stop: &dyn enough::Stop,
-    ) -> Result<()> {
-        self.prepare_render_pipeline(pixel_format, cms, input_profile, output_profile, stop)?;
-        self.finalize_lf(stop)
-    }
 }

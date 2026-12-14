@@ -185,14 +185,15 @@ fn first_image_with_mode(
     let stride = active + 7;
     let sentinel = f32::from_bits(0x7fc00001);
     let mut data = vec![sentinel; stride * height];
-    let mut buffers = [JxlOutputBuffer::new_with_stride(
-        bytemuck::cast_slice_mut(&mut data),
-        height,
-        active * 4,
-        stride * 4,
-    )];
-    complete(frame, &mut input, |d, i| d.process(i, &mut buffers))?;
-    drop(buffers);
+    {
+        let mut buffers = [JxlOutputBuffer::new_with_stride(
+            bytemuck::cast_slice_mut(&mut data),
+            height,
+            active * 4,
+            stride * 4,
+        )];
+        complete(frame, &mut input, |d, i| d.process(i, &mut buffers))?;
+    }
     assert!(data.chunks_exact(stride).all(|r| {
         r[active..]
             .iter()

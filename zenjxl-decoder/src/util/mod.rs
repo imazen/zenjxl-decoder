@@ -10,7 +10,6 @@ pub mod test;
 mod bits;
 mod cacheline;
 pub(crate) mod clock;
-mod concat_slice;
 mod fast_math;
 mod float16;
 #[cfg(not(feature = "std"))]

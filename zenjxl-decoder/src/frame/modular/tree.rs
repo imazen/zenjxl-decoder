@@ -463,6 +463,67 @@ impl<'a> BitsetTreeView<'a> {
             _ => self.leaf_props::<8, LEAF_BUCKETS>(properties),
         }
     }
+
+    /// Compact, non-unrolled leaf lookup for cold border pixels and the
+    /// non-ANS fallback loop (`decode_bitset_generic`).
+    #[inline(never)]
+    pub(super) fn leaf_dynamic(&self, properties: &[i32]) -> &TreeLeaf {
+        if self.num_properties == 1 {
+            let p = properties[self.properties[0] as usize];
+            let leaf = self.property_luts[0][p_to_idx(p)];
+            return &self.leaves[leaf as usize];
+        }
+        match self.num_leaf_buckets {
+            1 => {
+                let mut m0 = !0u64;
+                for i in 0..self.num_properties {
+                    let p = properties[self.properties[i] as usize];
+                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                    m0 &= self.leaf_masks_1[iv];
+                }
+                &self.leaves[m0.trailing_zeros() as usize]
+            }
+            2 => {
+                let mut m0 = !0u64;
+                let mut m1 = !0u64;
+                for i in 0..self.num_properties {
+                    let p = properties[self.properties[i] as usize];
+                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                    let mask = self.leaf_masks_2[iv];
+                    m0 &= mask[0];
+                    m1 &= mask[1];
+                }
+                let leaf = if m0 != 0 {
+                    m0.trailing_zeros()
+                } else {
+                    64 + m1.trailing_zeros()
+                };
+                &self.leaves[leaf as usize]
+            }
+            _ => {
+                let mut m = [!0u64; 4];
+                for i in 0..self.num_properties {
+                    let p = properties[self.properties[i] as usize];
+                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                    let mask = self.leaf_masks_4[iv];
+                    m[0] &= mask[0];
+                    m[1] &= mask[1];
+                    m[2] &= mask[2];
+                    m[3] &= mask[3];
+                }
+                let leaf = if m[0] != 0 {
+                    m[0].trailing_zeros()
+                } else if m[1] != 0 {
+                    64 + m[1].trailing_zeros()
+                } else if m[2] != 0 {
+                    128 + m[2].trailing_zeros()
+                } else {
+                    192 + m[3].trailing_zeros()
+                };
+                &self.leaves[leaf as usize]
+            }
+        }
+    }
 }
 
 struct PropertyMask {
@@ -1411,13 +1472,6 @@ impl Tree {
             .max()
             .unwrap_or_default() as usize
             + 1
-    }
-
-    #[allow(dead_code)] // Part of Tree analysis API
-    pub fn num_prev_channels(&self) -> usize {
-        self.max_property_count()
-            .saturating_sub(NUM_NONREF_PROPERTIES)
-            .div_ceil(PROPERTIES_PER_PREVCHAN)
     }
 }
 

@@ -41,8 +41,8 @@ pub fn fast_cos(x: f32) -> f32 {
     }
 }
 
+#[cfg(test)]
 #[inline]
-#[allow(dead_code)] // Error function approximation for noise generation
 pub fn fast_erff(x: f32) -> f32 {
     // Formula from
     // https://en.wikipedia.org/wiki/Error_function#Numerical_approximations
@@ -156,12 +156,6 @@ pub fn fast_powf(base: f32, exp: f32) -> f32 {
 #[inline]
 pub fn fast_powf_simd<D: SimdDescriptor>(d: D, base: D::F32Vec, exp: D::F32Vec) -> D::F32Vec {
     fast_pow2f_simd(d, fast_log2f_simd(d, base) * exp)
-}
-
-#[inline(always)]
-#[allow(dead_code)]
-pub fn floor_log2_nonzero(x: u64) -> u32 {
-    (u64::BITS as usize - 1) as u32 ^ x.leading_zeros()
 }
 
 #[cfg(test)]

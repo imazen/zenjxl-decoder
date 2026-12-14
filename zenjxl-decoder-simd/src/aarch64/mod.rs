@@ -20,7 +20,7 @@ macro_rules! simd_function {
         $(#[$($attr)*])*
         $pub fn $name<$descr_ty: $crate::SimdDescriptor>($descr: $descr_ty, $($arg: $ty),*) $(-> $ret)? $body
 
-        paste::paste! {
+        $crate::__paste::paste! {
             #[cfg(all(target_arch = "aarch64", feature = "neon"))]
             #[$crate::__arcane]
             $(#[$($attr)*])*
@@ -51,7 +51,7 @@ macro_rules! test_all_instruction_sets {
     (
         $name:ident
     ) => {
-        paste::paste! {
+        $crate::__paste::paste! {
             #[test]
             fn [<$name _scalar>]() {
                 use $crate::SimdDescriptor;
@@ -68,7 +68,7 @@ macro_rules! test_all_instruction_sets {
 #[macro_export]
 macro_rules! test_neon {
     ($name:ident) => {
-        paste::paste! {
+        $crate::__paste::paste! {
             #[test]
             fn [<$name _neon>]() {
                 use $crate::__SimdToken;
