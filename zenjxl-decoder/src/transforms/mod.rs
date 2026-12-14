@@ -9,6 +9,7 @@ pub mod transform;
 pub mod transform_map;
 
 mod idct16;
+#[cfg(any(test, feature = "__bench_kernels"))]
 mod idct2;
 mod idct32;
 mod idct32_precise;
@@ -16,6 +17,7 @@ mod idct4;
 mod idct8;
 mod idct_large;
 
+#[cfg(any(test, feature = "__bench_kernels"))]
 use idct2::*;
 use idct4::*;
 use idct8::*;

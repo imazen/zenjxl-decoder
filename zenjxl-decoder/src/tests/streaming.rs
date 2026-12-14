@@ -2006,14 +2006,15 @@ mod per_step_stop_tests {
         });
         inner.process(&mut slice, None).unwrap();
         let mut sentinel = vec![0x5Au8; w * h * 4];
-        let mut bufs = [JxlOutputBuffer::new(&mut sentinel, h, w * 4)];
-        let err = inner.flush_pixels(&mut bufs).unwrap_err();
-        assert!(matches!(
-            err.error(),
-            Error::ParallelStreamingFlushUnsupported
-        ));
-        assert_eq!(err.error().kind(), ErrorClass::Unsupported);
-        drop(bufs);
+        {
+            let mut bufs = [JxlOutputBuffer::new(&mut sentinel, h, w * 4)];
+            let err = inner.flush_pixels(&mut bufs).unwrap_err();
+            assert!(matches!(
+                err.error(),
+                Error::ParallelStreamingFlushUnsupported
+            ));
+            assert_eq!(err.error().kind(), ErrorClass::Unsupported);
+        }
         assert!(sentinel.iter().all(|&b| b == 0x5A));
     }
 

@@ -20,7 +20,6 @@ mod splines;
 mod spot;
 mod to_linear;
 mod tone_mapping;
-mod unpremultiply_alpha;
 pub mod upsample;
 mod xyb;
 mod ycbcr;
@@ -40,8 +39,6 @@ pub use premultiply_alpha::*;
 pub use splines::*;
 pub use spot::*;
 pub use tone_mapping::*;
-#[allow(unused_imports)] // Stage is available but not yet wired into pipeline builder
-pub use unpremultiply_alpha::*;
 pub use upsample::*;
 pub use xyb::*;
 pub use ycbcr::*;

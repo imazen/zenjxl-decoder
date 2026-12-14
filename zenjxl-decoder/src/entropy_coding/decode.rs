@@ -77,9 +77,6 @@ pub struct Histograms {
     /// otherwise shift the "last" entry to a zero pad and corrupt LZ77
     /// distance ANS reads. Set to 0 when LZ77 is disabled.
     lz_dist_cluster: u8,
-    // TODO(veluca): figure out why this is unused.
-    #[allow(dead_code)]
-    log_alpha_size: usize,
     uint_configs: Vec<HybridUint>,
     codes: Codes,
 }
@@ -955,7 +952,6 @@ impl Histograms {
             lz77_length_uint,
             context_map,
             lz_dist_cluster,
-            log_alpha_size,
             uint_configs,
             codes,
         })
@@ -1157,7 +1153,6 @@ impl Histograms {
             },
             lz77_length_uint: None,
             uint_configs,
-            log_alpha_size: 15,
             context_map: vec![0u8; num_contexts],
             lz_dist_cluster: 0,
             codes,
@@ -1179,7 +1174,6 @@ impl Histograms {
             },
             lz77_length_uint: Some(HybridUint::new(8, 0, 0)),
             uint_configs,
-            log_alpha_size: 15,
             context_map,
             lz_dist_cluster,
             codes,

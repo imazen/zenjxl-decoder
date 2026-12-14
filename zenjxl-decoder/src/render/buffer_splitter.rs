@@ -176,14 +176,6 @@ pub(crate) struct OwnedLocalBuffer {
     pub(crate) buffer_index: usize,
 }
 
-/// Render output from one parallel work item. Contains owned buffers
-/// that need to be copied back into the real output.
-#[cfg(feature = "threads")]
-#[allow(dead_code)] // Threaded render output container
-pub(crate) struct WorkItemOutput {
-    pub(crate) buffers: Vec<OwnedLocalBuffer>,
-}
-
 /// Computes which output buffer slots are needed for a work item and their sizes.
 /// Returns (buffer_index, bytes_per_row, num_rows, channel_rect) for each active slot.
 #[cfg(feature = "threads")]

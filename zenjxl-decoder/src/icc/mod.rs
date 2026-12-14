@@ -303,14 +303,6 @@ impl IncrementalIccReader {
         Ok(())
     }
 
-    #[allow(dead_code)] // Batch ICC read variant (vs incremental read_one)
-    pub fn read_all(&mut self, br: &mut BitReader) -> Result<()> {
-        for _ in self.out_buf.len()..self.num_coded_bytes() {
-            self.read_one(br)?;
-        }
-        Ok(())
-    }
-
     pub fn finalize(self, br: &mut BitReader) -> Result<Vec<u8>> {
         assert_eq!(self.num_coded_bytes(), self.out_buf.len());
         self.check_preamble()?;

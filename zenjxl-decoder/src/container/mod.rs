@@ -5,25 +5,25 @@
 //
 // Originally written for jxl-oxide.
 
-// Container box parsing (box_header, parse) is used only by tests and
-// the ContainerParser below.  frame_index and gain_map are production.
+// Container box parsing (box_header, parse) and ContainerParser are test-only
+// helpers (`collect_codestream`); production container parsing lives in
+// `api::inner::box_parser`. `frame_index` and `gain_map` are production.
+#[cfg(test)]
 #[allow(dead_code)]
 pub mod box_header;
 pub mod frame_index;
 pub mod gain_map;
+#[cfg(test)]
 #[allow(dead_code)]
 pub mod parse;
 
-#[allow(dead_code)]
+#[cfg(test)]
 use box_header::*;
-#[allow(dead_code)]
+#[cfg(test)]
 use parse::*;
 
-/// Container format parser.
-///
-/// Currently used only from tests (`collect_codestream` helper) but kept
-/// as public infrastructure for future streaming/container-level decoding.
-#[allow(dead_code)]
+/// Test-only container format parser (`collect_codestream` helper).
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct ContainerParser {
     state: DetectState,
@@ -31,6 +31,7 @@ pub struct ContainerParser {
     previous_consumed_bytes: usize,
 }
 
+#[cfg(test)]
 #[allow(dead_code)]
 #[derive(Debug, Default)]
 enum DetectState {
@@ -50,6 +51,7 @@ enum DetectState {
 }
 
 /// Structure of the decoded bitstream.
+#[cfg(test)]
 #[allow(dead_code)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum BitstreamKind {
@@ -63,7 +65,7 @@ pub enum BitstreamKind {
     Invalid,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
 enum JxlpIndexState {
     #[default]
@@ -73,6 +75,7 @@ enum JxlpIndexState {
     JxlpFinished,
 }
 
+#[cfg(test)]
 #[allow(dead_code)]
 impl ContainerParser {
     pub fn new() -> Self {
@@ -113,6 +116,7 @@ impl ContainerParser {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 impl ContainerParser {
     pub(crate) fn collect_codestream(input: &[u8]) -> crate::error::Result<Vec<u8>> {
         let mut parser = Self::new();

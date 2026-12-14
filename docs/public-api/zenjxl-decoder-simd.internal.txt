@@ -12,15 +12,15 @@
 #   pub macros                                  6
 #   free functions                              1
 #   inherent methods                            4
-#   re-exports                                  6
+#   re-exports                                  7
 #   trait roster entries (type × trait)         5
 #
 # per-module pub lines:
-#   (root)                           15
+#   (root)                           16
 #   float16                           1
 #   scalar                            1
 
-## items (17 lines)
+## items (18 lines)
 
 pub fn Avx512Descriptor::from_token(archmage::tokens::generated::x86::X64V4Token) -> Self
 pub fn AvxDescriptor::from_token(archmage::tokens::generated::x86::X64V3Token) -> Self
@@ -39,6 +39,7 @@ pub use X64V3Token
 pub use X64V4Token
 pub use __SimdToken
 pub use __arcane
+pub use __paste
 
 ## trait impls (5 types)
 
