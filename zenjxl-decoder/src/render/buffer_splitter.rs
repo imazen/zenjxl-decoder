@@ -108,6 +108,10 @@ impl<'a, 'b> BufferSplitter<'a, 'b> {
         self.requested_rects
     }
 
+    pub fn has_output(&self) -> bool {
+        self.buffers.iter().any(|b| b.is_some())
+    }
+
     #[cfg(any(test, feature = "threads"))]
     pub fn get_full_buffers(&mut self) -> &mut [Option<JxlOutputBuffer<'b>>] {
         &mut *self.buffers

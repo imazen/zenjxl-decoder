@@ -393,7 +393,11 @@ impl RenderPipeline for LowMemoryRenderPipeline {
         }
         border_pixels_per_stage.reverse();
 
-        assert!(border_pixels_per_stage[0].0 <= MAX_BORDER);
+        assert!(
+            border_pixels_per_stage
+                .first()
+                .is_none_or(|b| b.0 <= MAX_BORDER)
+        );
 
         let downsampling_for_stage: Vec<_> = shared
             .stages

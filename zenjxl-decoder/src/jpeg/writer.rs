@@ -35,7 +35,13 @@ const ZIGZAG: [usize; 64] = [
 ///
 /// Returns the byte-exact original JPEG.
 pub fn write_jpeg(jpeg: &JpegData) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
+    // Estimate output capacity (~0.5 bytes/pixel + marker/APP payloads) to avoid
+    // repeated Vec reallocations during entropy writing.
+    let estimated_entropy = (jpeg.width as usize)
+        .saturating_mul(jpeg.height as usize)
+        .saturating_div(2)
+        .min(16 * 1024 * 1024);
+    let mut out = Vec::with_capacity(estimated_entropy.saturating_add(4096));
 
     {
         let mut writer = JpegWriter::new(&mut out);
@@ -363,7 +369,11 @@ impl<'a> JpegWriter<'a> {
             return self.write_scan_data_progressive(jpeg, scan_idx, dc_tables, ac_tables);
         }
 
-        let mut bw = BitWriter::new();
+        let estimated_scan = (jpeg.width as usize)
+            .saturating_mul(jpeg.height as usize)
+            .saturating_div(2)
+            .min(16 * 1024 * 1024);
+        let mut bw = BitWriter::with_capacity(estimated_scan);
         let mut padding_bit_idx = 0usize;
         let mut extra_zero_idx = 0usize;
         // Restart (DRI): emit RSTn every `restart_interval` MCUs. Baseline
@@ -557,7 +567,11 @@ impl<'a> JpegWriter<'a> {
         let restart_interval = jpeg.restart_interval;
         let flush_ac_idx = scan.ac_tbl_idx[0] as usize;
 
-        let mut bw = BitWriter::new();
+        let estimated_scan = (jpeg.width as usize)
+            .saturating_mul(jpeg.height as usize)
+            .saturating_div(2)
+            .min(16 * 1024 * 1024);
+        let mut bw = BitWriter::with_capacity(estimated_scan);
         let mut cs = DctCodingState::new();
         let mut padding_bit_idx = 0usize;
         let mut last_dc = vec![0i32; jpeg.components.len()];
@@ -720,42 +734,34 @@ impl<'a> JpegWriter<'a> {
 }
 
 /// Encode a DC coefficient using DPCM + Huffman.
+#[inline(always)]
 fn encode_dc(bw: &mut BitWriter, dc: i32, dc_pred: &mut i32, table: &HuffmanEncodeTable) {
     let diff = dc - *dc_pred;
     *dc_pred = dc;
 
     let (category, extra_bits, extra_len) = categorize(diff);
-    bw.write_huffman(table, category as u8);
-    if extra_len > 0 {
-        bw.write_bits(extra_bits, extra_len);
-    }
+    bw.write_huffman_with_extra(table, category as u8, extra_bits, extra_len);
 }
 
 /// Encode AC coefficients in zigzag order using run-length + Huffman.
 /// `block` is a 64-element block in natural (row-major) order.
+#[inline(always)]
 fn encode_ac(
     bw: &mut BitWriter,
     block: &[i16],
     table: &HuffmanEncodeTable,
     trailing_zero_runs: u32,
 ) -> Result<()> {
-    let mut zero_run = 0u32;
-    // Find last nonzero in zigzag order (zigzag positions 1-63)
-    let mut last_nonzero_zi = 0usize; // zigzag index (1-based)
-    for zi in (1..64).rev() {
-        if block[ZIGZAG[zi]] != 0 {
-            last_nonzero_zi = zi;
-            break;
-        }
+    if trailing_zero_runs > 3 {
+        return Err(Error::InvalidJbrd(
+            "baseline extra zero runs exceed the AC block".into(),
+        ));
     }
 
-    let trailing_end = trailing_zero_runs
-        .checked_mul(16)
-        .and_then(|count| count.checked_add(last_nonzero_zi as u32))
-        .filter(|&end| end <= 63)
-        .ok_or_else(|| Error::InvalidJbrd("baseline extra zero runs exceed the AC block".into()))?;
+    let mut zero_run = 0u32;
+    let mut last_nonzero_zi = 0usize;
 
-    for zi in 1..=last_nonzero_zi {
+    for zi in 1..64 {
         let coeff = block[ZIGZAG[zi]];
         if coeff == 0 {
             zero_run += 1;
@@ -768,12 +774,16 @@ fn encode_ac(
         }
         let (category, extra_bits, extra_len) = categorize(coeff as i32);
         let symbol = ((zero_run as u8) << 4) | (category as u8);
-        bw.write_huffman(table, symbol);
-        if extra_len > 0 {
-            bw.write_bits(extra_bits, extra_len);
-        }
+        bw.write_huffman_with_extra(table, symbol, extra_bits, extra_len);
         zero_run = 0;
+        last_nonzero_zi = zi;
     }
+
+    let trailing_end = trailing_zero_runs
+        .checked_mul(16)
+        .and_then(|count| count.checked_add(last_nonzero_zi as u32))
+        .filter(|&end| end <= 63)
+        .ok_or_else(|| Error::InvalidJbrd("baseline extra zero runs exceed the AC block".into()))?;
 
     // Original trailing ZRL tokens follow the last nonzero AC value.
     for _ in 0..trailing_zero_runs {
@@ -1059,7 +1069,7 @@ impl HuffmanEncodeTable {
 /// Bitstream writer for JPEG entropy-coded data.
 struct BitWriter {
     buffer: Vec<u8>,
-    bit_buffer: u32,
+    bit_buffer: u64,
     bits_in_buffer: u32,
     /// First symbol encountered that has no code in its Huffman table.
     /// `write_huffman` used to silently write ZERO bits for such symbols
@@ -1070,14 +1080,19 @@ struct BitWriter {
 
 impl BitWriter {
     fn new() -> Self {
+        Self::with_capacity(0)
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
         Self {
-            buffer: Vec::new(),
+            buffer: Vec::with_capacity(capacity),
             bit_buffer: 0,
             bits_in_buffer: 0,
             missing_symbol: None,
         }
     }
 
+    #[inline(always)]
     fn write_huffman(&mut self, table: &HuffmanEncodeTable, symbol: u8) {
         let code = table.codes[symbol as usize];
         let length = table.lengths[symbol as usize];
@@ -1087,6 +1102,32 @@ impl BitWriter {
             // Record and keep going; the scan writer errors on the flag.
             // Writing nothing here would silently desync the stream.
             self.missing_symbol.get_or_insert(symbol);
+        }
+    }
+
+    #[inline(always)]
+    fn write_huffman_with_extra(
+        &mut self,
+        table: &HuffmanEncodeTable,
+        symbol: u8,
+        extra_bits: u32,
+        extra_len: u32,
+    ) {
+        let length = table.lengths[symbol as usize] as u32;
+        if length > 0 {
+            let code = table.codes[symbol as usize] as u64;
+            let total_bits = length + extra_len;
+            let combined = (code << extra_len) | ((extra_bits as u64) & ((1u64 << extra_len) - 1));
+            self.bit_buffer = (self.bit_buffer << total_bits) | combined;
+            self.bits_in_buffer += total_bits;
+            if self.bits_in_buffer >= 32 {
+                self.flush_word();
+            }
+        } else {
+            self.missing_symbol.get_or_insert(symbol);
+            if extra_len > 0 {
+                self.write_bits(extra_bits, extra_len);
+            }
         }
     }
 
@@ -1101,19 +1142,35 @@ impl BitWriter {
         Ok(())
     }
 
+    #[inline(always)]
+    fn flush_word(&mut self) {
+        self.bits_in_buffer -= 32;
+        let word = (self.bit_buffer >> self.bits_in_buffer) as u32;
+        let bytes = word.to_be_bytes();
+        // SWAR check: a byte of `word` is 0xFF iff the corresponding byte of `!word` is 0x00.
+        let inv = !word;
+        if (inv.wrapping_sub(0x0101_0101) & !inv & 0x8080_8080) == 0 {
+            self.buffer.extend_from_slice(&bytes);
+        } else {
+            for byte in bytes {
+                self.buffer.push(byte);
+                if byte == 0xFF {
+                    self.buffer.push(0x00); // byte stuffing
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
     fn write_bits(&mut self, value: u32, num_bits: u32) {
         // JPEG uses MSB-first bit packing
-        // We accumulate bits MSB-first in bit_buffer
-        self.bit_buffer = (self.bit_buffer << num_bits) | (value & ((1 << num_bits) - 1));
+        // We accumulate bits MSB-first in bit_buffer (u64 holds up to 63 bits).
+        self.bit_buffer =
+            (self.bit_buffer << num_bits) | ((value as u64) & ((1u64 << num_bits) - 1));
         self.bits_in_buffer += num_bits;
 
-        while self.bits_in_buffer >= 8 {
-            self.bits_in_buffer -= 8;
-            let byte = ((self.bit_buffer >> self.bits_in_buffer) & 0xFF) as u8;
-            self.buffer.push(byte);
-            if byte == 0xFF {
-                self.buffer.push(0x00); // byte stuffing
-            }
+        if self.bits_in_buffer >= 32 {
+            self.flush_word();
         }
     }
 
@@ -1128,10 +1185,18 @@ impl BitWriter {
             };
             self.write_bits(bit as u32, 1);
         }
+        while self.bits_in_buffer >= 8 {
+            self.bits_in_buffer -= 8;
+            let byte = ((self.bit_buffer >> self.bits_in_buffer) & 0xFF) as u8;
+            self.buffer.push(byte);
+            if byte == 0xFF {
+                self.buffer.push(0x00);
+            }
+        }
     }
 
     fn finish(mut self) -> Vec<u8> {
-        // Any remaining bits should have been padded already
+        // Any remaining bits should have been padded and flushed already.
         debug_assert!(self.bits_in_buffer == 0);
         std::mem::take(&mut self.buffer)
     }

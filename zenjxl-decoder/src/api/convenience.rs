@@ -330,41 +330,16 @@ pub fn reconstruct_jpeg_with(data: &[u8], options: JxlDecoderOptions) -> Result<
     };
 
     let info = decoder.basic_info().clone();
-    let (width, height) = info.size;
 
-    // Output format mirrors `decode_with`: natural color type + interleaved
-    // alpha. The pixels are discarded — we only need a complete frame decode so
-    // the JBRD coefficient capture runs.
-    let is_grayscale = decoder.current_pixel_format().color_type.is_grayscale();
-    let color_type = if is_grayscale {
-        JxlColorType::GrayscaleAlpha
-    } else {
-        JxlColorType::Rgba
-    };
-    let channels = color_type.samples_per_pixel();
-    let main_alpha = info
-        .extra_channels
-        .iter()
-        .position(|ec| ec.ec_type == ExtraChannel::Alpha);
-    let u8_format = JxlDataFormat::U8 { bit_depth: 8 };
+    // Request no pixel output buffers: JPEG reconstruction only needs the
+    // captured quantized DCT coefficients, skipping pixel allocation, IDCT,
+    // and the render pipeline.
     let pixel_format = JxlPixelFormat {
-        color_type,
-        color_data_format: Some(u8_format),
-        extra_channel_format: info
-            .extra_channels
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                if Some(i) == main_alpha {
-                    None
-                } else {
-                    Some(u8_format)
-                }
-            })
-            .collect(),
+        color_type: decoder.current_pixel_format().color_type,
+        color_data_format: None,
+        extra_channel_format: vec![None; info.extra_channels.len()],
     };
     decoder.set_pixel_format(pixel_format);
-    let extra_count = info.extra_channels.len() - usize::from(main_alpha.is_some());
 
     // Phase 2: parse frame header.
     let decoder = match decoder.process(&mut input)? {
@@ -372,26 +347,8 @@ pub fn reconstruct_jpeg_with(data: &[u8], options: JxlDecoderOptions) -> Result<
         ProcessingResult::NeedsMoreInput { .. } => return Err(at!(Error::OutOfBounds(0))),
     };
 
-    // Phase 3: decode the frame into throwaway buffers (charged against
-    // `max_memory_bytes` for the same reason as in `decode_with_inner`, #55).
-    let tracker = decoder.memory_tracker();
-    let row_bytes = width * channels;
-    let mut output = OwnedRawImage::new_uninit_tracked((row_bytes, height), &tracker)?;
-    let mut extra_outputs: Vec<OwnedRawImage> = (0..extra_count)
-        .map(|_| OwnedRawImage::new_uninit_tracked((width, height), &tracker))
-        .collect::<Result<_>>()?;
-    let mut bufs: Vec<JxlOutputBuffer<'_>> = core::iter::once(&mut output)
-        .chain(extra_outputs.iter_mut())
-        .map(|img| {
-            let rect = Rect {
-                size: img.byte_size(),
-                origin: (0, 0),
-            };
-            JxlOutputBuffer::from_image_rect_mut(img.get_rect_mut(rect))
-        })
-        .collect();
-
-    let mut decoder = match decoder.process(&mut input, &mut bufs)? {
+    // Phase 3: decode frame coefficients without allocating pixel buffers.
+    let mut decoder = match decoder.process(&mut input, &mut [])? {
         ProcessingResult::Complete { result } => result,
         ProcessingResult::NeedsMoreInput { .. } => return Err(at!(Error::OutOfBounds(0))),
     };

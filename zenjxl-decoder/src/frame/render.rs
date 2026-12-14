@@ -743,7 +743,7 @@ impl Frame {
                 false
             };
 
-            if is_vardct && do_render {
+            if is_vardct && do_render && has_output {
                 num_needs_pixels += 1;
             }
 
@@ -1014,7 +1014,7 @@ impl Frame {
             if batch_start > 0 {
                 let batch_needs = work[batch_start..batch_end]
                     .iter()
-                    .filter(|gw| is_vardct && gw.do_render)
+                    .filter(|gw| is_vardct && gw.do_render && has_output)
                     .count();
                 let reseed = num_threads.min(batch_needs);
                 let mut pool = pixel_pool.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1101,7 +1101,7 @@ impl Frame {
                     // Allocate pixel buffers on-demand from the shared pool.
                     // This runs in PARALLEL instead of the old sequential Phase 1
                     // allocation, distributing page fault cost across threads.
-                    if is_vardct && gw.do_render {
+                    if is_vardct && gw.do_render && has_output {
                         // Pop under the lock, allocate outside it: a `match`
                         // on `pool.lock().pop()` would keep the guard alive
                         // for the whole match, serialising the (large,
@@ -1137,7 +1137,7 @@ impl Frame {
                             None => VarDctBuffers::new()?,
                         };
 
-                        if !(gw.pixels.is_none() && gw.do_render) {
+                        if !(gw.pixels.is_none() && gw.do_render && has_output) {
                             // Each parallel task uses a distinct gw.group —
                             // each group owns its own Vec<i32>, no shared state.
                             let hf_coeffs = gw.hf_coeffs.as_mut().map(|[a, b, c]| {
@@ -1359,7 +1359,7 @@ impl Frame {
                 crate::error::check_stop(stop)?;
 
                 if is_vardct {
-                    if gw.pixels.is_none() && gw.do_render && gw.passes.is_empty() {
+                    if gw.pixels.is_none() && gw.do_render && has_output && gw.passes.is_empty() {
                         let mut pixels = [
                             pipeline!(self, p, p.get_buffer(0))?,
                             pipeline!(self, p, p.get_buffer(1))?,
@@ -1383,7 +1383,7 @@ impl Frame {
                 }
 
                 // Generate noise buffers for this group if needed.
-                if self.header.has_noise() && gw.do_render {
+                if self.header.has_noise() && gw.do_render && has_output {
                     let num_channels = self.header.num_extra_channels as usize + 3;
                     let group_dim = self.header.group_dim() as u32;
                     let xsize_groups = self.header.size_groups().0;
@@ -1883,6 +1883,27 @@ impl Frame {
         )
         .with_memory_tracker(decoder_state.memory_tracker.clone())
         .with_group_scratch_buffers_limit(scratch_limit);
+
+        let num_api_buffers = std::iter::once(&pixel_format.color_data_format)
+            .chain(pixel_format.extra_channel_format.iter())
+            .filter(|x| x.is_some())
+            .count();
+        assert_eq!(
+            pixel_format.extra_channel_format.len(),
+            frame_header.num_extra_channels as usize
+        );
+        #[cfg(test)]
+        let capture_raw_layers =
+            decoder_state.capture_raw_layers && frame_header.frame_type == FrameType::RegularFrame;
+        #[cfg(not(test))]
+        let capture_raw_layers = false;
+        if num_api_buffers == 0
+            && frame_header.lf_level == 0
+            && !frame_header.can_be_referenced
+            && !capture_raw_layers
+        {
+            return pipeline.build();
+        }
 
         if frame_header.encoding == Encoding::Modular {
             if decoder_state.file_header.image_metadata.xyb_encoded {

@@ -619,11 +619,11 @@ impl Frame {
 
                     // AC coefficients from captured data (already transposed to JPEG order)
                     // Captured at frame-level block position
+                    let dst_base = block_idx * 64;
                     let src_offset = (frame_by * frame_xblocks + frame_bx) * 64;
                     if src_offset + 64 <= jpeg_coeffs[jxl_c].len() {
-                        for k in 1..64 {
-                            comp.coeffs[block_idx * 64 + k] = jpeg_coeffs[jxl_c][src_offset + k];
-                        }
+                        comp.coeffs[dst_base + 1..dst_base + 64]
+                            .copy_from_slice(&jpeg_coeffs[jxl_c][src_offset + 1..src_offset + 64]);
                     }
 
                     // CfL undo for chroma channels (JXL c0=Cb, c2=Cr)

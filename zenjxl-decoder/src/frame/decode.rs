@@ -1446,7 +1446,10 @@ impl Frame {
             return Ok(false);
         }
 
-        if self.header.has_noise() && do_render {
+        let has_output = buffer_splitter.has_output();
+        let need_pixels = do_render && has_output;
+
+        if self.header.has_noise() && need_pixels {
             self.render_noise_for_group(group, complete, buffer_splitter)?;
         }
 
@@ -1464,7 +1467,7 @@ impl Frame {
                     c[group].as_mut_slice(),
                 ]
             });
-            let mut pixels = if do_render {
+            let mut pixels = if need_pixels {
                 Some([
                     pipeline!(self, p, p.get_buffer(0))?,
                     pipeline!(self, p, p.get_buffer(1))?,
@@ -1477,7 +1480,7 @@ impl Frame {
                 Some(b) => b,
                 None => self.vardct_buffers.insert(VarDctBuffers::new()?),
             };
-            if pass_to_render.is_none() && do_render {
+            if pass_to_render.is_none() && need_pixels {
                 upsample_lf_group(
                     group,
                     pixels.as_mut().unwrap(),
@@ -1485,7 +1488,7 @@ impl Frame {
                     &self.header,
                     &self.decoder_state.file_header.transform_data,
                 )?;
-            } else {
+            } else if need_pixels || !passes.is_empty() {
                 decode_vardct_group(
                     group,
                     passes,
