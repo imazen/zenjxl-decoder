@@ -15,7 +15,7 @@ use clap::Parser;
 use color_eyre::eyre::{Result, bail, ensure};
 use jxl::api::{
     ExtraChannel, JxlCodestreamLevel, JxlColorType, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer,
-    JxlPixelFormat, OwnedRawImage, ProcessingResult, Rect, states::Initialized,
+    JxlPixelFormat, ProcessingResult, Rect, low_level::OwnedRawImage, states::Initialized,
 };
 
 #[derive(Parser)]
@@ -63,10 +63,11 @@ impl<'a> Arm<'a> {
         let mut input = self.input;
         let start = Instant::now();
         let decoder = self.decoder.take().unwrap_or_else(|| {
-            let mut options = JxlDecoderOptions::default();
-            options.parallel = parallel;
+            let mut options = JxlDecoderOptions::default().with_parallel(parallel);
             if allow_level10 {
-                options.limits.max_codestream_level = JxlCodestreamLevel::Level10;
+                options
+                    .limits_mut()
+                    .set_max_codestream_level(JxlCodestreamLevel::Level10);
             }
             JxlDecoder::new(options)
         });
@@ -99,7 +100,7 @@ impl<'a> Arm<'a> {
         let mut output = match self.output.take() {
             Some(previous) if self.reuse_output && previous.byte_size() == size => previous,
             _ => {
-                let output = OwnedRawImage::new_uninit(size)?;
+                let output = OwnedRawImage::new(size)?;
                 #[cfg(feature = "threads")]
                 let output = {
                     let mut output = output;

@@ -1785,7 +1785,8 @@ fn truncated_codestream_in_complete_box() {
         "{err:?}"
     );
 
-    let options = JxlDecoderOptions::default().with_recover_partial_image(true);
+    let options =
+        JxlDecoderOptions::default().with_streaming_mode(crate::api::StreamingMode::RecoverPartial);
     let (result, mut pixels) = process_first_frame(&damaged, options);
     let mut decoder = match result.unwrap() {
         ProcessingResult::NeedsMoreInput { fallback, .. } => fallback,
@@ -3704,9 +3705,7 @@ fn frame_header_budget_applies_to_pixel_decoding_without_changing_samples() {
         JxlDecoderOptions::default()
             .with_limits(crate::api::JxlDecoderLimits::default().with_max_frame_headers(limit))
     };
-    let error = crate::decode_with(&data, options(4))
-        .err()
-        .expect("fifth header escaped");
+    let error = crate::decode_with(&data, options(4)).expect_err("fifth header escaped");
     assert_header_budget(error.error(), 4);
     let limited = crate::decode_with(&data, options(5)).unwrap();
     let unlimited_headers = crate::decode(&data).unwrap();
@@ -3744,9 +3743,8 @@ fn test_native_stop_reasons_before_pixel_output() {
             reason,
             calls: calls.clone(),
         }));
-        let error = crate::decode_with(&data, options)
-            .err()
-            .expect("stopped native decode returned output");
+        let error =
+            crate::decode_with(&data, options).expect_err("stopped native decode returned output");
         assert!(calls.load(Ordering::SeqCst) > 0);
         assert_eq!(error.error().stop_reason(), Some(reason));
         assert_eq!(error.error().kind(), crate::error::ErrorClass::Cancelled);
@@ -3777,8 +3775,7 @@ fn coalescing_requirement_refuses_before_input_or_scan() {
         }
     }
     let error = crate::decode_with(&data, JxlDecoderOptions::default().with_coalescing(false))
-        .err()
-        .expect("one-shot decode substituted a composited image");
+        .expect_err("one-shot decode substituted a composited image");
     assert_eq!(error.error().kind(), crate::error::ErrorClass::Unsupported);
 }
 

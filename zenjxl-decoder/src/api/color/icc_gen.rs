@@ -17,7 +17,7 @@ use crate::util::fast_powf_simd;
 use alloc::{string::ToString, vec::Vec};
 use jxl_simd::{F32SimdVec, SimdDescriptor, SimdMask, U8SimdVec, simd_function};
 
-pub fn compute_md5(data: &[u8]) -> [u8; 16] {
+pub(crate) fn compute_md5(data: &[u8]) -> [u8; 16] {
     let mut sum = [0u8; 16];
     let mut data64 = data.to_vec();
     data64.push(128);

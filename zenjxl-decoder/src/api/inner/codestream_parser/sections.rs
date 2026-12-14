@@ -338,7 +338,7 @@ impl CodestreamParser {
 
                 #[cfg(feature = "threads")]
                 let parallel_streaming = decode_options.parallel
-                    && decode_options.parallel_streaming_batches
+                    && decode_options.streaming_mode == crate::api::StreamingMode::ParallelBatches
                     && !do_flush
                     && frame.header().num_groups() > 1
                     && frame.header().passes.num_passes == 1;

@@ -105,7 +105,7 @@ impl<S: JxlState> JxlDecoder<S> {
     /// `true` when the container's last codestream box has been read in full
     /// while the image is still incomplete: further input cannot help. Only
     /// observable with
-    /// [`JxlDecoderOptions::recover_partial_image`](crate::api::JxlDecoderOptions::recover_partial_image);
+    /// [`StreamingMode::RecoverPartial`](crate::api::StreamingMode::RecoverPartial);
     /// otherwise `process` fails with
     /// [`Error::UnexpectedCodestreamBoxEnd`](crate::error::Error::UnexpectedCodestreamBoxEnd).
     pub fn codestream_ended(&self) -> bool {

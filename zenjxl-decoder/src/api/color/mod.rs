@@ -34,7 +34,8 @@ mod icc_gen;
 #[cfg(test)]
 mod tests;
 
-pub use icc_gen::compute_md5;
+#[cfg(test)]
+use icc_gen::compute_md5;
 use icc_gen::*;
 
 fn validate_white_point(wx: f32, wy: f32) -> Result<(), Error> {

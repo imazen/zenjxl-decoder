@@ -597,9 +597,14 @@ fn decode_vector_inner(
     options.premultiply_output = premultiply;
     #[cfg(feature = "threads")]
     {
-        options = options
-            .with_parallel(parallel)
-            .with_parallel_streaming_batches(parallel_streaming_batches);
+        options =
+            options
+                .with_parallel(parallel)
+                .with_streaming_mode(if parallel_streaming_batches {
+                    crate::api::StreamingMode::ParallelBatches
+                } else {
+                    crate::api::StreamingMode::Incremental
+                });
     }
     #[cfg(not(feature = "threads"))]
     let _ = (parallel, parallel_streaming_batches);

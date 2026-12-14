@@ -21,8 +21,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     std::fs::create_dir(&output)?;
     let limits = jxl::api::JxlDecoderLimits::default()
         .with_max_codestream_level(jxl::api::JxlCodestreamLevel::Level10);
-    let mut options = jxl::api::JxlDecoderOptions::default().with_limits(limits);
-    options.cms = Some(Box::new(Lcms2Cms));
+    let options = jxl::api::JxlDecoderOptions::default()
+        .with_limits(limits)
+        .with_cms(Box::new(Lcms2Cms));
     let image = jxl::api::decode_with(&std::fs::read(input)?, options)?;
     std::fs::write(output.join("pixels.rgba8"), &image.data)?;
     std::fs::write(

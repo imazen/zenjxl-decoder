@@ -69,7 +69,7 @@ fn gain_map_box_cardinality() {
     ] {
         let result = crate::decode(&container(&before, &after));
         assert!(matches!(
-            result.err().expect("duplicate gain map must fail").error(),
+            result.expect_err("duplicate gain map must fail").error(),
             crate::error::Error::InvalidBox
         ));
     }

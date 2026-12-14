@@ -31,6 +31,7 @@ use crate::headers::extra_channels::ExtraChannel;
 use crate::image::{OwnedRawImage, Rect};
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
+use core::fmt;
 use whereat::At;
 use whereat::at;
 
@@ -76,7 +77,26 @@ pub struct JxlImage {
     pub xmp: Option<Vec<u8>>,
 }
 
+impl fmt::Debug for JxlImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JxlImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("data_len", &self.data.len())
+            .field("channels", &self.channels)
+            .field("is_grayscale", &self.is_grayscale)
+            .field("info", &self.info)
+            .field("output_profile", &self.output_profile)
+            .field("embedded_profile", &self.embedded_profile)
+            .field("gain_map", &self.gain_map.is_some())
+            .field("exif_len", &self.exif.as_ref().map(Vec::len))
+            .field("xmp_len", &self.xmp.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
 /// Image metadata extracted from the file header, without decoding pixels.
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct JxlImageInfo {
     /// Image metadata (dimensions, bit depth, orientation, extra channels, animation).
@@ -210,12 +230,12 @@ fn decode_with_inner(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage
     // multiplies a 1-pixel-wide image's footprint by up to 64x (#55).
     let tracker = decoder.memory_tracker();
     let row_bytes = width * channels; // 1 byte per sample for u8
-    let mut output = OwnedRawImage::new_uninit_tracked((row_bytes, height), &tracker)?;
+    let mut output = OwnedRawImage::new_tracked((row_bytes, height), &tracker)?;
     #[cfg(feature = "threads")]
     output.prefault_parallel(parallel);
 
     let mut extra_outputs: Vec<OwnedRawImage> = (0..extra_count)
-        .map(|_| OwnedRawImage::new_uninit_tracked((width, height), &tracker))
+        .map(|_| OwnedRawImage::new_tracked((width, height), &tracker))
         .collect::<Result<_>>()?;
 
     // Phase 3: WithFrameInfo → decode pixels

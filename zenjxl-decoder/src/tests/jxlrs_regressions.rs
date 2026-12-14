@@ -340,8 +340,7 @@ fn level5_extra_channel_limit_rejects_256_channel_file() {
     let data = fixture_bytes("large_header.jxl");
 
     let err = decode_with(&data, JxlDecoderOptions::default())
-        .err()
-        .expect("256 extra channels must be rejected at Level 5");
+        .expect_err("256 extra channels must be rejected at Level 5");
     assert!(
         matches!(
             err.error(),

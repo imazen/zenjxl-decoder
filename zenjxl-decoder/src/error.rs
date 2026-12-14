@@ -68,7 +68,7 @@ pub enum Error {
     /// The container's last codestream box (`jxlc`, or the `jxlp` marked
     /// last) was fully read but the codestream inside it is incomplete. More
     /// input cannot help: the file is damaged. Set
-    /// [`JxlDecoderOptions::recover_partial_image`](crate::api::JxlDecoderOptions::recover_partial_image)
+    /// [`StreamingMode::RecoverPartial`](crate::api::StreamingMode::RecoverPartial)
     /// to keep the decoder and flush what was decoded instead.
     #[error("Unexpected end of codestream box: the file's codestream is incomplete")]
     UnexpectedCodestreamBoxEnd,
@@ -347,12 +347,11 @@ pub enum Error {
     /// The requested raw layer representation is not yet qualified.
     #[error("Uncoalesced JPEG XL output requires {0}")]
     UncoalescedOutputRequirement(&'static str),
-    /// `flush_pixels` or `recover_partial_image` was requested while
-    /// `parallel_streaming_batches` is enabled (or after the current frame
-    /// already locked into batched parallel streaming).
-    #[error(
-        "Parallel streaming batches cannot be combined with flush_pixels or recover_partial_image"
-    )]
+    /// `flush_pixels` or [`StreamingMode::RecoverPartial`](crate::api::StreamingMode::RecoverPartial)
+    /// was requested while [`StreamingMode::ParallelBatches`](crate::api::StreamingMode::ParallelBatches)
+    /// is active (or after the current frame already locked into batched
+    /// parallel streaming).
+    #[error("Parallel streaming batches cannot be combined with flush_pixels or RecoverPartial")]
     ParallelStreamingFlushUnsupported,
 }
 

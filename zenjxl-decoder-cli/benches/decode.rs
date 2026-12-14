@@ -102,8 +102,7 @@ fn decode_cms_benches(c: &mut Criterion) {
             |b, bytes| {
                 b.iter(|| {
                     let mut input = bytes.as_slice();
-                    let mut opts = JxlDecoderOptions::default();
-                    opts.cms = Some(Box::new(Lcms2Cms));
+                    let opts = JxlDecoderOptions::default().with_cms(Box::new(Lcms2Cms));
                     decode_frames(
                         &mut input,
                         opts,

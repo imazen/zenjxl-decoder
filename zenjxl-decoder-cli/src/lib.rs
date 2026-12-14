@@ -182,8 +182,7 @@ mod tests {
         let file = std::fs::read(&path).unwrap();
 
         for ty in OutputDataType::ALL {
-            let mut options = JxlDecoderOptions::default();
-            options.high_precision = true;
+            let options = JxlDecoderOptions::default().with_high_precision(true);
             let mut input = file.as_slice();
             decode_frames(
                 &mut input,

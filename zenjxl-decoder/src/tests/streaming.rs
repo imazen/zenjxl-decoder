@@ -1983,33 +1983,18 @@ mod per_step_stop_tests {
     }
 
     #[test]
-    fn parallel_streaming_batches_refuses_flush_and_recover_without_threads_feature() {
+    fn parallel_streaming_batches_refuses_flush_without_threads_feature() {
         use crate::api::{
             JxlColorType, JxlDataFormat, JxlDecoderInner, JxlDecoderOptions, JxlOutputBuffer,
-            JxlPixelFormat,
+            JxlPixelFormat, StreamingMode,
         };
         use crate::error::{Error, ErrorClass};
 
         let data = crate::util::test::fixture_bytes("3x3_srgb_lossless.jxl");
 
-        // Combination with recover_partial_image is refused upfront without consuming bytes.
+        // flush_pixels is refused whenever StreamingMode::ParallelBatches is active.
         let mut inner = JxlDecoderInner::new(
-            JxlDecoderOptions::default()
-                .with_parallel_streaming_batches(true)
-                .with_recover_partial_image(true),
-        );
-        let mut slice = data.as_slice();
-        let err = inner.process(&mut slice, None).unwrap_err();
-        assert!(matches!(
-            err.error(),
-            Error::ParallelStreamingFlushUnsupported
-        ));
-        assert_eq!(err.error().kind(), ErrorClass::Unsupported);
-        assert_eq!(slice.len(), data.len());
-
-        // flush_pixels is refused whenever parallel_streaming_batches is active.
-        let mut inner = JxlDecoderInner::new(
-            JxlDecoderOptions::default().with_parallel_streaming_batches(true),
+            JxlDecoderOptions::default().with_streaming_mode(StreamingMode::ParallelBatches),
         );
         let mut slice = data.as_slice();
         inner.process(&mut slice, None).unwrap();
@@ -2102,8 +2087,7 @@ mod per_step_stop_tests {
                 reason: enough::StopReason::TimedOut,
             }),
         )
-        .err()
-        .expect("pulse cancellation must abort decode_with");
+        .expect_err("pulse cancellation must abort decode_with");
         assert_eq!(
             err.error().stop_reason(),
             Some(enough::StopReason::TimedOut)
@@ -2164,8 +2148,7 @@ mod per_step_stop_tests {
                     reason: enough::StopReason::TimedOut,
                 }),
         )
-        .err()
-        .expect("chained with_stop must trip");
+        .expect_err("chained with_stop must trip");
         assert_eq!(
             err.error().stop_reason(),
             Some(enough::StopReason::TimedOut)
@@ -2188,8 +2171,7 @@ mod per_step_stop_tests {
                     reason: enough::StopReason::TimedOut,
                 }) as Arc<dyn enough::Stop>),
         )
-        .err()
-        .expect("second chained with_stop must trip");
+        .expect_err("second chained with_stop must trip");
         assert_eq!(
             err.error().stop_reason(),
             Some(enough::StopReason::TimedOut)

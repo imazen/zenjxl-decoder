@@ -258,13 +258,12 @@ impl JxlDecoderInner {
         if let Some(reason) = self.stopped {
             return Err(whereat::at!(crate::error::Error::from(reason)));
         }
-        if self.options.recover_partial_image
-            && (self.options.parallel_streaming_batches
-                || self
-                    .codestream_parser
-                    .frame
-                    .as_ref()
-                    .is_some_and(|f| f.is_parallel_streaming_locked()))
+        if self.options.streaming_mode == crate::api::StreamingMode::RecoverPartial
+            && self
+                .codestream_parser
+                .frame
+                .as_ref()
+                .is_some_and(|f| f.is_parallel_streaming_locked())
         {
             return Err(whereat::at!(
                 crate::error::Error::ParallelStreamingFlushUnsupported
@@ -320,7 +319,7 @@ impl JxlDecoderInner {
             Err(e)
                 if matches!(e.error(), crate::error::Error::OutOfBounds(_))
                     && self.codestream_ended()
-                    && !self.options.recover_partial_image =>
+                    && self.options.streaming_mode != crate::api::StreamingMode::RecoverPartial =>
             {
                 Err(whereat::at!(
                     crate::error::Error::UnexpectedCodestreamBoxEnd
@@ -438,7 +437,7 @@ impl JxlDecoderInner {
             }
             return Err(err);
         }
-        if self.options.parallel_streaming_batches
+        if self.options.streaming_mode == crate::api::StreamingMode::ParallelBatches
             || self
                 .codestream_parser
                 .frame

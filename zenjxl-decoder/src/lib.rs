@@ -93,6 +93,7 @@ pub mod __bench_kernels {
     pub use crate::transforms::*;
 }
 pub(crate) mod util;
+pub(crate) use util::profiling::profile;
 
 #[cfg(feature = "jpeg")]
 pub(crate) mod jpeg;

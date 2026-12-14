@@ -712,8 +712,7 @@ mod conformance_limit_tests {
             &data,
             limits.with_max_codestream_level(JxlCodestreamLevel::Level5),
         )
-        .err()
-        .expect("Black requires Level 10");
+        .expect_err("Black requires Level 10");
         assert!(
             matches!(
                 error.error(),
@@ -832,8 +831,7 @@ mod conformance_limit_tests {
             (1, 1), // non-XYB, sRGB/no ICC, extensions, transform
         ]);
         let error = crate::api::read_header_with(&bytes, JxlDecoderLimits::unlimited())
-            .err()
-            .expect("Black without ICC must fail");
+            .expect_err("Black without ICC must fail");
         assert!(
             matches!(error.error(), Error::InvalidColorEncoding),
             "{error:?}"
@@ -916,8 +914,7 @@ mod conformance_limit_tests {
             &bytes,
             JxlDecoderLimits::unlimited().with_max_codestream_level(JxlCodestreamLevel::Level5),
         )
-        .err()
-        .expect("header must be rejected");
+        .expect_err("header must be rejected");
         assert!(matches!(
             error.error(),
             Error::ImageDimensionTooLarge(1_048_576)
@@ -927,7 +924,7 @@ mod conformance_limit_tests {
                     &bytes,
                     JxlDecoderLimits::unlimited().with_max_pixels(10),
                 )
-                .err().expect("header must be rejected")
+                .expect_err("header must be rejected")
                 .error(),
                 Error::LimitExceeded {
                     resource: "pixels",
@@ -1078,9 +1075,7 @@ mod conformance_limit_tests {
         let (_, frame, _) = crate::util::test::read_headers_and_toc(fast).unwrap();
         assert_eq!(frame.duration, 2); // 2/1000 seconds: 500 fps.
         let original_image = crate::api::decode(&original).unwrap();
-        let error = crate::api::decode(fast)
-            .err()
-            .expect("Level 5 must reject 500 fps");
+        let error = crate::api::decode(fast).expect_err("Level 5 must reject 500 fps");
         assert!(matches!(
             error.error(),
             Error::LimitExceeded {

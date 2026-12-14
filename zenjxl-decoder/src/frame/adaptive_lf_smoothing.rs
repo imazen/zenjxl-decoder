@@ -47,11 +47,10 @@ pub fn adaptive_lf_smoothing(
     if ysize <= 2 || xsize <= 2 {
         return Ok(());
     }
-    // Use new_uninit: every pixel is written (borders copied, interior computed).
     let mut smoothed: [Image<f32>; 3] = [
-        Image::<f32>::new_uninit((xsize, ysize))?,
-        Image::<f32>::new_uninit((xsize, ysize))?,
-        Image::<f32>::new_uninit((xsize, ysize))?,
+        Image::<f32>::new((xsize, ysize))?,
+        Image::<f32>::new((xsize, ysize))?,
+        Image::<f32>::new((xsize, ysize))?,
     ];
 
     if channel_shifts.iter().any(|&(hs, vs)| hs != 0 || vs != 0) {

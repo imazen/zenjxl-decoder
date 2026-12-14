@@ -13,7 +13,7 @@ use color_eyre::eyre::{Result, eyre};
 use jxl::api::{
     Endianness, ExtraChannel, JxlAnimation, JxlBitDepth, JxlBitstreamInput, JxlColorProfile,
     JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
-    OwnedRawImage, ProcessingResult, Rect, states::WithImageInfo,
+    ProcessingResult, Rect, low_level::OwnedRawImage, states::WithImageInfo,
 };
 
 pub struct ImageFrame {
@@ -140,7 +140,7 @@ pub fn decode_frames<In: JxlBitstreamInputExt>(
     let start = Instant::now();
 
     #[cfg(feature = "threads")]
-    let parallel = decoder_options.parallel;
+    let parallel = decoder_options.parallel();
     let mut decoder_with_image_info = decode_header(input, decoder_options)?;
 
     let header_dur = start.elapsed();
@@ -250,13 +250,13 @@ pub fn decode_frames<In: JxlBitstreamInputExt>(
         let section_start = Instant::now();
 
         // The decoder fills the visible pixels of these initialized buffers.
-        let mut outputs = vec![OwnedRawImage::new_uninit((
+        let mut outputs = vec![OwnedRawImage::new((
             byte_size.0 * samples_per_pixel,
             byte_size.1,
         ))?];
 
         for _ in 0..extra_channels {
-            outputs.push(OwnedRawImage::new_uninit(byte_size)?);
+            outputs.push(OwnedRawImage::new(byte_size)?);
         }
 
         // Pre-fault output pages in parallel to avoid page fault contention

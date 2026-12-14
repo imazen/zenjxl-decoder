@@ -6,6 +6,43 @@
 use crate::api::JxlCms;
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
+use core::fmt;
+
+/// Streaming delivery policy for incremental decoding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StreamingMode {
+    /// Default incremental delivery: supports intermediate `flush_pixels`
+    /// previews and fails with
+    /// [`Error::UnexpectedCodestreamBoxEnd`](crate::error::Error::UnexpectedCodestreamBoxEnd)
+    /// when a container's last codestream box ends before the image completes.
+    #[default]
+    Incremental,
+    /// Keep the decoder alive when a container's last codestream box ends
+    /// early so pixels decoded so far can be rendered with `flush_pixels`.
+    ///
+    /// When the container's last codestream box (`jxlc`, or the `jxlp` marked
+    /// last) has been read in full but the codestream inside it is incomplete,
+    /// `process` returns `NeedsMoreInput` and
+    /// [`JxlDecoder::codestream_ended`](crate::api::JxlDecoder::codestream_ended)
+    /// returns `true`. Call `flush_pixels` on the returned decoder to render
+    /// what was decoded, then stop feeding input.
+    ///
+    /// Truncated downloads are unaffected either way; bare codestreams and a
+    /// `jxlc` box that runs to end of file never report an ended codestream.
+    RecoverPartial,
+    /// When `parallel` is enabled and intermediate `flush_pixels` previews are
+    /// not requested, batch arriving HF group sections for parallel decode and
+    /// render on eligible multi-group single-pass frames instead of locking to
+    /// the sequential incremental renderer on the first partial chunk.
+    ///
+    /// Calling `flush_pixels` / `flush_pixels_with_pulse` while this mode is
+    /// active (or after a frame has locked into batched parallel streaming,
+    /// even if switched away mid-frame) returns
+    /// [`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
+    /// without mutating decoder state or touching output buffers.
+    ParallelBatches,
+}
 
 /// The JPEG XL conformance level (ISO/IEC 18181-2) whose bounds on
 /// feature use the decoder enforces; see
@@ -160,41 +197,41 @@ pub struct JxlDecoderLimits {
     /// Maximum total pixels (width × height). Default: 1 << 28 (~256 megapixels).
     /// This is checked early during header parsing.
     /// [`JxlDecoderLimits::restrictive`] lowers this to a 120-megapixel house cap.
-    pub max_pixels: Option<usize>,
+    pub(crate) max_pixels: Option<usize>,
 
     /// Maximum number of extra channels (alpha, depth, etc.). Default: 256.
     /// Each extra channel requires memory proportional to image size.
-    pub max_extra_channels: Option<usize>,
+    pub(crate) max_extra_channels: Option<usize>,
 
     /// Maximum ICC profile size in bytes. Default: 2^28 (256 MB).
-    pub max_icc_size: Option<usize>,
+    pub(crate) max_icc_size: Option<usize>,
 
     /// Maximum modular tree size (number of nodes). Default: 2^22.
     /// Limits memory and CPU for tree-based entropy coding.
-    pub max_tree_size: Option<usize>,
+    pub(crate) max_tree_size: Option<usize>,
 
     /// Maximum number of patches. Default: derived from image size.
     /// Set to limit patch-based attacks.
-    pub max_patches: Option<usize>,
+    pub(crate) max_patches: Option<usize>,
 
     /// Maximum number of spline control points. Default: 2^20.
-    pub max_spline_points: Option<u32>,
+    pub(crate) max_spline_points: Option<u32>,
 
     /// Maximum number of reference frames stored. Default: 4.
     /// Each reference frame consumes memory equal to the image size.
-    pub max_reference_frames: Option<usize>,
+    pub(crate) max_reference_frames: Option<usize>,
 
     /// Maximum total memory budget in bytes. Default: 4 GB on 64-bit targets,
     /// 2 GB on 32-bit targets. [`unlimited`](Self::unlimited) disables this cap.
     /// When set, the decoder tracks allocations and fails if budget exceeded.
     /// This provides defense-in-depth against memory exhaustion attacks.
-    pub max_memory_bytes: Option<u64>,
+    pub(crate) max_memory_bytes: Option<u64>,
 
     /// Maximum completed frame-header parses in one decode operation, including
     /// hidden frames and seek/rewind replays. Partial input retries do not count.
     /// Full reset starts a new operation. This bounds header discovery, not
     /// pixel work or callback time. None leaves this additional cap disabled.
-    pub max_frame_headers: Option<u64>,
+    pub(crate) max_frame_headers: Option<u64>,
 
     /// Highest JPEG XL conformance level accepted: files that use splines,
     /// patches, extra channels, modular channels or transforms, or animation
@@ -205,7 +242,7 @@ pub struct JxlDecoderLimits {
     /// [`restrictive`](Self::restrictive): Level 5. [`unlimited`](Self::unlimited):
     /// Level 10, the specification's maximum. Set Level 10 to decode files
     /// that need it.
-    pub max_codestream_level: JxlCodestreamLevel,
+    pub(crate) max_codestream_level: JxlCodestreamLevel,
 }
 
 impl Default for JxlDecoderLimits {
@@ -341,156 +378,173 @@ impl JxlDecoderLimits {
         self.max_codestream_level = level;
         self
     }
+
+    /// Maximum total pixels (width × height), or `None` for unlimited.
+    pub fn max_pixels(&self) -> Option<usize> {
+        self.max_pixels
+    }
+
+    /// Set or clear the maximum total pixel count.
+    pub fn set_max_pixels(&mut self, max: Option<usize>) -> &mut Self {
+        self.max_pixels = max;
+        self
+    }
+
+    /// Maximum number of extra channels, or `None` for unlimited.
+    pub fn max_extra_channels(&self) -> Option<usize> {
+        self.max_extra_channels
+    }
+
+    /// Set or clear the maximum number of extra channels.
+    pub fn set_max_extra_channels(&mut self, max: Option<usize>) -> &mut Self {
+        self.max_extra_channels = max;
+        self
+    }
+
+    /// Maximum ICC profile size in bytes, or `None` for unlimited.
+    pub fn max_icc_size(&self) -> Option<usize> {
+        self.max_icc_size
+    }
+
+    /// Set or clear the maximum ICC profile size in bytes.
+    pub fn set_max_icc_size(&mut self, max: Option<usize>) -> &mut Self {
+        self.max_icc_size = max;
+        self
+    }
+
+    /// Maximum modular tree size (node count), or `None` for unlimited.
+    pub fn max_tree_size(&self) -> Option<usize> {
+        self.max_tree_size
+    }
+
+    /// Set or clear the maximum modular tree size.
+    pub fn set_max_tree_size(&mut self, max: Option<usize>) -> &mut Self {
+        self.max_tree_size = max;
+        self
+    }
+
+    /// Maximum number of patches, or `None` for the image-size-based default.
+    pub fn max_patches(&self) -> Option<usize> {
+        self.max_patches
+    }
+
+    /// Set or clear the maximum number of patches.
+    pub fn set_max_patches(&mut self, max: Option<usize>) -> &mut Self {
+        self.max_patches = max;
+        self
+    }
+
+    /// Maximum number of spline control points, or `None` for unlimited.
+    pub fn max_spline_points(&self) -> Option<u32> {
+        self.max_spline_points
+    }
+
+    /// Set or clear the maximum number of spline control points.
+    pub fn set_max_spline_points(&mut self, max: Option<u32>) -> &mut Self {
+        self.max_spline_points = max;
+        self
+    }
+
+    /// Maximum number of stored reference frames, or `None` for unlimited.
+    pub fn max_reference_frames(&self) -> Option<usize> {
+        self.max_reference_frames
+    }
+
+    /// Set or clear the maximum number of stored reference frames.
+    pub fn set_max_reference_frames(&mut self, max: Option<usize>) -> &mut Self {
+        self.max_reference_frames = max;
+        self
+    }
+
+    /// Maximum total memory budget in bytes, or `None` for unlimited.
+    pub fn max_memory_bytes(&self) -> Option<u64> {
+        self.max_memory_bytes
+    }
+
+    /// Set or clear the maximum total memory budget in bytes.
+    pub fn set_max_memory_bytes(&mut self, max: Option<u64>) -> &mut Self {
+        self.max_memory_bytes = max;
+        self
+    }
+
+    /// Maximum completed frame-header parses per decode operation, or `None`
+    /// if disabled.
+    pub fn max_frame_headers(&self) -> Option<u64> {
+        self.max_frame_headers
+    }
+
+    /// Set or clear the maximum completed frame-header parses.
+    pub fn set_max_frame_headers(&mut self, max: Option<u64>) -> &mut Self {
+        self.max_frame_headers = max;
+        self
+    }
+
+    /// Highest JPEG XL conformance level accepted.
+    pub fn max_codestream_level(&self) -> JxlCodestreamLevel {
+        self.max_codestream_level
+    }
+
+    /// Set the highest JPEG XL conformance level accepted.
+    pub fn set_max_codestream_level(&mut self, level: JxlCodestreamLevel) -> &mut Self {
+        self.max_codestream_level = level;
+        self
+    }
 }
 
 /// Decoder configuration.
 ///
-/// This struct is `#[non_exhaustive]`, so downstream crates **cannot** build it
-/// with a struct literal. Start from [`default`](Self::default) and chain the
-/// `with_*` setters (or assign the public fields on a `mut` binding):
+/// Start from [`default`](Self::default) and chain the `with_*` builders (or
+/// mutate limits via [`limits_mut`](Self::limits_mut)):
 ///
 /// ```
-/// use zenjxl_decoder::api::{JxlDecoderOptions, JxlDecoderLimits};
+/// use zenjxl_decoder::api::{JxlDecoderLimits, JxlDecoderOptions};
 ///
 /// let options = JxlDecoderOptions::default()
 ///     .with_limits(JxlDecoderLimits::restrictive().with_max_pixels(120_000_000))
 ///     .with_reject_progressive(true);
 ///
-/// assert!(options.reject_progressive);
-/// assert_eq!(options.limits.max_pixels, Some(120_000_000));
+/// assert!(options.reject_progressive());
+/// assert_eq!(options.limits().max_pixels(), Some(120_000_000));
 /// ```
 #[non_exhaustive]
 pub struct JxlDecoderOptions {
-    pub adjust_orientation: bool,
-    /// Reject progressive content during frame decode.
-    ///
-    /// When `true`, decode fails as soon as a progressive frame header
-    /// (multi-pass or LF frame) is seen — before decoding its passes — for
-    /// untrusted-input policies that forbid progressive content. A frame counts
-    /// as progressive when its header has `num_passes > 1` or its frame type is
-    /// `LFFrame`; patch/blend dictionary frames (`ReferenceOnly`) and
-    /// `SkipProgressive` frames do **not** trip the gate. The check is applied
-    /// to the first non-preview frame.
-    ///
-    /// Default: `false` (progressive content is decoded normally).
-    pub reject_progressive: bool,
-    /// Apply blue-noise dithering when quantising to 8-bit output.
-    ///
-    /// libjxl dithers every `u8` output sample with a fixed 32x32 blue-noise
-    /// pattern (`stage_write.cc`), which breaks the banding that plain
-    /// rounding leaves in smooth gradients; jxl-rs does the same since 0.6.
-    /// The pattern is indexed by absolute pixel position, so output is
-    /// deterministic, identical for streamed and one-shot decodes, and
-    /// matches `djxl` bit-for-bit wherever the float pipelines agree. Exact
-    /// 8-bit values (lossless 8-bit content) are never changed; a lossy
-    /// sample moves by at most one code relative to plain rounding. Only
-    /// `U8` output is affected; `U16`/`F16`/`F32` are never dithered.
-    ///
-    /// Default: `true`. Set to `false` for plain round-to-nearest.
-    pub dither_u8: bool,
-    pub render_spot_colors: bool,
-    /// Coalesce frames onto the full canvas. Default: `true`.
-    ///
-    /// Setting this to `false` selects regular local layers before composition.
-    /// The qualified mode requires stored orientation (`adjust_orientation =
-    /// false`), skipped previews, no CMS/tone mapping/premultiplication, and F32
-    /// pixel formats. Spot channels must remain unrendered, and CMYK must retain
-    /// its black channel. Configure the pixel format after image information is
-    /// available. Header-only scanning does not require F32 buffers.
-    ///
-    /// [`crate::api::JxlDecoder::frame_layer_info`] returns signed placement and
-    /// per-channel blend facts. The caller's buffers use the local frame size,
-    /// including off-canvas samples. Composed references remain internal for
-    /// subsequent decoding. Visible-frame seeks, progressive flushing and
-    /// other representations refuse; no flattened substitute is returned.
-    /// Further configurations remain tracked in issue 57.
-    pub coalescing: bool,
-    pub desired_intensity_target: Option<f32>,
-    pub skip_preview: bool,
-    pub cms: Option<Box<dyn JxlCms>>,
-    /// Retain fainter spline tails at additional rendering cost. Default: false.
-    ///
-    /// The spline search-distance exponent is 3 when false and 5 when true.
-    /// This does not select the output sample format. libjxl v0.12 source
-    /// defaults to `JXL_HIGH_PRECISION=1`, so matching its spline policy requires
-    /// setting this option to true.
-    pub high_precision: bool,
-    /// If true, multiply RGB by alpha before writing to output buffer.
-    /// This produces premultiplied alpha output, which is useful for compositing.
-    /// Default: false (preserve the source alpha association). Associated
-    /// source samples remain premultiplied; this does not unpremultiply them.
-    pub premultiply_output: bool,
-    /// Security limits to prevent resource exhaustion attacks.
-    /// Use `JxlDecoderLimits::restrictive()` for untrusted input.
-    pub limits: JxlDecoderLimits,
-    /// Cooperative cancellation and progress handle.
-    ///
-    /// Default: [`how_far::SharedPulse::default()`] (no cancellation or progress
-    /// reporting overhead). Configure via [`Self::with_pulse`] or
-    /// [`Self::with_stop`].
+    pub(crate) adjust_orientation: bool,
+    pub(crate) reject_progressive: bool,
+    pub(crate) dither_u8: bool,
+    pub(crate) render_spot_colors: bool,
+    pub(crate) coalescing: bool,
+    pub(crate) desired_intensity_target: Option<f32>,
+    pub(crate) skip_preview: bool,
+    pub(crate) cms: Option<Box<dyn JxlCms>>,
+    pub(crate) high_precision: bool,
+    pub(crate) premultiply_output: bool,
+    pub(crate) limits: JxlDecoderLimits,
     pub(crate) pulse: how_far::SharedPulse,
-    /// Enable parallel decoding and rendering using rayon.
-    ///
-    /// When `true` (the default when the `threads` feature is enabled),
-    /// group decoding and rendering are parallelized across rayon's global
-    /// thread pool. Control thread count via `RAYON_NUM_THREADS` or
-    /// `rayon::ThreadPoolBuilder::build_global()`.
-    ///
-    /// When `false`, all decoding is single-threaded.
-    pub parallel: bool,
-    /// Only parse frame headers and tables of contents; never decode section
-    /// data (not even for reference/patch-dictionary frames, which a normal
-    /// `skip_frame` still has to decode).
-    ///
-    /// Use this to build the seek table for an animation quickly: drive the
-    /// decoder through `process` / `skip_frame` and read
-    /// [`JxlDecoder::scanned_frames`](crate::api::JxlDecoder::scanned_frames).
-    /// No pixels are ever produced while this is set, even when output
-    /// buffers are supplied.
-    ///
-    /// Default: `false`.
-    pub scan_frames_only: bool,
+    pub(crate) parallel: bool,
+    pub(crate) scan_frames_only: bool,
+    pub(crate) streaming_mode: StreamingMode,
+}
 
-    /// Keep the decoder when a container file's codestream ends early, so
-    /// the pixels decoded so far can be recovered.
-    ///
-    /// When the container's last codestream box (`jxlc`, or the `jxlp`
-    /// marked last) has been read in full but the codestream inside it is
-    /// incomplete, no amount of further input can finish the image. By
-    /// default `process` then fails with
-    /// [`Error::UnexpectedCodestreamBoxEnd`](crate::error::Error::UnexpectedCodestreamBoxEnd),
-    /// which consumes the decoder.
-    ///
-    /// With this set, `process` instead returns `NeedsMoreInput` as it does
-    /// for a stream that is still arriving, and
-    /// [`JxlDecoder::codestream_ended`](crate::api::JxlDecoder::codestream_ended)
-    /// returns `true`. Call `flush_pixels` on the returned decoder to render
-    /// what was decoded, then stop feeding input.
-    ///
-    /// Truncated *downloads* are unaffected either way: until the last
-    /// codestream box is complete, the decoder cannot tell a damaged file
-    /// from one still arriving, and keeps asking for input. Bare codestreams
-    /// (no container) and a `jxlc` box that runs to end of file never
-    /// report an ended codestream.
-    ///
-    /// Default: `false`.
-    pub recover_partial_image: bool,
-
-    /// When `parallel` is enabled and intermediate `flush_pixels` previews are
-    /// not requested, batch arriving HF group sections for parallel decode and
-    /// render instead of locking multi-group single-pass frames to the
-    /// sequential incremental renderer on the first partial chunk.
-    ///
-    /// Incompatible with [`recover_partial_image`](Self::recover_partial_image)
-    /// and with calling `flush_pixels` / `flush_pixels_with_pulse`: either
-    /// returns [`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
-    /// without mutating decoder state or touching output buffers, and once a
-    /// frame locks into batched parallel streaming that refusal holds for the
-    /// remainder of the frame even if this flag is toggled off mid-frame.
-    ///
-    /// Default: `false` (preserves bit-exact intermediate preview schedules and
-    /// partial-image recovery).
-    pub parallel_streaming_batches: bool,
+impl fmt::Debug for JxlDecoderOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JxlDecoderOptions")
+            .field("adjust_orientation", &self.adjust_orientation)
+            .field("reject_progressive", &self.reject_progressive)
+            .field("dither_u8", &self.dither_u8)
+            .field("render_spot_colors", &self.render_spot_colors)
+            .field("coalescing", &self.coalescing)
+            .field("desired_intensity_target", &self.desired_intensity_target)
+            .field("skip_preview", &self.skip_preview)
+            .field("cms", &self.cms.as_ref().map(|_| "<JxlCms>"))
+            .field("high_precision", &self.high_precision)
+            .field("premultiply_output", &self.premultiply_output)
+            .field("limits", &self.limits)
+            .field("pulse", &self.pulse)
+            .field("parallel", &self.parallel)
+            .field("scan_frames_only", &self.scan_frames_only)
+            .field("streaming_mode", &self.streaming_mode)
+            .finish()
+    }
 }
 
 impl Default for JxlDecoderOptions {
@@ -510,18 +564,31 @@ impl Default for JxlDecoderOptions {
             pulse: how_far::SharedPulse::default(),
             parallel: cfg!(feature = "threads"),
             scan_frames_only: false,
-            recover_partial_image: false,
-            parallel_streaming_batches: false,
+            streaming_mode: StreamingMode::default(),
         }
     }
 }
 
 impl JxlDecoderOptions {
+    /// Whether EXIF orientation is baked into decoded pixels (default: `true`).
+    pub fn adjust_orientation(&self) -> bool {
+        self.adjust_orientation
+    }
+
     /// Apply EXIF orientation to the decoded image.
     #[must_use]
     pub fn with_adjust_orientation(mut self, v: bool) -> Self {
         self.adjust_orientation = v;
         self
+    }
+
+    /// Whether progressive frames (multi-pass or `LFFrame`) are rejected during
+    /// frame decode (default: `false`).
+    ///
+    /// Patch/blend dictionary frames (`ReferenceOnly`) and `SkipProgressive`
+    /// frames do not trip this gate. Checked on the first non-preview frame.
+    pub fn reject_progressive(&self) -> bool {
+        self.reject_progressive
     }
 
     /// Reject progressive content during frame decode (untrusted-input policy).
@@ -531,12 +598,26 @@ impl JxlDecoderOptions {
         self
     }
 
+    /// Whether blue-noise dithering is applied when quantising to 8-bit output
+    /// (default: `true`).
+    ///
+    /// Matches libjxl's fixed 32x32 blue-noise dither pattern (`stage_write.cc`).
+    /// Exact 8-bit values are unchanged; only `U8` output is affected.
+    pub fn dither_u8(&self) -> bool {
+        self.dither_u8
+    }
+
     /// Enable or disable blue-noise dithering of 8-bit output (see
-    /// [`JxlDecoderOptions::dither_u8`]; default on).
+    /// [`Self::dither_u8`]; default on).
     #[must_use]
     pub fn with_dither_u8(mut self, v: bool) -> Self {
         self.dither_u8 = v;
         self
+    }
+
+    /// Whether spot colors are rendered onto the color channels (default: `true`).
+    pub fn render_spot_colors(&self) -> bool {
+        self.render_spot_colors
     }
 
     /// Render spot colors.
@@ -546,14 +627,26 @@ impl JxlDecoderOptions {
         self
     }
 
-    /// Coalesce animation frames onto the canvas.
+    /// Whether animation frames are coalesced onto the full canvas (default: `true`).
     ///
-    /// See [`JxlDecoderOptions::coalescing`] for the qualified F32 local-layer
-    /// mode and explicit refusals for other configurations.
+    /// Setting this to `false` selects regular local layers before composition
+    /// (requires `adjust_orientation = false`, `skip_preview = true`, no CMS/tone
+    /// mapping/premultiplication, and F32 pixel formats; inspect placement via
+    /// [`crate::api::JxlDecoder::frame_layer_info`]).
+    pub fn coalescing(&self) -> bool {
+        self.coalescing
+    }
+
+    /// Coalesce animation frames onto the canvas (see [`Self::coalescing`]).
     #[must_use]
     pub fn with_coalescing(mut self, v: bool) -> Self {
         self.coalescing = v;
         self
+    }
+
+    /// Desired display intensity target in nits, if configured.
+    pub fn desired_intensity_target(&self) -> Option<f32> {
+        self.desired_intensity_target
     }
 
     /// Set the desired display intensity target (nits).
@@ -563,11 +656,27 @@ impl JxlDecoderOptions {
         self
     }
 
+    /// Set or clear the desired display intensity target (nits).
+    pub fn set_desired_intensity_target(&mut self, nits: Option<f32>) -> &mut Self {
+        self.desired_intensity_target = nits;
+        self
+    }
+
+    /// Whether preview frames are skipped (default: `true`).
+    pub fn skip_preview(&self) -> bool {
+        self.skip_preview
+    }
+
     /// Skip decoding the preview frame.
     #[must_use]
     pub fn with_skip_preview(mut self, v: bool) -> Self {
         self.skip_preview = v;
         self
+    }
+
+    /// Whether a color-management system is configured.
+    pub fn has_cms(&self) -> bool {
+        self.cms.is_some()
     }
 
     /// Set the color-management system used for ICC conversions.
@@ -577,11 +686,30 @@ impl JxlDecoderOptions {
         self
     }
 
-    /// Use higher-precision decoding (slower).
+    /// Set or clear the color-management system used for ICC conversions.
+    pub fn set_cms(&mut self, cms: Option<Box<dyn JxlCms>>) -> &mut Self {
+        self.cms = cms;
+        self
+    }
+
+    /// Whether high-precision spline rendering is enabled (default: `false`).
+    ///
+    /// Uses spline search-distance exponent 5 instead of 3 (matching libjxl
+    /// `JXL_HIGH_PRECISION=1`).
+    pub fn high_precision(&self) -> bool {
+        self.high_precision
+    }
+
+    /// Use higher-precision decoding (slower; see [`Self::high_precision`]).
     #[must_use]
     pub fn with_high_precision(mut self, v: bool) -> Self {
         self.high_precision = v;
         self
+    }
+
+    /// Whether RGB samples are premultiplied by alpha on output (default: `false`).
+    pub fn premultiply_output(&self) -> bool {
+        self.premultiply_output
     }
 
     /// Emit premultiplied alpha in the output.
@@ -589,6 +717,16 @@ impl JxlDecoderOptions {
     pub fn with_premultiply_output(mut self, v: bool) -> Self {
         self.premultiply_output = v;
         self
+    }
+
+    /// Borrow the configured resource limits.
+    pub fn limits(&self) -> &JxlDecoderLimits {
+        &self.limits
+    }
+
+    /// Mutably borrow the configured resource limits.
+    pub fn limits_mut(&mut self) -> &mut JxlDecoderLimits {
+        &mut self.limits
     }
 
     /// Set the resource limits (see [`JxlDecoderLimits::restrictive`] for a
@@ -643,20 +781,26 @@ impl JxlDecoderOptions {
         self
     }
 
+    /// Whether header-only frame scanning is enabled (default: `false`).
+    ///
+    /// When `true`, only frame headers and TOCs are parsed so callers can build
+    /// seek tables via [`crate::api::JxlDecoder::scanned_frames`] without
+    /// decoding sections or producing pixels.
+    pub fn scan_frames_only(&self) -> bool {
+        self.scan_frames_only
+    }
+
     /// Only parse frame headers/TOCs, never section data (see
-    /// [`scan_frames_only`](Self::scan_frames_only)).
+    /// [`Self::scan_frames_only`]).
     #[must_use]
     pub fn with_scan_frames_only(mut self, v: bool) -> Self {
         self.scan_frames_only = v;
         self
     }
 
-    /// Keep the decoder when a container's codestream ends early (see
-    /// [`recover_partial_image`](Self::recover_partial_image)).
-    #[must_use]
-    pub fn with_recover_partial_image(mut self, v: bool) -> Self {
-        self.recover_partial_image = v;
-        self
+    /// Whether multi-threaded decoding is enabled (default: `cfg!(feature = "threads")`).
+    pub fn parallel(&self) -> bool {
+        self.parallel
     }
 
     /// Enable multi-threaded decoding (requires the `threads` feature).
@@ -666,12 +810,95 @@ impl JxlDecoderOptions {
         self
     }
 
-    /// Enable batched parallel HF decoding for streaming input when `parallel`
-    /// is active and intermediate `flush_pixels` previews are not requested
-    /// (see [`parallel_streaming_batches`](Self::parallel_streaming_batches)).
+    /// Configured incremental streaming mode (default: [`StreamingMode::Incremental`]).
+    pub fn streaming_mode(&self) -> StreamingMode {
+        self.streaming_mode
+    }
+
+    /// Select the incremental streaming delivery policy (see [`StreamingMode`]).
     #[must_use]
-    pub fn with_parallel_streaming_batches(mut self, v: bool) -> Self {
-        self.parallel_streaming_batches = v;
+    pub fn with_streaming_mode(mut self, mode: StreamingMode) -> Self {
+        self.streaming_mode = mode;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_and_limits_getters_setters_and_debug() {
+        let mut limits = JxlDecoderLimits::restrictive();
+        limits
+            .set_max_pixels(Some(1024))
+            .set_max_extra_channels(None)
+            .set_max_icc_size(Some(4096))
+            .set_max_tree_size(Some(2048))
+            .set_max_patches(Some(16))
+            .set_max_spline_points(Some(64))
+            .set_max_reference_frames(Some(3))
+            .set_max_memory_bytes(Some(1 << 20))
+            .set_max_frame_headers(Some(8))
+            .set_max_codestream_level(JxlCodestreamLevel::Level10);
+
+        assert_eq!(limits.max_pixels(), Some(1024));
+        assert_eq!(limits.max_extra_channels(), None);
+        assert_eq!(limits.max_icc_size(), Some(4096));
+        assert_eq!(limits.max_tree_size(), Some(2048));
+        assert_eq!(limits.max_patches(), Some(16));
+        assert_eq!(limits.max_spline_points(), Some(64));
+        assert_eq!(limits.max_reference_frames(), Some(3));
+        assert_eq!(limits.max_memory_bytes(), Some(1 << 20));
+        assert_eq!(limits.max_frame_headers(), Some(8));
+        assert_eq!(limits.max_codestream_level(), JxlCodestreamLevel::Level10);
+
+        let mut opts = JxlDecoderOptions::default()
+            .with_adjust_orientation(false)
+            .with_reject_progressive(true)
+            .with_dither_u8(false)
+            .with_render_spot_colors(false)
+            .with_coalescing(false)
+            .with_desired_intensity_target(250.0)
+            .with_skip_preview(false)
+            .with_high_precision(true)
+            .with_premultiply_output(true)
+            .with_limits(limits)
+            .with_parallel(false)
+            .with_scan_frames_only(true)
+            .with_streaming_mode(StreamingMode::RecoverPartial);
+
+        assert!(!opts.adjust_orientation());
+        assert!(opts.reject_progressive());
+        assert!(!opts.dither_u8());
+        assert!(!opts.render_spot_colors());
+        assert!(!opts.coalescing());
+        assert_eq!(opts.desired_intensity_target(), Some(250.0));
+        assert!(!opts.skip_preview());
+        assert!(!opts.has_cms());
+        assert!(opts.high_precision());
+        assert!(opts.premultiply_output());
+        assert!(!opts.parallel());
+        assert!(opts.scan_frames_only());
+        assert_eq!(opts.streaming_mode(), StreamingMode::RecoverPartial);
+
+        opts.set_desired_intensity_target(None);
+        opts.set_cms(None);
+        opts.limits_mut().set_max_pixels(Some(2048));
+        assert_eq!(opts.desired_intensity_target(), None);
+        assert_eq!(opts.limits().max_pixels(), Some(2048));
+
+        let dbg = alloc::format!("{opts:?}");
+        assert!(dbg.contains("JxlDecoderOptions"));
+        assert!(dbg.contains("RecoverPartial"));
+
+        let data = crate::util::test::fixture_bytes("3x3_srgb_lossless.jxl");
+        let img = crate::api::decode(&data).unwrap();
+        let img_dbg = alloc::format!("{img:?}");
+        assert!(img_dbg.contains("data_len"));
+        let info = crate::api::read_header(&data).unwrap();
+        let info_dbg = alloc::format!("{info:?}");
+        assert!(info_dbg.contains("JxlImageInfo"));
+        assert!(info_dbg.contains("ToneMapping"));
     }
 }
