@@ -17,9 +17,9 @@
   </picture>
 </a>
 
-A pure-Rust **JPEG XL decoder** (ISO/IEC 18181), built for decoding untrusted bytes in a server or embedded/`no_std` environment. `#![forbid(unsafe_code)]` unconditionally, with multi-architecture SIMD (SSE4.2/AVX2/AVX-512/NEON/WASM128) dispatched at runtime through the safe [`archmage`](https://crates.io/crates/archmage) layer.
+A pure-Rust **JPEG XL decoder** (ISO/IEC 18181), built for decoding untrusted bytes in servers, async streams, WASM, or `#![no_std]` + `alloc` environments. `#![forbid(unsafe_code)]` unconditionally across all workspace crates, with multi-architecture SIMD (SSE4.2/AVX2/AVX-512/NEON/WASM128) dispatched at runtime through the safe [`archmage`](https://crates.io/crates/archmage) layer.
 
-`zenjxl-decoder` is a fork of the upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs) reference decoder, which in turn tracks the C++ [`libjxl`](https://github.com/libjxl/libjxl) implementation. Upstream remains the source of truth for codec behaviour. This fork extends that foundation with enforced resource limits, cooperative cancellation, parallel decode, fallible allocation, and bug fixes contributed back upstream. Maintained by [Lilith River](https://github.com/lilith) at [Imazen](https://github.com/imazen).
+`zenjxl-decoder` is a fork of the upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs) decoder, which tracks the C++ [`libjxl`](https://github.com/libjxl/libjxl) reference implementation. Upstream remains the source of truth for codec conformance. This fork focuses on production safety and deployment ergonomics: unconditional `#![forbid(unsafe_code)]`, `#![no_std]` + `alloc`, sans-IO incremental streaming with parallel group batching, cooperative cancellation and progress via [`how-far`](https://docs.rs/how-far), enforced memory/complexity budgets, built-in pure-Rust `lcms` CMS, lossless JPEG reconstruction, and fixes contributed back upstream. Maintained by [Lilith River](https://github.com/lilith) at [Imazen](https://github.com/imazen).
 
 The Rust lib name is `zenjxl_decoder`, so you `use zenjxl_decoder::...` in code. Found a conformant JXL file that decodes incorrectly (or not at all)? [Open an issue](https://github.com/imazen/zenjxl-decoder/issues/new).
 
@@ -159,6 +159,36 @@ zenjxl-decoder = { version = "0.4.0", features = ["threads"] }
 
 To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with_parallel(false)`.
 
+## Sans-IO streaming (async & incremental)
+
+[`JxlDecoder`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/struct.JxlDecoder.html) is a **sans-IO push-buffer state machine**: it never blocks on `std::io::Read`, accepts `&[u8]` chunks (or any `no_std`-native [`JxlBitstreamInput`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/trait.JxlBitstreamInput.html) with explicit `is_eof()`), returns `ProcessingResult::NeedsMoreInput` when a chunk runs dry, and is `Send` across `.await` points in `tokio` / `smol` / HTTP streams.
+
+- **`StreamingMode::ParallelBatches`** batches ready multi-group frames across Rayon workers (`threads` feature) as bytes arrive, avoiding sequential fallback on HTTP/2 and HTTP/3 streams when intermediate previews are not needed.
+- **`StreamingMode::Incremental`** (default) supports progressive LF/AC preview flushes via `flush_pixels` / `flush_pixels_with_pulse`.
+- **`StreamingMode::RecoverPartial`** retains partial output on truncated streams.
+- **Per-call cancellation & progress:** pass a borrowed `&dyn Pulse` (or `&StopOnly::borrowed(&stop)`) to `process_with_pulse` / `flush_pixels_with_pulse` / `skip_frame_with_pulse` so an async task can abort mid-frame on client disconnect or timeout.
+
+```rust
+use zenjxl_decoder::api::{
+    JxlDecoder, JxlDecoderOptions, ProcessingResult, StreamingMode, states,
+};
+
+let opts = JxlDecoderOptions::default()
+    .with_streaming_mode(StreamingMode::ParallelBatches);
+let mut dec = JxlDecoder::<states::Initialized>::new(opts);
+
+// Feed chunks from any async HTTP body, socket, or ring buffer:
+// while let Some(chunk) = stream.next().await { ... }
+let mut slice: &[u8] = &chunk;
+let with_info = match dec.process_with_pulse(&mut slice, &pulse)? {
+    ProcessingResult::Complete { result } => result,
+    ProcessingResult::NeedsMoreInput { fallback, .. } => {
+        dec = fallback; // await the next chunk and continue
+        return Ok(());
+    }
+};
+```
+
 ## Other entry points
 
 - [`decode_with(bytes, options)`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/fn.decode_with.html) — full control over limits, cancellation, parallel mode, CMS, and premultiplied alpha.
@@ -178,33 +208,45 @@ To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with
 | `brob` | — | Brotli decompression of `brob`-wrapped `Exif` / `xml ` metadata boxes (implies `std`) |
 | `jpeg` | — | Lossless JPEG reconstruction from JXL containers (implies `brob`) |
 
-## What's different from upstream
+## Comparison with upstream `jxl-rs` (`jxl 0.8.0`)
 
-This fork builds on `libjxl/jxl-rs` and adds the pieces a production service needs. Every change is BSD-3-Clause under the Google CLA and intended for upstream contribution.
+`zenjxl-decoder 0.4.0` builds on [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs) (latest published crates.io release: **`jxl 0.8.0`**, Oct 2026, used in Chrome/Chromium and Firefox). Both are high-performance, spec-conforming Rust decoders under BSD-3-Clause; choose based on what your deployment needs.
 
-### New features
+### Feature & architecture comparison
 
-| Feature | Description |
-|---------|-------------|
-| Resource limits | `JxlDecoderLimits` API — cap pixels, memory, ICC size, tree size, channels, patches, splines, reference frames |
-| Memory tracking | `max_memory_bytes` budget with atomic, lock-free accounting |
-| Fallible allocation | Significant allocations return an error instead of aborting |
-| Cooperative cancellation | `enough::Stop` — cancel or time out a decode from any thread |
-| Error classification | `Error::kind() -> ErrorClass` for HTTP-style bucketing without matching ~130 variants |
-| Parallel decoding | Rayon-based parallel group decode and render (opt-in via `threads`) |
-| CMS-based CMYK→RGB | ICC profile-based CMYK conversion via the optional pure-Rust `lcms` backend |
+| Area | `zenjxl-decoder 0.4.0` | `jxl 0.8.0` (`jxl-rs`) |
+|---|---|---|
+| **Safety (`unsafe`)** | `#![forbid(unsafe_code)]` unconditionally across all 3 crates; SIMD via safe [`archmage`](https://crates.io/crates/archmage); `&mut [u8]` output buffers only | `#![deny(unsafe_code)]` with `#[allow(unsafe_code)]` modules (raw-pointer buffers/SIMD, `pub unsafe fn JxlOutputBuffer::new_from_ptr`) |
+| **`no_std + alloc`** | Yes (`default-features = false`; CI-verified on `thumbv7em`, `aarch64-none`, `wasm32`) | Requires `std` |
+| **Sans-IO / async streaming** | Sans-IO push state machine (`Send`); `no_std`-native `JxlBitstreamInput` with explicit `is_eof()`, `StreamingMode::{Incremental, RecoverPartial, ParallelBatches}` | Sans-IO `Event`-based state machine (`Send`); `std::io::IoSliceMut` input, `close_input()`, `reset()` for cross-image internal buffer reuse |
+| **Cancellation & progress** | Unified [`how-far`](https://docs.rs/how-far) `Pulse` & `enough::Stop` (persistent or per-call borrowed), polled inside decode & parallel loops, `Cancelled` vs `TimedOut` + `(group, pass)` progress | None |
+| **Resource limits & OOM** | Default Level 5 (Level 10 opt-in), fallible allocs, plus `JxlDecoderLimits` (`max_pixels`, atomic `max_memory_bytes`, `max_icc_size`, `max_tree_size`, `max_patches`, `max_spline_points`, `max_reference_frames`, `max_frame_headers`), `restrictive()`, `reject_progressive` | Default Level 5 (`ProfileLevel::Main5` / `Main10`), fallible `try_reserve`, single `sample_limit: Option<usize>` |
+| **Multithreading** | Built-in opt-in `threads` feature (Rayon, runtime `with_parallel(false)`) | Pluggable `JxlParallelRunner` trait (bring any executor; zero threadpool dep in `jxl`) |
+| **Color management (CMS)** | Built-in opt-in `cms` feature using `#![forbid(unsafe_code)]` [`lcms`](https://crates.io/crates/lcms) 0.1.2 (Little CMS 2.20 port, parallel inside render pipeline, byte-exact `djxl` CMYK→sRGB) + pluggable `JxlCms` | Separate `jxl_cms` (`moxcms`) crate applied post-decode by caller |
+| **JPEG recon (`jbrd`) & `brob`** | Full lossless JPEG reconstruction (`reconstruct_jpeg`, `jpeg` feature, 6/6 conformance byte-exact, skips pixel pipeline) + `brob` decompression + `Exif`/`XMP`/gain map/`hCdR` | Raw aux box extraction (`brotli` feature) + companion `jxl-gainmap` crate; no JPEG reconstruction |
+| **API & ecosystem** | One-shot `decode()`/`read_header()` + typestate `JxlDecoder<State>` + `api::low_level`; `whereat::At<Error>` + `ErrorClass`; enforced `coalescing(false)` layers; `with_dither_u8`; `zencodec` via [`zenjxl`](https://github.com/imazen/zenjxl) | Event-driven `JxlDecoder` + `reset()` reuse, `AlphaMode::Unpremultiplied`, `high_precision` mode, companion `jxl-image-rs-integration` crate |
 
-### Bug fixes (reported and contributed back upstream)
+### Decode speed (`zenjxl-decoder 0.4.0` vs `jxl 0.8.0`)
 
-| Area | Fix |
-|------|-----|
-| sRGB transfer function | Apply the sRGB TF by default for XYB-encoded images (was outputting linear) |
-| RCT overflow | Wrapping arithmetic to avoid a panic on edge-case pixel values |
-| Extra-channel format slots | Allocate format slots for all extra channels, not just the first |
-| Progressive AC validation | Fix inverted `last_pass` validation (must be strictly increasing) |
-| Extra-channel bit depth | Use each extra channel's own `bit_depth` for modular-to-f32 conversion |
-| Noise seeding (upsampling > 1) | Separate RNG seeds per subregion for upsampled frames |
-| CMYK blending order | Blend in CMYK space, then CMS-convert to RGB |
+Measured with [`zenbench`](https://crates.io/crates/zenbench) paired 6-block runs + A/A controls on **Apple M6 (ARM64 NEON, macOS, `rustc 1.99.1`)**, release builds (`lto = "thin"`, no `target-cpu=native`), allocating a fresh output buffer per decode, with 0-bit SHA-256 parity verified across all lossless fixtures and fair multi-worker `rayon` parallelization of `jxl_cms 0.8.0` (`moxcms`) on 4-thread ICC workloads (all A/A controls within `±0.53%`).
+
+| Workload | Threads | `zenjxl-decoder 0.4.0` | `jxl 0.8.0` | Relative speed |
+|---|---:|---:|---:|---:|
+| Fast lossless Modular (`3462×2150` RGB8) | 1t / 4t | **62.3 / 18.3 ms** | 96.0 / 27.1 ms | **1.54× / 1.48× faster** |
+| Normal lossless Modular (`3462×2150` RGB8) | 1t / 4t | **535.2 / 161.1 ms** | 691.7 / 201.4 ms | **1.29× / 1.25× faster** |
+| Display P3 ICC photo (RGB8, parallel CMS) | 1t / 4t | **40.8 / 15.4 ms** | 56.3 / 21.5 ms | **1.38× / 1.39× faster** |
+| Progressive AC VarDCT (RGB8) | 1t / 4t | **44.2 / 17.0 ms** | 58.2 / 22.8 ms | **1.32× / 1.34× faster** |
+| 4K VarDCT w/ embedded ICC (`4096×2519`) | 1t / 4t | **181.7 / 58.8 ms** | 195.1 / 63.7 ms | **1.07× / 1.09× faster** |
+| Palette Modular (`1623×1080` RGB8) | 1t / 4t | 93.2 / **67.5 ms** | **85.9** / 70.8 ms | 0.92× / **1.05×** |
+| 12 MP sRGB VarDCT photo (`3000×4000`) | 1t / 4t | 177.3 / 56.3 ms | **167.7 / 51.5 ms** | 0.95× / 0.91× (`jxl` faster) |
+| Animated 48-frame (`128×128` RGBA8) | 1t / 4t | 27.8 / 27.3 ms | **25.7 / 24.8 ms** | 0.93× / 0.91× (`jxl` faster) |
+| Level-10 CMYK ICC (RGBA8, parallel CMS) | 1t / 4t | 32.6 / 28.7 ms | **19.9 / 14.4 ms** | 0.61× / 0.50× (`moxcms` CLUT faster) |
+
+Notes:
+- On **4D CMYK ICC**, `jxl_cms` (`moxcms`) evaluates 4D CLUTs faster; `zenjxl-decoder`'s built-in pure-Rust `lcms` matches `libjxl`'s `djxl` CMYK→sRGB bytes identically.
+- On **Neoverse-N1 (Linux ARM64)** with strict cgroup confirm (`0` rejected windows, equivalent A/A), normal lossless Modular 4t similarly shows `zenjxl-decoder 0.4.0` at `383.8 ms` vs `jxl 0.8.0` at `425.1 ms` (**1.11× faster**, 95% CI `[+10.4%, +11.4%]`).
+- Upstream `jxl-rs` `main` (post-`0.8.0`, unreleased) has landed additional fast-lossless optimizations, crop-region decoding, and downsampled decode since `0.8.0`.
+- All changes here remain BSD-3-Clause under the Google CLA and are intended for upstream contribution.
 
 ## Conformance
 
