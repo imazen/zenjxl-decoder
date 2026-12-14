@@ -14,8 +14,16 @@ pub struct Rect {
 
 impl Rect {
     pub fn check_within(&self, size: (usize, usize)) {
-        if self.origin.0.checked_add(self.size.0).unwrap() > size.0
-            || self.origin.1.checked_add(self.size.1).unwrap() > size.1
+        if self
+            .origin
+            .0
+            .checked_add(self.size.0)
+            .is_none_or(|end| end > size.0)
+            || self
+                .origin
+                .1
+                .checked_add(self.size.1)
+                .is_none_or(|end| end > size.1)
         {
             panic!(
                 "Rect out of bounds: {}x{}+{}+{} rect in {}x{} view",

@@ -732,7 +732,7 @@ impl CodestreamParser {
                             num
                         };
                         self.ready_section_data += num;
-                        box_parser.consume_codestream(num as u64);
+                        box_parser.consume_codestream(num as u64)?;
                         IoSliceMut::advance_slices(&mut buffers, num);
                         if num == 0 || buffers.is_empty() {
                             break;
@@ -805,7 +805,7 @@ impl CodestreamParser {
                             box_parser.total_file_read += skipped as u64;
                             skipped
                         };
-                        box_parser.consume_codestream(skipped as u64);
+                        box_parser.consume_codestream(skipped as u64)?;
                         self.ready_section_data += skipped;
                         if skipped == 0 {
                             break;
@@ -924,7 +924,12 @@ impl CodestreamParser {
                         },
                         Some(available_codestream),
                     )? as u64;
-                    box_parser.consume_codestream(c);
+                    box_parser.consume_codestream(c)?;
+
+                    let non_section_max_bytes = decode_options
+                        .limits
+                        .max_memory_bytes
+                        .map(|m| usize::try_from(m).unwrap_or(usize::MAX));
 
                     // If we know that non-section parsing will require more bytes than what
                     // we added to the codestream, don't even try to parse non-section data.
@@ -932,7 +937,7 @@ impl CodestreamParser {
                         *needed = needed.saturating_sub(c);
                         if *needed > 0 {
                             let enlarged = if !self.non_section_buf.can_read_more() {
-                                self.non_section_buf.enlarge();
+                                self.non_section_buf.enlarge(non_section_max_bytes)?;
                                 true
                             } else {
                                 false
@@ -977,7 +982,7 @@ impl CodestreamParser {
                             // If non-section parsing consumed no bytes, and the non-section buffer
                             // cannot accept more bytes, enlarge the buffer to allow to make progress.
                             if new_range == range && !self.non_section_buf.can_read_more() {
-                                self.non_section_buf.enlarge();
+                                self.non_section_buf.enlarge(non_section_max_bytes)?;
                             }
                             self.header_needed_bytes = Some(n as u64);
                             // Check if input still has data - if so, refill and retry
@@ -1220,7 +1225,7 @@ mod jpeg_drain_tests {
             .box_buffer
             .take(&mut [IoSliceMut::new(&mut frame0)]);
         assert_eq!(take, 4);
-        box_parser.consume_codestream(4);
+        box_parser.consume_codestream(4).unwrap();
 
         let buffered_before = box_parser.box_buffer.len();
         let slice_len_before = slice.len();

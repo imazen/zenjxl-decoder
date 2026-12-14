@@ -22,8 +22,6 @@ use super::{
 use crate::error::Error;
 use crate::frame::block_context_map::{ZERO_DENSITY_CONTEXT_COUNT, ZERO_DENSITY_CONTEXT_LIMIT};
 use crate::headers::frame_header::FrameType;
-#[cfg(test)]
-use crate::render::SimpleRenderPipeline;
 use crate::render::buffer_splitter::BufferSplitter;
 use crate::transforms::transform_map::*;
 use crate::util::{ShiftRightCeil, mirror};
