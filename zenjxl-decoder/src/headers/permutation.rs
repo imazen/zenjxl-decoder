@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::borrow::Cow;
+use alloc::borrow::Cow;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 use whereat::at;
 
 use crate::bit_reader::BitReader;
@@ -17,7 +19,7 @@ use crate::util::{
 #[derive(Debug, PartialEq, Default, Clone)]
 pub struct Permutation(pub Cow<'static, [u32]>);
 
-impl std::ops::Deref for Permutation {
+impl core::ops::Deref for Permutation {
     type Target = [u32];
 
     fn deref(&self) -> &[u32] {

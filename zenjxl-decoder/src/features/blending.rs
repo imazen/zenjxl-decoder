@@ -5,6 +5,8 @@
 
 #![allow(clippy::needless_range_loop)]
 
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use jxl_simd::{F32SimdVec, SimdDescriptor, SimdMask, simd_function};
 
 use super::patches::{PatchBlendMode, PatchBlending};

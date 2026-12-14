@@ -145,19 +145,23 @@ fn main() -> Result<()> {
     let high_precision = opt.high_precision;
     let num_threads = opt.num_threads;
     let options = |skip_preview: bool| {
-        let mut options = JxlDecoderOptions::default();
-        options.render_spot_colors = !matches!(output_format, Some(OutputFormat::Npy));
-        options.skip_preview = skip_preview;
-        options.high_precision = high_precision;
-        options.recover_partial_image = opt.allow_partial_files;
+        let mut options = JxlDecoderOptions::default()
+            .with_render_spot_colors(!matches!(output_format, Some(OutputFormat::Npy)))
+            .with_skip_preview(skip_preview)
+            .with_high_precision(high_precision);
+        if opt.allow_partial_files {
+            options = options.with_streaming_mode(jxl::api::StreamingMode::RecoverPartial);
+        }
         if opt.allow_level10 {
-            options.limits.max_codestream_level = JxlCodestreamLevel::Level10;
+            options
+                .limits_mut()
+                .set_max_codestream_level(JxlCodestreamLevel::Level10);
         }
         if !opt.no_cms {
-            options.cms = Some(Box::new(Lcms2Cms));
+            options = options.with_cms(Box::new(Lcms2Cms));
         }
         if let Some(0 | 1) = num_threads {
-            options.parallel = false;
+            options = options.with_parallel(false);
         }
         options
     };
@@ -283,7 +287,7 @@ fn main() -> Result<()> {
     save_icc(&embedded_icc, opt.original_icc_out.as_ref())?;
 
     #[cfg(feature = "profiling")]
-    jxl::api::print_profile_report();
+    jxl::api::low_level::print_profile_report();
 
     Ok(())
 }

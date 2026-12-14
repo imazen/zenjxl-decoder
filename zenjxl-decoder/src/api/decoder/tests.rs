@@ -282,7 +282,7 @@ pub(crate) fn decode_with_layer_capture(
 
 fn decode_test_file(path: &Path) -> Result<()> {
     decode(
-        &std::fs::read(path).map_err(|e| at!(Error::from(e)))?,
+        &std::fs::read(path).expect("failed to read test fixture"),
         usize::MAX,
         false,
         false,
@@ -391,7 +391,7 @@ fn decode_test_file_sweep() {
 
 fn decode_test_file_chunks(path: &Path) -> Result<()> {
     decode(
-        &std::fs::read(path).map_err(|e| at!(Error::from(e)))?,
+        &std::fs::read(path).expect("failed to read test fixture"),
         1,
         false,
         false,
@@ -463,7 +463,7 @@ fn hash_frames(frames: &[Vec<Image<f32>>]) -> Vec<Vec<Vec<u64>>> {
 }
 
 fn compare_pipelines(path: &Path) -> Result<()> {
-    let file = std::fs::read(path).map_err(|e| at!(Error::from(e)))?;
+    let file = std::fs::read(path).expect("failed to read test fixture");
     let reference_frames = decode(&file, usize::MAX, true, false, None)?.1;
     // Hash and drop reference pixels before second decode to halve peak
     // memory. Critical for 32-bit targets where two full 4K decoded
@@ -1785,7 +1785,8 @@ fn truncated_codestream_in_complete_box() {
         "{err:?}"
     );
 
-    let options = JxlDecoderOptions::default().with_recover_partial_image(true);
+    let options =
+        JxlDecoderOptions::default().with_streaming_mode(crate::api::StreamingMode::RecoverPartial);
     let (result, mut pixels) = process_first_frame(&damaged, options);
     let mut decoder = match result.unwrap() {
         ProcessingResult::NeedsMoreInput { fallback, .. } => fallback,
@@ -2430,7 +2431,7 @@ fn decode_after_seek(
     target: VisibleFrameSeekTarget,
     chunk_size: usize,
 ) -> (JxlDecoder<states::WithImageInfo>, Vec<Image<f32>>, &[u8]) {
-    decoder.start_new_frame(target);
+    decoder.start_new_frame(target).unwrap();
     let mut input = &data[target.decode_start_file_offset as usize..];
     // No manual `skip_frame` loop: the decoder passes over
     // `visible_frames_to_skip` frames by itself.
@@ -2629,7 +2630,7 @@ fn upstream_seek_after_interrupted_seek() {
     let (_, sequential) = decode(&data, usize::MAX, false, false, None).unwrap();
     let (mut decoder, _) = decoder_with_image_info(&data);
     let target = frames[1].seek_target.unwrap();
-    decoder.start_new_frame(target);
+    decoder.start_new_frame(target).unwrap();
     // This decoder's resolved dependency can start after visible frame
     // zero. Interrupt inside the target rather than using the range
     // chosen for upstream's reference-cache implementation.
@@ -2938,7 +2939,7 @@ fn test_start_new_frame_restores_frame_counters() {
     let (mut seeked, _) = decoder_with_image_info(&data);
     let target = scanned[target_index].seek_target.unwrap();
     assert_eq!(target.visible_frames_to_skip, 0);
-    seeked.start_new_frame(target);
+    seeked.start_new_frame(target).unwrap();
     let mut input = &data[target.decode_start_file_offset as usize..];
     let ProcessingResult::Complete { result: seeked } = seeked.process(&mut input).unwrap() else {
         panic!("need more input")
@@ -3262,7 +3263,7 @@ fn seek_every_visible_frame_sweep() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let dependent_frames = AtomicUsize::new(0);
     let check = |path: &Path| -> Result<()> {
-        let data = std::fs::read(path).map_err(|e| at!(Error::from(e)))?;
+        let data = std::fs::read(path).expect("failed to read test fixture");
         let (_, sequential) = decode(&data, usize::MAX, false, false, None)?;
         let scanned = scan_frames_with_decoder(&data, usize::MAX);
         assert_eq!(
@@ -3704,9 +3705,7 @@ fn frame_header_budget_applies_to_pixel_decoding_without_changing_samples() {
         JxlDecoderOptions::default()
             .with_limits(crate::api::JxlDecoderLimits::default().with_max_frame_headers(limit))
     };
-    let error = crate::decode_with(&data, options(4))
-        .err()
-        .expect("fifth header escaped");
+    let error = crate::decode_with(&data, options(4)).expect_err("fifth header escaped");
     assert_header_budget(error.error(), 4);
     let limited = crate::decode_with(&data, options(5)).unwrap();
     let unlimited_headers = crate::decode(&data).unwrap();
@@ -3744,9 +3743,8 @@ fn test_native_stop_reasons_before_pixel_output() {
             reason,
             calls: calls.clone(),
         }));
-        let error = crate::decode_with(&data, options)
-            .err()
-            .expect("stopped native decode returned output");
+        let error =
+            crate::decode_with(&data, options).expect_err("stopped native decode returned output");
         assert!(calls.load(Ordering::SeqCst) > 0);
         assert_eq!(error.error().stop_reason(), Some(reason));
         assert_eq!(error.error().kind(), crate::error::ErrorClass::Cancelled);
@@ -3777,8 +3775,7 @@ fn coalescing_requirement_refuses_before_input_or_scan() {
         }
     }
     let error = crate::decode_with(&data, JxlDecoderOptions::default().with_coalescing(false))
-        .err()
-        .expect("one-shot decode substituted a composited image");
+        .expect_err("one-shot decode substituted a composited image");
     assert_eq!(error.error().kind(), crate::error::ErrorClass::Unsupported);
 }
 

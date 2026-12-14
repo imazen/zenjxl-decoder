@@ -75,7 +75,7 @@ pub(super) fn try_decode(
     histograms: &Histograms,
 ) -> bool {
     #[cfg(test)]
-    if tests::DISABLE.load(std::sync::atomic::Ordering::Relaxed) {
+    if tests::DISABLE.load(core::sync::atomic::Ordering::Relaxed) {
         return false;
     }
     let Some(cursor) = reader.rle_cursor(histograms, br) else {
@@ -85,7 +85,7 @@ pub(super) fn try_decode(
         return false;
     };
     #[cfg(test)]
-    tests::USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tests::USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let side = decode::<false>(
         channel,
         Side {
@@ -110,7 +110,7 @@ pub(super) fn try_decode_fused(
     br: &mut BitReader<'_>,
 ) -> bool {
     #[cfg(test)]
-    if tests::DISABLE.load(std::sync::atomic::Ordering::Relaxed) {
+    if tests::DISABLE.load(core::sync::atomic::Ordering::Relaxed) {
         return false;
     }
     let histograms = &tree.tree.histograms;
@@ -125,7 +125,7 @@ pub(super) fn try_decode_fused(
     };
     crate::profile!(modular_decode);
     #[cfg(test)]
-    tests::USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tests::USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let side = decode::<true>(
         channel,
         Side {

@@ -8,6 +8,8 @@
 
 #![allow(clippy::excessive_precision)]
 
+#[cfg(not(feature = "std"))]
+use alloc::vec;
 use jxl_simd::F32SimdVec;
 use jxl_simd::SimdDescriptor;
 
@@ -612,6 +614,7 @@ fn precise_weights(n: usize) -> &'static [f64] {
 }
 
 fn precise_vectors_dispatch<D: SimdDescriptor>(data: &mut [[f64; 4]], work: &mut [[f64; 4]]) {
+    #[allow(unused_imports)]
     use archmage::SimdToken;
     #[cfg(target_arch = "x86_64")]
     if D::F32Vec::LEN >= 8
@@ -638,7 +641,7 @@ fn precise_vectors_dispatch<D: SimdDescriptor>(data: &mut [[f64; 4]], work: &mut
 fn idct_precise_vectors<'a>(token: Token, data: &'a mut [[f64; 4]], scratch: &'a mut [[f64; 4]]) {
     let n = data.len();
     let (mut source, mut destination) = (data, scratch);
-    let sqrt2 = f64x4::splat_t(token, std::f64::consts::SQRT_2);
+    let sqrt2 = f64x4::splat_t(token, core::f64::consts::SQRT_2);
     let mut size = n;
     while size > 32 {
         let half = size / 2;
@@ -655,7 +658,7 @@ fn idct_precise_vectors<'a>(token: Token, data: &'a mut [[f64; 4]], scratch: &'a
             (f64x4::load_t(token, &destination[base + half]) * sqrt2)
                 .store(&mut destination[base + half]);
         }
-        std::mem::swap(&mut source, &mut destination);
+        core::mem::swap(&mut source, &mut destination);
         size /= 2;
     }
     for base in (0..n).step_by(32) {
@@ -674,7 +677,7 @@ fn idct_precise_vectors<'a>(token: Token, data: &'a mut [[f64; 4]], scratch: &'a
                 (even - product).store(&mut destination[base + size - i - 1]);
             }
         }
-        std::mem::swap(&mut source, &mut destination);
+        core::mem::swap(&mut source, &mut destination);
         size *= 2;
     }
 }

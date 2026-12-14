@@ -3,10 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::io::{Read, Write};
+use alloc::vec::Vec;
 use whereat::at;
-
-use byteorder::{ReadBytesExt, WriteBytesExt};
 
 use crate::error::{Error, Result};
 use crate::util::NewWithCapacity;
@@ -26,8 +24,58 @@ fn read_varint(mut read_one: impl FnMut() -> Result<u8>) -> Result<u64> {
     Ok(value)
 }
 
-pub(crate) fn read_varint_from_reader(stream: &mut impl Read) -> Result<u64> {
-    read_varint(|| stream.read_u8().map_err(|_| at!(Error::IccEndOfStream)))
+pub(crate) fn read_varint_from_slice(stream: &mut &[u8]) -> Result<u64> {
+    read_varint(|| {
+        let (&b, rest) = stream
+            .split_first()
+            .ok_or_else(|| at!(Error::IccEndOfStream))?;
+        *stream = rest;
+        Ok(b)
+    })
+}
+
+pub(super) struct SliceWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl<'a> SliceWriter<'a> {
+    pub(super) fn new(buf: &'a mut [u8], pos: usize) -> Self {
+        Self { buf, pos }
+    }
+
+    pub(super) fn position(&self) -> u64 {
+        self.pos as u64
+    }
+
+    pub(super) fn set_position(&mut self, pos: u64) {
+        self.pos = pos as usize;
+    }
+
+    pub(super) fn get_ref(&self) -> &[u8] {
+        self.buf
+    }
+
+    pub(super) fn write_all(&mut self, data: &[u8]) -> Result<()> {
+        let end = self
+            .pos
+            .checked_add(data.len())
+            .ok_or_else(|| at!(Error::InvalidIccStream))?;
+        if end > self.buf.len() {
+            return Err(at!(Error::InvalidIccStream));
+        }
+        self.buf[self.pos..end].copy_from_slice(data);
+        self.pos = end;
+        Ok(())
+    }
+
+    pub(super) fn write_u8(&mut self, b: u8) -> Result<()> {
+        self.write_all(&[b])
+    }
+
+    pub(super) fn write_u32_be(&mut self, v: u32) -> Result<()> {
+        self.write_all(&v.to_be_bytes())
+    }
 }
 
 pub(super) struct IccStream {
@@ -93,14 +141,14 @@ impl IccStream {
         read_varint(|| self.read_one())
     }
 
-    pub fn copy_bytes(&mut self, writer: &mut impl Write, len: usize) -> Result<()> {
+    pub fn copy_bytes(&mut self, writer: &mut SliceWriter<'_>, len: usize) -> Result<()> {
         if len > self.remaining_bytes() as usize {
             return Err(at!(Error::IccEndOfStream));
         }
 
         for _ in 0..len {
             let b = self.read_one()?;
-            writer.write_u8(b).map_err(|_| Error::InvalidIccStream)?;
+            writer.write_u8(b)?;
         }
 
         Ok(())

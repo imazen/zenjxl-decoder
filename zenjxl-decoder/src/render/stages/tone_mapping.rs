@@ -13,6 +13,9 @@
 //! The stage operates on linear-light RGB data.
 
 use crate::render::RenderPipelineInPlaceStage;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::util::FloatExt;
 use crate::util::fast_powf;
 
 /// Render pipeline stage that applies HDR tone mapping.
@@ -285,8 +288,8 @@ impl ToneMappingStage {
     }
 }
 
-impl std::fmt::Display for ToneMappingStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ToneMappingStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let c = self.first_channel;
         let kind = match &self.config {
             ToneMappingConfig::Pq(_) => "PQ Rec.2408",
@@ -315,7 +318,7 @@ impl RenderPipelineInPlaceStage for ToneMappingStage {
         _position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let [row_r, row_g, row_b] = row else {
             panic!(

@@ -59,15 +59,20 @@ mod tests {
             }};
         }
 
+        let mode = if parallel_streaming_batches {
+            crate::api::StreamingMode::ParallelBatches
+        } else {
+            crate::api::StreamingMode::Incremental
+        };
         #[cfg(feature = "cms")]
         let options = JxlDecoderOptions::default()
             .with_cms(Box::new(crate::api::Lcms::new()))
             .with_parallel(parallel)
-            .with_parallel_streaming_batches(parallel_streaming_batches);
+            .with_streaming_mode(mode);
         #[cfg(not(feature = "cms"))]
         let options = JxlDecoderOptions::default()
             .with_parallel(parallel)
-            .with_parallel_streaming_batches(parallel_streaming_batches);
+            .with_streaming_mode(mode);
 
         // Exercise pixel parity for both Level 5 and Level 10 fixtures.
         let mut options = options;
@@ -701,7 +706,11 @@ mod tests {
 
                 let mut inner = JxlDecoderInner::new(opts);
                 // Exercise runtime setter as well as options builder.
-                inner.set_parallel_streaming_batches(true);
+                inner.set_streaming_mode(crate::api::StreamingMode::ParallelBatches);
+                assert_eq!(
+                    inner.streaming_mode(),
+                    crate::api::StreamingMode::ParallelBatches
+                );
 
                 let pulse = CountingPulse {
                     advanced: AtomicU64::new(0),
@@ -820,13 +829,13 @@ mod tests {
             );
         }
 
-        // Verify TimedOut cancellation mid-stream under parallel_streaming_batches.
+        // Verify TimedOut cancellation mid-stream under StreamingMode::ParallelBatches.
         let bike = &fixtures[0].1;
         pool.install(|| {
             let mut inner = JxlDecoderInner::new(
                 JxlDecoderOptions::default()
                     .with_parallel(true)
-                    .with_parallel_streaming_batches(true),
+                    .with_streaming_mode(crate::api::StreamingMode::ParallelBatches),
             );
             let pulse = CountingPulse {
                 advanced: AtomicU64::new(0),
@@ -890,7 +899,7 @@ mod tests {
     ///   (`ErrorClass::Unsupported`) without consuming input.
     /// - After the first partial parallel batch completes (proven by real
     ///   group-pass progress `0 < advanced < expected_units`), calling
-    ///   `flush_pixels` or `flush_pixels_with_stop` returns
+    ///   `flush_pixels` or `flush_pixels_with_pulse` returns
     ///   `Error::ParallelStreamingFlushUnsupported` without touching the flush
     ///   buffer or mutating frame state, and continuing `process` to EOF yields
     ///   0-bit exact final pixels (both VarDCT and borderless Modular).
@@ -942,37 +951,12 @@ mod tests {
             ),
         ];
 
-        // 1. Upfront refusal when combining `parallel_streaming_batches` with
-        //    `recover_partial_image`, without consuming any input bytes.
-        {
-            let bike = &fixtures[0].1;
-            let mut inner = JxlDecoderInner::new(
-                JxlDecoderOptions::default()
-                    .with_parallel(true)
-                    .with_parallel_streaming_batches(true)
-                    .with_recover_partial_image(true),
-            );
-            let mut slice = bike.as_slice();
-            let err = inner
-                .process(&mut slice, None)
-                .expect_err("recover_partial_image + parallel_streaming_batches must fail");
-            assert!(matches!(
-                err.error(),
-                Error::ParallelStreamingFlushUnsupported
-            ));
-            assert_eq!(err.error().kind(), ErrorClass::Unsupported);
-            assert_eq!(
-                slice.len(),
-                bike.len(),
-                "upfront refusal must not consume input bytes"
-            );
-        }
-
-        // 2 & 3. After the first partial parallel batch executes:
-        //    - flush_pixels / flush_pixels_with_stop return typed refusal
-        //      without touching the flush buffer (both while enabled and after
-        //      toggling `set_parallel_streaming_batches(false)` mid-frame);
-        //    - continuing `process` to EOF yields 0-bit exact final pixels.
+        // 1 & 2. After the first partial parallel batch executes:
+        //    - flush_pixels / flush_pixels_with_pulse return typed refusal
+        //      without touching the flush buffer (both while ParallelBatches is
+        //      active and after switching mid-frame to Incremental or RecoverPartial);
+        //    - switching mid-frame to RecoverPartial refuses process() without
+        //      consuming bytes, and switching back finishes with 0-bit exact pixels.
         for (name, data) in &fixtures {
             let (w_ref, h_ref, c_ref, serial) =
                 decode_with_parallel(data, false).unwrap_or_else(|e| panic!("{name} serial: {e}"));
@@ -983,11 +967,11 @@ mod tests {
                     let mut opts = JxlDecoderOptions::default()
                         .with_cms(Box::new(crate::api::Lcms::new()))
                         .with_parallel(true)
-                        .with_parallel_streaming_batches(true);
+                        .with_streaming_mode(crate::api::StreamingMode::ParallelBatches);
                     #[cfg(not(feature = "cms"))]
                     let mut opts = JxlDecoderOptions::default()
                         .with_parallel(true)
-                        .with_parallel_streaming_batches(true);
+                        .with_streaming_mode(crate::api::StreamingMode::ParallelBatches);
                     opts.limits.max_codestream_level = crate::api::JxlCodestreamLevel::Level10;
 
                     let mut inner = JxlDecoderInner::new(opts);
@@ -1066,7 +1050,26 @@ mod tests {
                                     && done_units < expected_units
                                 {
                                     if toggle_off_mid_frame {
-                                        inner.set_parallel_streaming_batches(false);
+                                        // Mid-frame switch to RecoverPartial must refuse process()
+                                        // without consuming input bytes.
+                                        inner.set_streaming_mode(
+                                            crate::api::StreamingMode::RecoverPartial,
+                                        );
+                                        let mut probe = &data[offset..end];
+                                        let before_probe = probe.len();
+                                        let rec_err = inner
+                                            .process(&mut probe, Some(&mut bufs))
+                                            .expect_err(
+                                                "RecoverPartial mid-frame after parallel batch must refuse",
+                                            );
+                                        assert!(matches!(
+                                            rec_err.error(),
+                                            Error::ParallelStreamingFlushUnsupported
+                                        ));
+                                        assert_eq!(probe.len(), before_probe);
+                                        inner.set_streaming_mode(
+                                            crate::api::StreamingMode::Incremental,
+                                        );
                                     }
                                     let mut sentinel = vec![0xA5u8; w * h * c];
                                     let mut flush_bufs =
@@ -1080,8 +1083,8 @@ mod tests {
                                     ));
                                     assert_eq!(err.error().kind(), ErrorClass::Unsupported);
                                     let err_stop = inner
-                                        .flush_pixels_with_stop(&mut flush_bufs, &enough::Unstoppable)
-                                        .expect_err("flush_pixels_with_stop must also refuse");
+                                        .flush_pixels_with_pulse(&mut flush_bufs, &how_far::NoPulse)
+                                        .expect_err("flush_pixels_with_pulse must also refuse");
                                     assert!(matches!(
                                         err_stop.error(),
                                         Error::ParallelStreamingFlushUnsupported

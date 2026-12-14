@@ -3,7 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::collections::TryReserveError;
+use alloc::{collections::TryReserveError, string::String};
+use core::ops::Range;
 
 use thiserror::Error;
 use whereat::At;
@@ -67,7 +68,7 @@ pub enum Error {
     /// The container's last codestream box (`jxlc`, or the `jxlp` marked
     /// last) was fully read but the codestream inside it is incomplete. More
     /// input cannot help: the file is damaged. Set
-    /// [`JxlDecoderOptions::recover_partial_image`](crate::api::JxlDecoderOptions::recover_partial_image)
+    /// [`StreamingMode::RecoverPartial`](crate::api::StreamingMode::RecoverPartial)
     /// to keep the decoder and flush what was decoded instead.
     #[error("Unexpected end of codestream box: the file's codestream is incomplete")]
     UnexpectedCodestreamBoxEnd,
@@ -198,7 +199,7 @@ pub enum Error {
     #[error(
         "Spline point outside valid bounds: coordinates: {0:?}, out of bounds: {1}, bounds: {2:?}"
     )]
-    SplinesPointOutOfRange(Point, i32, std::ops::Range<i32>),
+    SplinesPointOutOfRange(Point, i32, Range<i32>),
     #[error("Spline coordinates out of bounds: {0}, limit is {1}")]
     SplinesCoordinatesLimit(isize, isize),
     #[error("Spline delta-delta is out of bounds: {0}, limit is {1}")]
@@ -273,6 +274,7 @@ pub enum Error {
     ICCOutputNoCMS,
     #[error("Non-XYB image requires CMS to convert to different output color profile")]
     NonXybOutputNoCMS,
+    #[cfg(feature = "std")]
     #[error("I/O error: {0}")]
     IOError(#[from] std::io::Error),
     #[error("Wrong buffer count: {0} buffers given, {1} buffers expected")]
@@ -345,12 +347,11 @@ pub enum Error {
     /// The requested raw layer representation is not yet qualified.
     #[error("Uncoalesced JPEG XL output requires {0}")]
     UncoalescedOutputRequirement(&'static str),
-    /// `flush_pixels` or `recover_partial_image` was requested while
-    /// `parallel_streaming_batches` is enabled (or after the current frame
-    /// already locked into batched parallel streaming).
-    #[error(
-        "Parallel streaming batches cannot be combined with flush_pixels or recover_partial_image"
-    )]
+    /// `flush_pixels` or [`StreamingMode::RecoverPartial`](crate::api::StreamingMode::RecoverPartial)
+    /// was requested while [`StreamingMode::ParallelBatches`](crate::api::StreamingMode::ParallelBatches)
+    /// is active (or after the current frame already locked into batched
+    /// parallel streaming).
+    #[error("Parallel streaming batches cannot be combined with flush_pixels or RecoverPartial")]
     ParallelStreamingFlushUnsupported,
 }
 
@@ -425,6 +426,7 @@ impl Error {
             Error::Cancelled | Error::Stopped { .. } => ErrorClass::Cancelled,
 
             // I/O reading the input.
+            #[cfg(feature = "std")]
             Error::IOError(..) => ErrorClass::Io,
 
             // The caller's output request or colour-management configuration is
@@ -495,7 +497,7 @@ pub(crate) fn check_stop(stop: &dyn enough::Stop) -> Result<()> {
 /// Result alias whose default error type carries a `whereat` source-location
 /// trace ([`At<Error>`]). Origins are created with `at!(Error::X)`; propagation
 /// via `?` preserves the trace through `whereat`'s blanket `From<E> for At<E>`.
-pub type Result<T, E = At<Error>> = std::result::Result<T, E>;
+pub type Result<T, E = At<Error>> = core::result::Result<T, E>;
 
 #[cfg(test)]
 mod tests {

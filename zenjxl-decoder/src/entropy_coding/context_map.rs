@@ -6,6 +6,8 @@
 use crate::bit_reader::BitReader;
 use crate::error::{Error, Result};
 use crate::util::TryVecExt;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use whereat::at;
 
 use crate::entropy_coding::decode::*;
@@ -19,7 +21,7 @@ fn move_to_front(v: &mut [u8], index: u8) {
 }
 
 fn inverse_move_to_front(v: &mut [u8]) {
-    let mut mtf: [u8; 256] = std::array::from_fn(|x| x as u8);
+    let mut mtf: [u8; 256] = core::array::from_fn(|x| x as u8);
     for val in v.iter_mut() {
         let index = *val;
         *val = mtf[index as usize];

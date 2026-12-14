@@ -406,7 +406,7 @@ fn try_decode_single_gradient_ans(
         _ => return false,
     };
     #[cfg(test)]
-    tests::CURSOR_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tests::CURSOR_USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     reader.finish_plain_cursor(cursor, br);
     true
 }
@@ -1227,7 +1227,7 @@ fn decode_bitset_channel(
     let bitset_scratch = scratch.bitset.get_or_insert_with(Default::default);
     let Some(bitset) = BitsetTreeView::build(&scratch.pruned_tree, bitset_scratch) else {
         // Impossible on validated trees, but preserve safe fallback.
-        let pruned = std::mem::take(&mut scratch.pruned_tree);
+        let pruned = core::mem::take(&mut scratch.pruned_tree);
         match fallback_general_tree(pruned, tree, header, &plan, width)? {
             TreeSpecialCase::NoWp(t) => {
                 return decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms);
@@ -1274,7 +1274,7 @@ fn decode_bitset_channel(
     };
 
     #[cfg(test)]
-    let allow_cursor = !tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed);
+    let allow_cursor = !tests::DISABLE_CURSOR.load(core::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
     let allow_cursor = true;
 
@@ -1373,8 +1373,8 @@ pub(super) fn try_decode_fused_prefix(
     br: &mut BitReader<'_>,
 ) -> bool {
     #[cfg(test)]
-    if tests::DISABLE_FUSED.load(std::sync::atomic::Ordering::Relaxed)
-        || tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed)
+    if tests::DISABLE_FUSED.load(core::sync::atomic::Ordering::Relaxed)
+        || tests::DISABLE_CURSOR.load(core::sync::atomic::Ordering::Relaxed)
     {
         return false;
     }
@@ -1392,7 +1392,7 @@ pub(super) fn try_decode_fused_prefix(
     };
     crate::profile!(modular_decode);
     #[cfg(test)]
-    tests::FUSED_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tests::FUSED_USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let fused = FusedPrefixSource {
         source: CursorSource { cursor, reader, br },
         lut,
@@ -1434,13 +1434,13 @@ fn decode_modular_channel_impl<D: ModularChannelDecoder>(
 ) -> Result<()> {
     #[cfg(test)]
     let use_cursor =
-        D::USE_CURSOR && !tests::DISABLE_CURSOR.load(std::sync::atomic::Ordering::Relaxed);
+        D::USE_CURSOR && !tests::DISABLE_CURSOR.load(core::sync::atomic::Ordering::Relaxed);
     #[cfg(not(test))]
     let use_cursor = D::USE_CURSOR;
     match reader.plain_cursor(br).filter(|_| use_cursor) {
         Some(cursor) => {
             #[cfg(test)]
-            tests::CURSOR_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tests::CURSOR_USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             let src = channel_loop(
                 buffers,
                 chan,
@@ -1604,21 +1604,21 @@ fn decode_modular_channel_inner(
         }
         TreeSpecialCase::WpOnlyConfig420(t) => {
             #[cfg(test)]
-            if tests::DISABLE_WP_ROWS.load(std::sync::atomic::Ordering::Relaxed) {
+            if tests::DISABLE_WP_ROWS.load(core::sync::atomic::Ordering::Relaxed) {
                 return decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms);
             }
             #[cfg(test)]
-            tests::WP_ROWS_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tests::WP_ROWS_USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             t.decode_channel(buffers[chan], reader, br, &tree.histograms, scratch);
             Ok(())
         }
         TreeSpecialCase::WpOnly(t) => {
             #[cfg(test)]
-            if tests::DISABLE_WP_ROWS.load(std::sync::atomic::Ordering::Relaxed) {
+            if tests::DISABLE_WP_ROWS.load(core::sync::atomic::Ordering::Relaxed) {
                 return decode_modular_channel_impl(buffers, chan, t, reader, br, &tree.histograms);
             }
             #[cfg(test)]
-            tests::WP_ROWS_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tests::WP_ROWS_USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             t.decode_channel(buffers[chan], reader, br, &tree.histograms, scratch);
             Ok(())
         }

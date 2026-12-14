@@ -23,11 +23,7 @@ fn check_required_x_y() {
 #[test]
 fn check_dequant_matrix_correctness() -> Result<()> {
     // All library tables
-    let matrices = DequantMatrices {
-        tables: [const { None }; QuantTable::CARDINALITY],
-        #[cfg(feature = "jpeg")]
-        raw_qtable: None,
-    };
+    let matrices = DequantMatrices::default_library();
 
     // Golden data produced by libjxl.
     let target_table = [

@@ -22,8 +22,8 @@ impl ConvolveNoiseStage {
     }
 }
 
-impl std::fmt::Display for ConvolveNoiseStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvolveNoiseStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "convolve noise for channel {}", self.channel,)
     }
 }
@@ -95,7 +95,7 @@ impl RenderPipelineInOutStage for ConvolveNoiseStage {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<f32>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = &input_rows[0];
         convolve_noise_simd_dispatch(input, output_rows[0][0], xsize);
@@ -124,8 +124,8 @@ impl AddNoiseStage {
     }
 }
 
-impl std::fmt::Display for AddNoiseStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AddNoiseStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "add noise for channels [{},{},{}]",
@@ -148,7 +148,7 @@ impl RenderPipelineInPlaceStage for AddNoiseStage {
         _position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let norm_const = 0.22f32;
         let k_rg_corr = 0.9921875f32;

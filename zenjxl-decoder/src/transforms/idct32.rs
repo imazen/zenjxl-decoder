@@ -8,6 +8,8 @@
 #![allow(clippy::erasing_op)]
 #![allow(clippy::identity_op)]
 use super::*;
+#[cfg(not(feature = "std"))]
+use crate::util::FloatExt;
 use jxl_simd::{F32SimdVec, SimdDescriptor};
 
 #[allow(clippy::too_many_arguments)]
@@ -84,7 +86,7 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v32 = v0 + v16;
     let mut v33 = v0 - v16;
     let mut v34 = v8 + v24;
-    let mut v35 = v8 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v35 = v8 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v36 = v35 + v34;
     let mut v37 = v35 - v34;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -96,11 +98,11 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v42 = v4 + v12;
     let mut v43 = v12 + v20;
     let mut v44 = v20 + v28;
-    let mut v45 = v4 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v45 = v4 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v46 = v45 + v43;
     let mut v47 = v45 - v43;
     let mut v48 = v42 + v44;
-    let mut v49 = v42 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v49 = v42 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v50 = v49 + v48;
     let mut v51 = v49 - v48;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -128,11 +130,11 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v68 = v18 + v22;
     let mut v69 = v22 + v26;
     let mut v70 = v26 + v30;
-    let mut v71 = v2 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v71 = v2 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v72 = v71 + v67;
     let mut v73 = v71 - v67;
     let mut v74 = v65 + v69;
-    let mut v75 = v65 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v75 = v65 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v76 = v75 + v74;
     let mut v77 = v75 - v74;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -144,11 +146,11 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v82 = v64 + v66;
     let mut v83 = v66 + v68;
     let mut v84 = v68 + v70;
-    let mut v85 = v64 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v85 = v64 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v86 = v85 + v83;
     let mut v87 = v85 - v83;
     let mut v88 = v82 + v84;
-    let mut v89 = v82 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v89 = v82 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v90 = v89 + v88;
     let mut v91 = v89 - v88;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -208,11 +210,11 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v132 = v25 + v27;
     let mut v133 = v27 + v29;
     let mut v134 = v29 + v31;
-    let mut v135 = v1 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v135 = v1 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v136 = v135 + v127;
     let mut v137 = v135 - v127;
     let mut v138 = v123 + v131;
-    let mut v139 = v123 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v139 = v123 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v140 = v139 + v138;
     let mut v141 = v139 - v138;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -224,11 +226,11 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v146 = v121 + v125;
     let mut v147 = v125 + v129;
     let mut v148 = v129 + v133;
-    let mut v149 = v121 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v149 = v121 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v150 = v149 + v147;
     let mut v151 = v149 - v147;
     let mut v152 = v146 + v148;
-    let mut v153 = v146 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v153 = v146 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v154 = v153 + v152;
     let mut v155 = v153 - v152;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -256,11 +258,11 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v172 = v128 + v130;
     let mut v173 = v130 + v132;
     let mut v174 = v132 + v134;
-    let mut v175 = v120 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v175 = v120 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v176 = v175 + v171;
     let mut v177 = v175 - v171;
     let mut v178 = v169 + v173;
-    let mut v179 = v169 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v179 = v169 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v180 = v179 + v178;
     let mut v181 = v179 - v178;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -272,11 +274,11 @@ pub(super) fn idct_32<D: SimdDescriptor>(
     let mut v186 = v168 + v170;
     let mut v187 = v170 + v172;
     let mut v188 = v172 + v174;
-    let mut v189 = v168 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v189 = v168 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v190 = v189 + v187;
     let mut v191 = v189 - v187;
     let mut v192 = v186 + v188;
-    let mut v193 = v186 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v193 = v186 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v194 = v193 + v192;
     let mut v195 = v193 - v192;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);

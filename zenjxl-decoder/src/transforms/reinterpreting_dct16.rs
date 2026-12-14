@@ -71,7 +71,7 @@ pub(super) fn reinterpreting_dct_16<D: SimdDescriptor>(
     let v35 = v33 * mul;
     let v36 = v34 + v35;
     let v37 = v34 - v35;
-    let v38 = v36.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v37);
+    let v38 = v36.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v37);
     let v39 = v16 - v23;
     let v40 = v17 - v22;
     let v41 = v18 - v21;
@@ -96,8 +96,8 @@ pub(super) fn reinterpreting_dct_16<D: SimdDescriptor>(
     let v54 = v52 * mul;
     let v55 = v53 + v54;
     let v56 = v53 - v54;
-    let v57 = v55.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v56);
-    let v58 = v49.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v57);
+    let v57 = v55.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v56);
+    let v58 = v49.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v57);
     let v59 = v57 + v50;
     let v60 = v50 + v56;
     let v61 = v0 - v15;
@@ -140,7 +140,7 @@ pub(super) fn reinterpreting_dct_16<D: SimdDescriptor>(
     let v88 = v86 * mul;
     let v89 = v87 + v88;
     let v90 = v87 - v88;
-    let v91 = v89.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v90);
+    let v91 = v89.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v90);
     let v92 = v69 - v76;
     let v93 = v70 - v75;
     let v94 = v71 - v74;
@@ -165,11 +165,11 @@ pub(super) fn reinterpreting_dct_16<D: SimdDescriptor>(
     let v107 = v105 * mul;
     let v108 = v106 + v107;
     let v109 = v106 - v107;
-    let v110 = v108.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v109);
-    let v111 = v102.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v110);
+    let v110 = v108.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v109);
+    let v111 = v102.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v110);
     let v112 = v110 + v103;
     let v113 = v103 + v109;
-    let v114 = v83.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v111);
+    let v114 = v83.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v111);
     let v115 = v111 + v91;
     let v116 = v91 + v112;
     let v117 = v112 + v84;

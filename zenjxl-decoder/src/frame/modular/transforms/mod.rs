@@ -3,8 +3,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::Ordering;
 
 pub(super) use apply::TransformStep;
 pub use apply::TransformStepChunk;

@@ -26,8 +26,7 @@ fn fnv1a64(data: &[u8]) -> u64 {
 const DATA: &[u8] = include_bytes!("testdata/jxlrs-865/issue865_large_toc.jxl");
 
 fn decode_hash(parallel: bool) -> u64 {
-    let mut options = zenjxl_decoder::api::JxlDecoderOptions::default();
-    options.parallel = parallel;
+    let options = zenjxl_decoder::api::JxlDecoderOptions::default().with_parallel(parallel);
     let image = zenjxl_decoder::decode_with(DATA, options).expect("decode");
     assert_eq!((image.width, image.height), (5249, 5377));
     fnv1a64(&image.data)

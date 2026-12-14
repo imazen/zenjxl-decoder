@@ -3,21 +3,24 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::any::Any;
-use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(feature = "std"))]
+use alloc::format;
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use core::any::Any;
 
 use whereat::at;
 
 use crate::api::{JxlCms, JxlCmsTransformer, JxlColorProfile};
 use crate::error::{Error, Result};
 use crate::render::RenderPipelineInPlaceStage;
+use crate::util::sync::Lock;
 
 use crate::render::simd_utils::{
     deinterleave_2_dispatch, deinterleave_3_dispatch, deinterleave_4_dispatch,
     interleave_2_dispatch, interleave_3_dispatch, interleave_4_dispatch,
 };
 
-type TransformerPool = Arc<Mutex<Vec<Box<dyn JxlCmsTransformer + Send + Sync>>>>;
+type TransformerPool = Arc<Lock<Vec<Box<dyn JxlCmsTransformer + Send + Sync>>>>;
 
 /// Per-render-context state for the CMS transform.
 ///
@@ -59,10 +62,7 @@ impl Drop for CmsLocalState {
         if let Some(t) = self.transformer.take() {
             // A poisoned lock only means another context panicked while
             // returning its transformer; the Vec itself is still valid.
-            self.pool
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(t);
+            self.pool.lock().push(t);
         }
     }
 }
@@ -178,7 +178,7 @@ impl CmsStage {
         // Pad buffer to SIMD alignment (max vector length is 16)
         let padded_pixels = max_pixels.next_multiple_of(16);
         Self {
-            transformer_pool: Arc::new(Mutex::new(transformers)),
+            transformer_pool: Arc::new(Lock::new(transformers)),
             in_channels,
             out_channels,
             black_channel,
@@ -192,8 +192,8 @@ impl CmsStage {
     }
 }
 
-impl std::fmt::Display for CmsStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for CmsStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if let Some(k) = self.black_channel {
             write!(
                 f,
@@ -219,11 +219,7 @@ impl RenderPipelineInPlaceStage for CmsStage {
     }
 
     fn init_local_state(&self, _thread_index: usize) -> Result<Option<Box<dyn Any + Send>>> {
-        let transformer = self
-            .transformer_pool
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
+        let transformer = self.transformer_pool.lock().pop();
         let Some(transformer) = transformer else {
             // More render contexts alive than transformers were created for
             // (the pool is sized from the thread count at pipeline-build time).

@@ -7,6 +7,8 @@
 #![allow(clippy::erasing_op)]
 #![allow(clippy::identity_op)]
 use super::*;
+#[cfg(not(feature = "std"))]
+use crate::util::FloatExt;
 use jxl_simd::{F32SimdVec, SimdDescriptor};
 
 #[allow(clippy::excessive_precision)]
@@ -21,7 +23,7 @@ pub(super) fn idct_4<D: SimdDescriptor>(
     let mut v4 = v0 + v2;
     let mut v5 = v0 - v2;
     let mut v6 = v1 + v3;
-    let mut v7 = v1 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v7 = v1 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v8 = v7 + v6;
     let mut v9 = v7 - v6;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);

@@ -3,8 +3,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::any::Any;
-use std::fmt::Display;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
+use core::any::Any;
+use core::fmt::Display;
 
 use crate::error::Result;
 use crate::image::{DataTypeTag, ImageDataType};
@@ -88,7 +90,7 @@ impl<Buffer: 'static> Stage<Buffer> {
 }
 
 impl<Buffer> Display for Stage<Buffer> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Stage::InOut(s) => write!(f, "{}", s),
             Stage::InPlace(s) => write!(f, "{}", s),

@@ -4,6 +4,8 @@
 // license that can be found in the LICENSE file.
 
 use crate::{api::JxlOutputBuffer, headers::Orientation, image::Rect, util::ShiftRightCeil};
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 
 // Information for splitting the output buffers.
 #[derive(Debug)]

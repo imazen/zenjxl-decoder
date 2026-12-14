@@ -202,7 +202,6 @@ pub use inner::*;
 /// Macro to create a profile guard for a specific counter.
 /// When profiling is disabled, this is a no-op.
 #[cfg(feature = "profiling")]
-#[macro_export]
 macro_rules! profile {
     (dequant_transform) => {
         let _guard = $crate::util::ProfileGuard::new(
@@ -243,7 +242,8 @@ macro_rules! profile {
 }
 
 #[cfg(not(feature = "profiling"))]
-#[macro_export]
 macro_rules! profile {
     ($name:ident) => {};
 }
+
+pub(crate) use profile;

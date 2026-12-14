@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::ops::Range;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use core::ops::Range;
 use whereat::at;
 
 use crate::{
@@ -738,14 +740,14 @@ pub fn specialize_tree(
         // Same tree shape with other uint configs (e.g. per-cluster
         // optimised configs from jxl-encoder `--faster-decoding`).
         #[cfg(test)]
-        let enabled = !tests::DISABLE_GRADIENT_LOOKUP.load(std::sync::atomic::Ordering::Relaxed);
+        let enabled = !tests::DISABLE_GRADIENT_LOOKUP.load(core::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
         let enabled = true;
         if enabled
             && let Some(gl) = make_gradient_lut::<false>(&scratch.pruned_tree, &tree.histograms)
         {
             #[cfg(test)]
-            tests::GRADIENT_LOOKUP_USES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tests::GRADIENT_LOOKUP_USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             return Ok(TreeSpecialCase::GradientLookup(gl));
         }
     }
@@ -795,7 +797,7 @@ pub fn specialize_tree(
         }
     }
 
-    let pruned_tree = std::mem::take(&mut scratch.pruned_tree);
+    let pruned_tree = core::mem::take(&mut scratch.pruned_tree);
     if !uses_wp {
         return Ok(if config_420 {
             TreeSpecialCase::NoWp420(NoWpTree::new(

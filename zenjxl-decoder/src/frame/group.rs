@@ -6,7 +6,11 @@
 // The simd_function! macro generates dispatch wrappers that inherit all params.
 
 use crate::entropy_coding::decode::unpack_signed;
-use num_traits::Float;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::util::FloatExt;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use whereat::at;
 
 use crate::transforms::{transform::*, transform_map::*};
@@ -608,8 +612,8 @@ pub fn decode_vardct_group(
 ) -> Result<()> {
     crate::profile!(entropy_decode);
     let hf_bits = codestream_level.hf_coefficient_bits();
-    let x_dm_multiplier = (1.0 / (1.25)).powf(frame_header.x_qm_scale as f32 - 2.0);
-    let b_dm_multiplier = (1.0 / (1.25)).powf(frame_header.b_qm_scale as f32 - 2.0);
+    let x_dm_multiplier = (1.0f32 / 1.25).powf(frame_header.x_qm_scale as f32 - 2.0);
+    let b_dm_multiplier = (1.0f32 / 1.25).powf(frame_header.b_qm_scale as f32 - 2.0);
 
     let block_group_rect = frame_header.block_group_rect(group);
     debug!(?block_group_rect);
@@ -1012,7 +1016,7 @@ pub fn decode_vardct_group(
         pass, br, reader, ..
     } in pass_info.iter_mut()
     {
-        std::mem::take(reader)
+        core::mem::take(reader)
             .unwrap()
             .check_final_state(&hf_global.passes[*pass].histograms, br)?;
     }

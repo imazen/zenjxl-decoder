@@ -137,25 +137,25 @@ pub fn do_rct_step(buffers: &mut [&mut ModularChannel], op: RctOp, perm: RctPerm
         RctPermutation::Rgb => {}
         RctPermutation::Gbr => {
             // out[1, 2, 0] = in[0, 1, 2]
-            std::mem::swap(&mut g.data, &mut b.data); // [1, 0, 2]
-            std::mem::swap(&mut r.data, &mut g.data);
+            core::mem::swap(&mut g.data, &mut b.data); // [1, 0, 2]
+            core::mem::swap(&mut r.data, &mut g.data);
         }
         RctPermutation::Brg => {
             // out[2, 0, 1] = in[0, 1, 2]
-            std::mem::swap(&mut r.data, &mut b.data); // [1, 0, 2]
-            std::mem::swap(&mut r.data, &mut g.data);
+            core::mem::swap(&mut r.data, &mut b.data); // [1, 0, 2]
+            core::mem::swap(&mut r.data, &mut g.data);
         }
         RctPermutation::Rbg => {
             // out[0, 2, 1] = in[0, 1, 2]
-            std::mem::swap(&mut b.data, &mut g.data);
+            core::mem::swap(&mut b.data, &mut g.data);
         }
         RctPermutation::Grb => {
             // out[1, 0, 2] = in[0, 1, 2]
-            std::mem::swap(&mut r.data, &mut g.data);
+            core::mem::swap(&mut r.data, &mut g.data);
         }
         RctPermutation::Bgr => {
             // out[2, 1, 0] = in[0, 1, 2]
-            std::mem::swap(&mut r.data, &mut b.data);
+            core::mem::swap(&mut r.data, &mut b.data);
         }
     }
 }

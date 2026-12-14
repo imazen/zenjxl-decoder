@@ -13,13 +13,12 @@ use zenjxl_decoder::api::{JxlDecoderLimits, JxlDecoderOptions};
 const CODESTREAM: &[u8] = include_bytes!("../../zenjxl-decoder/resources/test/3x3_srgb_lossy.jxl");
 
 fn options() -> JxlDecoderOptions {
-    let mut limits = JxlDecoderLimits::restrictive();
-    limits.max_pixels = Some(1_000_000);
-    limits.max_memory_bytes = Some(32 * 1024 * 1024);
-    let mut options = JxlDecoderOptions::default();
-    options.limits = limits;
-    options.parallel = false;
-    options
+    let limits = JxlDecoderLimits::restrictive()
+        .with_max_pixels(1_000_000)
+        .with_max_memory_bytes(32 * 1024 * 1024);
+    JxlDecoderOptions::default()
+        .with_limits(limits)
+        .with_parallel(false)
 }
 
 fn push_box(out: &mut Vec<u8>, ty: &[u8; 4], payload: &[u8]) {

@@ -35,9 +35,12 @@ fn fixture(name: &str) -> PathBuf {
 
 fn decode(name: &str, bits: usize) -> DecodeOutput {
     let data = std::fs::read(fixture(name)).unwrap();
-    let mut options = JxlDecoderOptions::default();
-    options.limits.max_codestream_level = JxlCodestreamLevel::Level10;
-    options.cms = Some(Box::new(Lcms2Cms));
+    let options = JxlDecoderOptions::default()
+        .with_limits(
+            jxl::api::JxlDecoderLimits::default()
+                .with_max_codestream_level(JxlCodestreamLevel::Level10),
+        )
+        .with_cms(Box::new(Lcms2Cms));
     let (output, _) = decode_frames(
         &mut data.as_slice(),
         options,

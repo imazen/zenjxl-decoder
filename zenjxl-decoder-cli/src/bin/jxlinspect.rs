@@ -5,7 +5,7 @@
 
 use clap::{Arg, Command};
 use color_eyre::eyre::{Result, eyre};
-use jxl::api::{ExtraChannel, Image, Rect};
+use jxl::api::{ExtraChannel, Rect, low_level::Image};
 use jxl::api::{
     JxlBitDepth, JxlColorEncoding, JxlColorProfile, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer,
     ProcessingResult,

@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+use core::fmt::Debug;
 use whereat::at;
 
 use crate::{
@@ -269,7 +271,7 @@ impl<const S: usize> DistinctRowsIndexes for [usize; S] {
         }
 
         // Compute byte ranges for each row
-        let ranges: [std::ops::Range<usize>; S] = std::array::from_fn(|i| {
+        let ranges: [core::ops::Range<usize>; S] = core::array::from_fn(|i| {
             let start = image.offset + self[i] * image.bytes_between_rows;
             start..start + image.bytes_per_row
         });
@@ -290,11 +292,11 @@ impl<const S: usize> DistinctRowsIndexes for [usize; S] {
 /// Safely extract multiple non-overlapping mutable slices from a single slice.
 fn get_distinct_slices<const S: usize>(
     data: &mut [u8],
-    ranges: [std::ops::Range<usize>; S],
+    ranges: [core::ops::Range<usize>; S],
 ) -> [&mut [u8]; S] {
     // Create index-range pairs sorted by start position
-    let mut indexed: [(usize, std::ops::Range<usize>); S] =
-        std::array::from_fn(|i| (i, ranges[i].clone()));
+    let mut indexed: [(usize, core::ops::Range<usize>); S] =
+        core::array::from_fn(|i| (i, ranges[i].clone()));
     // Sort by range start (simple insertion sort for small S)
     for i in 1..S {
         let mut j = i;
@@ -316,7 +318,7 @@ fn get_distinct_slices<const S: usize>(
     // placing each directly at its original index. `S` is a const generic, so
     // this scratch lives on the stack — no per-call heap allocation, and no
     // sort-back is needed because we index by `orig_idx` as we go.
-    let mut out: [Option<&mut [u8]>; S] = std::array::from_fn(|_| None);
+    let mut out: [Option<&mut [u8]>; S] = core::array::from_fn(|_| None);
     let mut remaining = data;
     let mut consumed = 0usize;
     for item in indexed.iter() {

@@ -3,6 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
+#[cfg(feature = "std")]
 use std::sync::OnceLock;
 
 use crate::{
@@ -44,10 +47,39 @@ struct ImplicitPalette {
     large_cube: [[i32; LARGE_CUBE_ENTRIES]; RGB_CHANNELS],
 }
 
+enum PaletteRef {
+    #[cfg(feature = "std")]
+    Static(&'static ImplicitPalette),
+    #[cfg(not(feature = "std"))]
+    Owned(Box<ImplicitPalette>),
+}
+
+impl core::ops::Deref for PaletteRef {
+    type Target = ImplicitPalette;
+    #[inline(always)]
+    fn deref(&self) -> &ImplicitPalette {
+        match self {
+            #[cfg(feature = "std")]
+            Self::Static(p) => p,
+            #[cfg(not(feature = "std"))]
+            Self::Owned(p) => p,
+        }
+    }
+}
+
 impl ImplicitPalette {
-    fn for_bit_depth(bit_depth: usize) -> &'static Self {
-        static CACHE: [OnceLock<Box<ImplicitPalette>>; 25] = [const { OnceLock::new() }; 25];
-        CACHE[bit_depth.min(24)].get_or_init(|| Self::build(bit_depth.min(24)))
+    fn for_bit_depth(bit_depth: usize) -> PaletteRef {
+        #[cfg(feature = "std")]
+        {
+            static CACHE: [OnceLock<Box<ImplicitPalette>>; 25] = [const { OnceLock::new() }; 25];
+            PaletteRef::Static(
+                CACHE[bit_depth.min(24)].get_or_init(|| Self::build(bit_depth.min(24))),
+            )
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            PaletteRef::Owned(Self::build(bit_depth.min(24)))
+        }
     }
 
     fn build(bit_depth: usize) -> Box<Self> {
@@ -233,7 +265,8 @@ pub fn do_palette_step_general(
     let (w, h) = buf_in.data.size();
     let palette = &buf_pal.data;
     let bit_depth = buf_in.bit_depth.bits_per_sample().min(24) as usize;
-    let implicit = ImplicitPalette::for_bit_depth(bit_depth);
+    let implicit_ref = ImplicitPalette::for_bit_depth(bit_depth);
+    let implicit: &ImplicitPalette = &implicit_ref;
     let palette_size = num_colors + num_deltas;
 
     if w == 0 {
@@ -298,7 +331,7 @@ pub fn do_palette_step_general(
                 let idx = buf_in.data.row(y);
 
                 // Pre-fetch completed top rows (avoids per-pixel .row() calls)
-                std::mem::swap(&mut row_prev2_buf, &mut row_prev_buf);
+                core::mem::swap(&mut row_prev2_buf, &mut row_prev_buf);
                 if y > 0 {
                     row_prev_buf.clear();
                     row_prev_buf.extend_from_slice(out.data.row(y - 1));
@@ -356,7 +389,7 @@ pub fn do_palette_step_general(
                 let idx = buf_in.data.row(y);
 
                 // Pre-fetch completed top rows (avoids per-pixel .row() calls)
-                std::mem::swap(&mut row_prev2_buf, &mut row_prev_buf);
+                core::mem::swap(&mut row_prev2_buf, &mut row_prev_buf);
                 if y > 0 {
                     row_prev_buf.clear();
                     row_prev_buf.extend_from_slice(out.data.row(y - 1));
@@ -588,7 +621,7 @@ fn palette_one_group_channel(
 
         // Copy completed top rows — these don't change during the x-loop.
         // row_prev2 = previous row_prev (rotate), row_prev = row just completed.
-        std::mem::swap(&mut row_prev2_buf, &mut row_prev_buf);
+        core::mem::swap(&mut row_prev2_buf, &mut row_prev_buf);
         if y > 0 {
             row_prev_buf.clear();
             row_prev_buf.extend_from_slice(buf_out[out_idx].data.row(y - 1));
@@ -768,7 +801,7 @@ fn palette_group_row_channel(
                 let rect_width = buf_out[out_idx].data.size().0;
 
                 // Pre-fetch completed top rows for THIS grid block
-                std::mem::swap(&mut row_prev2_bufs[grid_x], &mut row_prev_bufs[grid_x]);
+                core::mem::swap(&mut row_prev2_bufs[grid_x], &mut row_prev_bufs[grid_x]);
                 if y > 0 {
                     row_prev_bufs[grid_x].clear();
                     row_prev_bufs[grid_x].extend_from_slice(buf_out[out_idx].data.row(y - 1));
@@ -851,7 +884,7 @@ fn palette_group_row_channel(
                 let rect_width = buf_out[out_idx].data.size().0;
 
                 // Pre-fetch completed top rows for THIS grid block
-                std::mem::swap(&mut row_prev2_bufs[grid_x], &mut row_prev_bufs[grid_x]);
+                core::mem::swap(&mut row_prev2_bufs[grid_x], &mut row_prev_bufs[grid_x]);
                 if y > 0 {
                     row_prev_bufs[grid_x].clear();
                     row_prev_bufs[grid_x].extend_from_slice(buf_out[out_idx].data.row(y - 1));

@@ -12,6 +12,8 @@ use crate::frame::{DecoderState, Frame, LfGlobalState};
 use crate::headers::frame_header::{Encoding, FrameHeader, FrameType};
 use crate::headers::{Orientation, color_encoding::ColorSpace, extra_channels::ExtraChannel};
 use crate::render::{RenderPipeline, RenderPipelineBuilder, stages::*};
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, string::ToString, vec};
 use whereat::at;
 
 impl Frame {
@@ -175,7 +177,7 @@ impl Frame {
         .with_memory_tracker(decoder_state.memory_tracker.clone())
         .with_group_scratch_buffers_limit(scratch_limit);
 
-        let num_api_buffers = std::iter::once(&pixel_format.color_data_format)
+        let num_api_buffers = core::iter::once(&pixel_format.color_data_format)
             .chain(pixel_format.extra_channel_format.iter())
             .filter(|x| x.is_some())
             .count();
@@ -338,7 +340,7 @@ impl Frame {
         // Calculate the actual number of API-provided buffers based on pixel_format.
         // This is the number of buffers the caller provides, NOT the theoretical max.
         // When extra_channel_format[i] is None, that channel doesn't get a buffer.
-        let num_api_buffers = std::iter::once(&pixel_format.color_data_format)
+        let num_api_buffers = core::iter::once(&pixel_format.color_data_format)
             .chain(pixel_format.extra_channel_format.iter())
             .filter(|x| x.is_some())
             .count();

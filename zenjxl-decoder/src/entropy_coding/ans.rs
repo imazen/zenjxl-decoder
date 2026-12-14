@@ -7,6 +7,8 @@
 
 use crate::bit_reader::{BitReader, FastBits};
 use crate::error::{Error, Result};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use whereat::at;
 
 const LOG_SUM_PROBS: usize = 12;
@@ -215,12 +217,12 @@ impl AnsHistogram {
                 alias_cutoff: d,
             };
             match d.cmp(&bucket_size) {
-                std::cmp::Ordering::Less => {
+                core::cmp::Ordering::Less => {
                     underfull[under_len] = i as u8;
                     under_len += 1;
                 }
-                std::cmp::Ordering::Equal => {}
-                std::cmp::Ordering::Greater => {
+                core::cmp::Ordering::Equal => {}
+                core::cmp::Ordering::Greater => {
                     overfull[over_len] = i as u8;
                     over_len += 1;
                 }
@@ -236,12 +238,12 @@ impl AnsHistogram {
             working[u].alias_symbol = o as u16;
             working[u].alias_offset = working[o].alias_cutoff;
             match working[o].alias_cutoff.cmp(&bucket_size) {
-                std::cmp::Ordering::Less => {
+                core::cmp::Ordering::Less => {
                     underfull[under_len] = o as u8;
                     under_len += 1;
                 }
-                std::cmp::Ordering::Equal => {}
-                std::cmp::Ordering::Greater => {
+                core::cmp::Ordering::Equal => {}
+                core::cmp::Ordering::Greater => {
                     overfull[over_len] = o as u8;
                     over_len += 1;
                 }

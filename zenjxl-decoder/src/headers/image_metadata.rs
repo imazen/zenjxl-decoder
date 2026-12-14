@@ -9,6 +9,8 @@ use crate::{
     headers::{bit_depth::*, color_encoding::*, encodings::*, extra_channels::*, size::*},
     image::Rect,
 };
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use jxl_macros::UnconditionalCoder;
 use num_derive::FromPrimitive;
 

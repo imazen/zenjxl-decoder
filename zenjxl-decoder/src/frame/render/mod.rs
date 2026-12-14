@@ -17,6 +17,8 @@ use crate::image::{Image, Rect};
 use crate::render::SimpleRenderPipeline;
 use crate::render::buffer_splitter::BufferSplitter;
 use crate::render::{LowMemoryRenderPipeline, RenderPipeline};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 
 mod build;
 #[cfg(feature = "threads")]
@@ -109,10 +111,10 @@ impl Frame {
 
         // Temporarily remove the reference/lf frames to be saved; we will move them back once
         // rendering is done.
-        let mut reference_frame_data = std::mem::take(&mut self.reference_frame_data);
-        let mut lf_frame_data = std::mem::take(&mut self.lf_frame_data);
+        let mut reference_frame_data = core::mem::take(&mut self.reference_frame_data);
+        let mut lf_frame_data = core::mem::take(&mut self.lf_frame_data);
         #[cfg(test)]
-        let mut raw_layer_data = std::mem::take(&mut self.raw_layer_data);
+        let mut raw_layer_data = core::mem::take(&mut self.raw_layer_data);
 
         if let Some(ref_images) = &mut reference_frame_data {
             buffers.extend(ref_images.iter_mut().map(|img| {
@@ -151,7 +153,10 @@ impl Frame {
             }));
         }
 
+        #[cfg(feature = "std")]
         let frame_timing = std::env::var("JXL_PHASE_TIMING").is_ok();
+        #[cfg(not(feature = "std"))]
+        let frame_timing = false;
         let frame_start = crate::util::clock::Instant::now();
 
         pipeline!(self, p, p.check_buffer_sizes(&mut buffers[..])?);
@@ -423,8 +428,8 @@ impl Frame {
             // STEP 5: re-render VarDCT/noise data in rendered groups for which it was
             // not rendered, or re-send to pipeline modular channels that were not
             // updated in those groups.
-            let step5_groups: std::collections::BTreeSet<usize> =
-                std::mem::take(&mut self.groups_to_flush);
+            let step5_groups: alloc::collections::BTreeSet<usize> =
+                core::mem::take(&mut self.groups_to_flush);
 
             for g in step5_groups {
                 crate::error::check_stop(stop)?;
@@ -477,6 +482,7 @@ impl Frame {
             self.raw_layer_data = raw_layer_data;
         }
 
+        #[cfg(feature = "std")]
         if frame_timing {
             let total = frame_start.elapsed();
             let teardown = total.saturating_sub(frame_setup_dur + hf_dur + flush_dur);
@@ -491,6 +497,14 @@ impl Frame {
                 total.as_secs_f64() * 1000.0,
             );
         }
+        #[cfg(not(feature = "std"))]
+        let _ = (
+            frame_timing,
+            frame_start,
+            frame_setup_dur,
+            hf_dur,
+            flush_dur,
+        );
 
         if self.header.frame_type == FrameType::LFFrame && self.header.lf_level == 1 {
             if do_flush && let Some(buffers) = api_buffers {
@@ -538,7 +552,7 @@ impl Frame {
                 cms,
                 input_profile,
                 output_profile,
-            )? as Box<dyn std::any::Any>
+            )? as Box<dyn core::any::Any>
         } else {
             Self::build_render_pipeline::<LowMemoryRenderPipeline>(
                 &self.decoder_state,
@@ -549,7 +563,7 @@ impl Frame {
                 cms,
                 input_profile,
                 output_profile,
-            )? as Box<dyn std::any::Any>
+            )? as Box<dyn core::any::Any>
         };
         #[cfg(not(test))]
         let render_pipeline = Self::build_render_pipeline::<LowMemoryRenderPipeline>(

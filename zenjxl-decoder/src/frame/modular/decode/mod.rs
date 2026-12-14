@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::collections::VecDeque;
+use alloc::collections::VecDeque;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
 
 use crate::{
     frame::modular::{
@@ -37,8 +39,8 @@ pub struct ModularScratch {
     pub(crate) property_buffer: Vec<i32>,
 }
 
-impl std::fmt::Debug for ModularScratch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for ModularScratch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ModularScratch")
             .field("lz77_cap", &self.lz77_window.capacity())
             .field("has_bitset", &self.bitset.is_some())

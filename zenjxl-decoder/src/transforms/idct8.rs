@@ -8,6 +8,8 @@
 #![allow(clippy::erasing_op)]
 #![allow(clippy::identity_op)]
 use super::*;
+#[cfg(not(feature = "std"))]
+use crate::util::FloatExt;
 use jxl_simd::{F32SimdVec, SimdDescriptor};
 
 #[allow(clippy::too_many_arguments)]
@@ -36,7 +38,7 @@ pub(super) fn idct_8<D: SimdDescriptor>(
     let mut v8 = v0 + v4;
     let mut v9 = v0 - v4;
     let mut v10 = v2 + v6;
-    let mut v11 = v2 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v11 = v2 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v12 = v11 + v10;
     let mut v13 = v11 - v10;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);
@@ -48,11 +50,11 @@ pub(super) fn idct_8<D: SimdDescriptor>(
     let mut v18 = v1 + v3;
     let mut v19 = v3 + v5;
     let mut v20 = v5 + v7;
-    let mut v21 = v1 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v21 = v1 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v22 = v21 + v19;
     let mut v23 = v21 - v19;
     let mut v24 = v18 + v20;
-    let mut v25 = v18 * D::F32Vec::splat(d, std::f32::consts::SQRT_2);
+    let mut v25 = v18 * D::F32Vec::splat(d, core::f32::consts::SQRT_2);
     let mut v26 = v25 + v24;
     let mut v27 = v25 - v24;
     let mul = D::F32Vec::splat(d, 0.5411961001461970);

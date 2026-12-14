@@ -5,7 +5,9 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use std::any::Any;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::any::Any;
 #[cfg(feature = "threads")]
 use std::sync::PoisonError;
 
@@ -324,7 +326,7 @@ pub struct LowMemoryRenderPipeline {
 
 impl RenderPipeline for LowMemoryRenderPipeline {
     fn take_recycled_inputs(&mut self) -> Vec<OwnedRawImage> {
-        std::mem::take(&mut self.recycled_inputs)
+        core::mem::take(&mut self.recycled_inputs)
     }
 
     #[cfg(feature = "threads")]
@@ -583,7 +585,7 @@ impl RenderPipeline for LowMemoryRenderPipeline {
             return Ok(Image::from_raw(b));
         }
         let sz = self.shared.group_size_for_channel(channel, T::DATA_TYPE_ID);
-        Image::<T>::new_uninit(sz)
+        Image::<T>::new(sz)
     }
 
     fn set_buffer_for_group<T: ImageDataType>(
@@ -770,13 +772,13 @@ impl RenderPipeline for LowMemoryRenderPipeline {
             self.input_buffers[g].ready_channels = 0;
             // Recycle all existing buffers so fresh data is stored.
             for c in 0..self.input_buffers[g].data.len() {
-                if let Some(b) = std::mem::take(&mut self.input_buffers[g].data[c]) {
+                if let Some(b) = core::mem::take(&mut self.input_buffers[g].data[c]) {
                     self.store_scratch_buffer(c, 0, b);
                 }
-                if let Some(b) = std::mem::take(&mut self.input_buffers[g].topbottom[c]) {
+                if let Some(b) = core::mem::take(&mut self.input_buffers[g].topbottom[c]) {
                     self.store_scratch_buffer(c, 1, b);
                 }
-                if let Some(b) = std::mem::take(&mut self.input_buffers[g].leftright[c]) {
+                if let Some(b) = core::mem::take(&mut self.input_buffers[g].leftright[c]) {
                     self.store_scratch_buffer(c, 2, b);
                 }
             }

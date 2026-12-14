@@ -133,10 +133,10 @@ struct Decoded {
 fn decode(path: &Path, level: JxlCodestreamLevel) -> Result<Decoded, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut input = data.as_slice();
-    let mut options = JxlDecoderOptions::default();
-    options.limits.max_codestream_level = level;
-    options.render_spot_colors = false;
-    options.cms = Some(Box::new(Lcms2Cms));
+    let options = JxlDecoderOptions::default()
+        .with_limits(jxl::api::JxlDecoderLimits::default().with_max_codestream_level(level))
+        .with_render_spot_colors(false)
+        .with_cms(Box::new(Lcms2Cms));
     let mut decoder = JxlDecoder::<states::Initialized>::new(options);
     let mut with_info = loop {
         match decoder
@@ -385,8 +385,8 @@ fn check_case(dir: &Path, level: JxlCodestreamLevel) -> Result<(), Vec<String>> 
 
     if test.get("reconstructed_jpeg").is_some() {
         let data = std::fs::read(dir.join("input.jxl")).unwrap();
-        let mut options = JxlDecoderOptions::default();
-        options.limits.max_codestream_level = level;
+        let options = JxlDecoderOptions::default()
+            .with_limits(jxl::api::JxlDecoderLimits::default().with_max_codestream_level(level));
         let want = std::fs::read(dir.join("reconstructed.jpg")).unwrap();
         JPEG_CHECKED.fetch_add(1, Ordering::Relaxed);
         match jxl::reconstruct_jpeg_with(&data, options) {

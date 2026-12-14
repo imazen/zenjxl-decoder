@@ -16,8 +16,8 @@ impl HorizontalChromaUpsample {
     }
 }
 
-impl std::fmt::Display for HorizontalChromaUpsample {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for HorizontalChromaUpsample {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "chroma upsample of channel {}, horizontally",
@@ -76,7 +76,7 @@ impl RenderPipelineInOutStage for HorizontalChromaUpsample {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<f32>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         crate::profile!(chroma_upsample);
         let input = &input_rows[0];
@@ -95,8 +95,8 @@ impl VerticalChromaUpsample {
     }
 }
 
-impl std::fmt::Display for VerticalChromaUpsample {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for VerticalChromaUpsample {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "chroma upsample of channel {}, vertically", self.channel)
     }
 }
@@ -164,7 +164,7 @@ impl RenderPipelineInOutStage for VerticalChromaUpsample {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<f32>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         crate::profile!(chroma_upsample);
         let input = &input_rows[0];

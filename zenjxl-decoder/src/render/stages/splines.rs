@@ -31,8 +31,8 @@ impl SplinesStage {
     }
 }
 
-impl std::fmt::Display for SplinesStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SplinesStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "splines")
     }
 }
@@ -49,7 +49,7 @@ impl RenderPipelineInPlaceStage for SplinesStage {
         position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         self.splines.draw_segments(row, position, xsize);
     }

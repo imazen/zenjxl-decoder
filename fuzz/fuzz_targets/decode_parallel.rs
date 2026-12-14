@@ -20,12 +20,12 @@ use zenjxl_decoder::api::{
 /// that path (a fragment narrower than its rectangle); the corpus below is
 /// what finds the next one.
 fn decode_chunked(data: &[u8], chunk: usize) {
-    let mut limits = JxlDecoderLimits::restrictive();
-    limits.max_pixels = Some(4_000_000);
-    limits.max_memory_bytes = Some(64 * 1024 * 1024);
-    let mut options = JxlDecoderOptions::default();
-    options.limits = limits;
-    options.parallel = true;
+    let limits = JxlDecoderLimits::restrictive()
+        .with_max_pixels(4_000_000)
+        .with_max_memory_bytes(64 * 1024 * 1024);
+    let options = JxlDecoderOptions::default()
+        .with_limits(limits)
+        .with_parallel(true);
 
     // `input` is the unconsumed remainder; each call sees at most `chunk`
     // bytes of it.

@@ -6,6 +6,9 @@
 #[cfg(test)]
 use crate::util::eval_rational_poly;
 use crate::util::eval_rational_poly_simd;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::util::{F64MathExt, FloatExt};
 use jxl_simd::{F32SimdVec, SimdDescriptor, SimdMask};
 
 /// Nonnegative sRGB magnitude shared by separate and fused output stages.
@@ -375,7 +378,7 @@ fn hlg_ootf_inner_precise(exp: f64, [lr, lg, lb]: [f32; 3], [sr, sg, sb]: [&mut 
     let lr = lr as f64;
     let lg = lg as f64;
     let lb = lb as f64;
-    for ((r, g), b) in std::iter::zip(sr, sg).zip(sb) {
+    for ((r, g), b) in core::iter::zip(sr, sg).zip(sb) {
         let dr = *r as f64;
         let dg = *g as f64;
         let db = *b as f64;
@@ -393,7 +396,7 @@ fn hlg_ootf_inner(exp: f32, [lr, lg, lb]: [f32; 3], [sr, sg, sb]: [&mut [f32]; 3
         return;
     }
 
-    for ((r, g), b) in std::iter::zip(sr, sg).zip(sb) {
+    for ((r, g), b) in core::iter::zip(sr, sg).zip(sb) {
         let mixed = r.mul_add(lr, g.mul_add(lg, *b * lb));
         let mult = crate::util::fast_powf(mixed, exp);
         *r *= mult;
@@ -504,7 +507,7 @@ pub fn scene_to_hlg(samples: &mut [f32]) {
             // TODO(tirr-c): maybe use mul_add?
             let log = crate::util::fast_log2f(12.0 * a - HLG_B as f32);
             // log2 x = ln x / ln 2, therefore ln x = (ln 2)(log2 x)
-            (HLG_A * std::f64::consts::LN_2) as f32 * log + HLG_C as f32
+            (HLG_A * core::f64::consts::LN_2) as f32 * log + HLG_C as f32
         };
         *s = y.copysign(*s);
     }
@@ -520,10 +523,10 @@ pub fn hlg_to_scene(samples: &mut [f32]) {
         let y = if a <= 0.5 {
             a * a / 3.0
         } else {
-            const POW: f32 = (std::f64::consts::LOG2_E / HLG_A) as f32;
+            const POW: f32 = (core::f64::consts::LOG2_E / HLG_A) as f32;
             const ADD: f32 = (HLG_B / 12.0) as f32;
             // TODO(OneDeuxTriSeiGo): replace raw constant with the below equation
-            // when std::f64::exp() can is available as a const fn.
+            // when core::f64::exp() can is available as a const fn.
             //
             // Equation: ((-HLG_B / HLG_A).exp() / 12.0)
             // Constant: 0.003_639_807_079_052_639

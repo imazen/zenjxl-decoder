@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::ops::{Add, Shl, Shr, Sub};
+use core::ops::{Add, Shl, Shr, Sub};
 
 pub trait ShiftRightCeil: Copy {
     fn shrc<T: Copy>(self, rhs: T) -> Self

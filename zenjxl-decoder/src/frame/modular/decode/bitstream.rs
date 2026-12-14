@@ -16,6 +16,8 @@ use crate::{
     headers::{JxlHeader, modular::GroupHeader},
     util::MemoryTracker,
 };
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 use whereat::at;
 
 // This function will decode a header and apply local transforms if a header is not given.

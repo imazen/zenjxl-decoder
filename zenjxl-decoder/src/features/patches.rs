@@ -4,6 +4,8 @@
 // license that can be found in the LICENSE file.
 
 use crate::api::JxlCodestreamLevel;
+#[cfg(not(feature = "std"))]
+use alloc::{string::ToString, vec, vec::Vec};
 use num_derive::FromPrimitive;
 use num_traits::FromPrimitive;
 use whereat::at;
@@ -439,7 +441,7 @@ impl PatchesDictionary {
         let mut positions: Vec<PatchPosition> = Vec::new();
         let mut blendings = Vec::new();
         memory_tracker
-            .check_alloc((num_ref_patch * std::mem::size_of::<PatchReferencePosition>()) as u64)?;
+            .check_alloc((num_ref_patch * core::mem::size_of::<PatchReferencePosition>()) as u64)?;
         let mut ref_positions =
             Vec::new_with_capacity(num_ref_patch).map_err(|e| at!(Error::from(e)))?;
         for _ in 0..num_ref_patch {
@@ -544,7 +546,7 @@ impl PatchesDictionary {
 
             if next_size < total_patches {
                 next_size *= 2;
-                next_size = std::cmp::min(next_size, max_patches);
+                next_size = core::cmp::min(next_size, max_patches);
             }
             // Use saturating_mul to prevent overflow attack bypassing the limit check
             if next_size.saturating_mul(blendings_stride) > max_blending_infos {

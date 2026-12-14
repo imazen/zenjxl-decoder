@@ -9,6 +9,8 @@ use crate::{
     api::{JxlFrameHeader, VisibleFrameInfo, VisibleFrameSeekTarget},
     error::{Error, Result},
 };
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use whereat::at;
 
 use super::{JxlBasicInfo, JxlColorProfile, JxlDecoderOptions, JxlPixelFormat, VardctQuantizer};
@@ -156,17 +158,23 @@ impl JxlDecoderInner {
         })
     }
 
-    /// Enable or disable batched parallel HF decoding for streaming input when
-    /// `parallel` is active and intermediate `flush_pixels` previews are not used.
+    /// Query the active incremental streaming delivery policy.
+    pub fn streaming_mode(&self) -> super::StreamingMode {
+        self.options.streaming_mode
+    }
+
+    /// Select the incremental streaming delivery policy (see
+    /// [`StreamingMode`](super::StreamingMode)).
     ///
-    /// Once a frame has processed its first partial parallel batch, disabling
-    /// this flag mid-frame does not unlock `flush_pixels` for that frame
-    /// (`flush_pixels` continues to return
-    /// [`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
-    /// until the frame completes, while subsequent `process` calls finish with
-    /// exact final pixels).
-    pub fn set_parallel_streaming_batches(&mut self, v: bool) {
-        self.options.parallel_streaming_batches = v;
+    /// Once a frame has processed its first partial parallel batch under
+    /// [`StreamingMode::ParallelBatches`](super::StreamingMode::ParallelBatches),
+    /// switching modes mid-frame does not unlock `flush_pixels` or
+    /// `RecoverPartial` for that frame
+    /// ([`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
+    /// continues to be returned until the frame completes, while subsequent
+    /// `process` calls finish with exact final pixels).
+    pub fn set_streaming_mode(&mut self, mode: super::StreamingMode) {
+        self.options.streaming_mode = mode;
     }
 
     /// Retrieves the current output color profile, if available.

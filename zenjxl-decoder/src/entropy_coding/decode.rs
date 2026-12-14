@@ -3,6 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 use jxl_macros::UnconditionalCoder;
 use whereat::at;
 
@@ -334,7 +336,7 @@ impl SymbolReader {
                 })
             } else {
                 let mut window = match lz77_scratch {
-                    Some(buf) => std::mem::take(buf),
+                    Some(buf) => core::mem::take(buf),
                     None => Vec::new(),
                 };
                 if window.len() < Lz77State::WINDOW_SIZE {
@@ -369,7 +371,7 @@ impl SymbolReader {
     /// so subsequent groups avoid 4 MiB allocation/deallocation churn.
     pub fn reclaim_lz77_scratch(&mut self, dst: &mut Vec<u32>) {
         if let SymbolReaderState::Lz77(lz) = &mut self.state {
-            let win = std::mem::take(&mut lz.window);
+            let win = core::mem::take(&mut lz.window);
             if win.capacity() > dst.capacity() {
                 *dst = win;
             }

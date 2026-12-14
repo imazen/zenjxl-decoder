@@ -154,7 +154,7 @@ mod tests {
             build_container(&codestream, &[(b"jhgm", &payload)], &[]),
             build_container(&codestream, &[], &[(b"jhgm", &payload)]),
         ] {
-            let error = decode(&file).err().expect("invalid alternate ICC accepted");
+            let error = decode(&file).expect_err("invalid alternate ICC accepted");
             assert!(!matches!(
                 error.error(),
                 crate::error::Error::OutOfBounds(_)

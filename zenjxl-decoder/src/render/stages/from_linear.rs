@@ -42,8 +42,8 @@ impl FromLinearStage {
     }
 }
 
-impl std::fmt::Display for FromLinearStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for FromLinearStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let channel = self.first_channel;
         write!(
             f,
@@ -125,7 +125,7 @@ impl RenderPipelineInPlaceStage for FromLinearStage {
         _position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         from_linear_process_dispatch(&self.tf, xsize, row)
     }
@@ -222,8 +222,8 @@ impl FromLinearSrgbToU8Stage {
     }
 }
 
-impl std::fmt::Display for FromLinearSrgbToU8Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for FromLinearSrgbToU8Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let c = self.first_channel;
         write!(
             f,
@@ -252,7 +252,7 @@ impl RenderPipelineInOutStage for FromLinearSrgbToU8Stage {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<u8>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let max_val = ((1u32 << self.bit_depth) - 1) as f32;
         fused_srgb_to_u8_channel_dispatch(

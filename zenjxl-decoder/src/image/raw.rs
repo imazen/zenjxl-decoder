@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+use core::fmt::Debug;
 
 use crate::{
     error::Result,
@@ -29,25 +29,7 @@ impl OwnedRawImage {
         Self::new_zeroed_with_padding(byte_size, (0, 0), (0, 0))
     }
 
-    /// Allocate a zeroed output buffer using fallible allocator-provided zeroing.
-    ///
-    /// The historical name is retained for compatibility; all bytes, including
-    /// padding, are initialized.
-    pub fn new_uninit(byte_size: (usize, usize)) -> Result<Self> {
-        let mut padding = (0usize, 0usize);
-        if !(padding.0 + byte_size.0).is_multiple_of(CACHE_LINE_BYTE_SIZE) {
-            padding.0 += CACHE_LINE_BYTE_SIZE - (padding.0 + byte_size.0) % CACHE_LINE_BYTE_SIZE;
-        }
-        Ok(Self {
-            data: RawImageBuffer::try_allocate((byte_size.0 + padding.0, byte_size.1 + padding.1))?,
-            offset: (0, 0),
-            padding,
-            tracker: None,
-            tracked_bytes: 0,
-        })
-    }
-
-    /// [`Self::new_uninit`] with the allocation charged against `tracker`;
+    /// [`Self::new`] with the allocation charged against `tracker`;
     /// the budget is released when the image drops.
     ///
     /// Rows are cache-line padded, so the bytes really requested exceed
@@ -56,10 +38,7 @@ impl OwnedRawImage {
     /// here so `max_memory_bytes` sees the padded footprint: the
     /// zenjxl-decoder#55 stream is 1x235875981 (under the 256 MP default) and
     /// its padded RGB output is 15.1 GB.
-    pub(crate) fn new_uninit_tracked(
-        byte_size: (usize, usize),
-        tracker: &MemoryTracker,
-    ) -> Result<Self> {
+    pub(crate) fn new_tracked(byte_size: (usize, usize), tracker: &MemoryTracker) -> Result<Self> {
         let padded_row = byte_size
             .0
             .checked_next_multiple_of(CACHE_LINE_BYTE_SIZE)
@@ -71,7 +50,7 @@ impl OwnedRawImage {
         tracker.try_allocate(bytes)?;
         // Rolls the reservation back if the allocation itself fails.
         let guard = MemoryGuard::new(tracker.clone(), bytes);
-        let mut image = Self::new_uninit(byte_size)?;
+        let mut image = Self::new(byte_size)?;
         image.set_tracker(tracker.clone(), bytes);
         guard.disarm();
         Ok(image)
@@ -452,19 +431,19 @@ impl<'a> RawImageRectMut<'a> {
 }
 
 impl Debug for OwnedRawImage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "raw {}x{}", self.byte_size().0, self.byte_size().1)
     }
 }
 
 impl Debug for RawImageRect<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "raw rect {}x{}", self.byte_size().0, self.byte_size().1)
     }
 }
 
 impl Debug for RawImageRectMut<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "raw mutrect {}x{}",
@@ -482,22 +461,22 @@ mod tracked_output_tests {
 
     #[test]
     fn output_constructor_initializes_pixels_and_padding() {
-        let image = OwnedRawImage::new_uninit((3, 7)).unwrap();
+        let image = OwnedRawImage::new((3, 7)).unwrap();
         assert!(image.data.data_slice().iter().all(|&byte| byte == 0));
     }
 
     /// A 3-byte row pads to 64 bytes; 1000 rows plus the alignment slack is
     /// 999 * 64 + 64 + 63 = 64063 bytes, and that is what the budget must see.
     #[test]
-    fn new_uninit_tracked_charges_the_padded_footprint() {
+    fn new_tracked_charges_the_padded_footprint() {
         let tracker = MemoryTracker::with_limit(64_063);
-        let image = OwnedRawImage::new_uninit_tracked((3, 1000), &tracker).unwrap();
+        let image = OwnedRawImage::new_tracked((3, 1000), &tracker).unwrap();
         assert_eq!(tracker.allocated(), 64_063);
         drop(image);
         assert_eq!(tracker.allocated(), 0, "budget released on drop");
 
         let tracker = MemoryTracker::with_limit(64_062);
-        let err = OwnedRawImage::new_uninit_tracked((3, 1000), &tracker).unwrap_err();
+        let err = OwnedRawImage::new_tracked((3, 1000), &tracker).unwrap_err();
         assert!(
             matches!(
                 err.error(),

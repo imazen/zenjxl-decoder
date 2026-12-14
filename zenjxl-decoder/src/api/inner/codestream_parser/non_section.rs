@@ -3,8 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::io::IoSliceMut;
-use std::sync::Arc;
+#[cfg(not(feature = "std"))]
+use alloc::borrow::ToOwned;
+use alloc::{vec, vec::Vec};
 use whereat::at;
 
 use super::SECTION_PADDING;
@@ -55,7 +56,6 @@ pub(super) fn apply_decoder_options(
     state.desired_intensity_target = decode_options.desired_intensity_target;
     state.embedded_color_profile = embedded_color_profile.clone();
     state.limits = decode_options.limits.clone();
-    state.stop = Arc::clone(&decode_options.stop);
     state.memory_tracker = MemoryTracker::from_limit(decode_options.limits.max_memory_bytes);
     state.parallel = decode_options.parallel;
     state.scan_only = decode_options.scan_frames_only;
@@ -180,7 +180,7 @@ fn check_sample_precision(
     metadata: &crate::headers::ImageMetadata,
 ) -> Result<()> {
     let level = limits.max_codestream_level;
-    for depth in std::iter::once(metadata.bit_depth)
+    for depth in core::iter::once(metadata.bit_depth)
         .chain(metadata.extra_channel_info.iter().map(|ec| ec.bit_depth()))
     {
         if depth.bits_per_sample() > level.max_bits_per_sample() {
@@ -685,9 +685,7 @@ impl CodestreamParser {
                 .map_err(|e| at!(Error::from(e)))?;
             data.resize(target, 0);
             buf.data = data;
-            self.ready_section_data += self
-                .non_section_buf
-                .take(&mut [IoSliceMut::new(&mut buf.data[..readable])]);
+            self.ready_section_data += self.non_section_buf.take(&mut [&mut buf.data[..readable]]);
         }
 
         self.section_state =
@@ -714,8 +712,7 @@ mod conformance_limit_tests {
             &data,
             limits.with_max_codestream_level(JxlCodestreamLevel::Level5),
         )
-        .err()
-        .expect("Black requires Level 10");
+        .expect_err("Black requires Level 10");
         assert!(
             matches!(
                 error.error(),
@@ -834,8 +831,7 @@ mod conformance_limit_tests {
             (1, 1), // non-XYB, sRGB/no ICC, extensions, transform
         ]);
         let error = crate::api::read_header_with(&bytes, JxlDecoderLimits::unlimited())
-            .err()
-            .expect("Black without ICC must fail");
+            .expect_err("Black without ICC must fail");
         assert!(
             matches!(error.error(), Error::InvalidColorEncoding),
             "{error:?}"
@@ -918,8 +914,7 @@ mod conformance_limit_tests {
             &bytes,
             JxlDecoderLimits::unlimited().with_max_codestream_level(JxlCodestreamLevel::Level5),
         )
-        .err()
-        .expect("header must be rejected");
+        .expect_err("header must be rejected");
         assert!(matches!(
             error.error(),
             Error::ImageDimensionTooLarge(1_048_576)
@@ -929,7 +924,7 @@ mod conformance_limit_tests {
                     &bytes,
                     JxlDecoderLimits::unlimited().with_max_pixels(10),
                 )
-                .err().expect("header must be rejected")
+                .expect_err("header must be rejected")
                 .error(),
                 Error::LimitExceeded {
                     resource: "pixels",
@@ -1080,9 +1075,7 @@ mod conformance_limit_tests {
         let (_, frame, _) = crate::util::test::read_headers_and_toc(fast).unwrap();
         assert_eq!(frame.duration, 2); // 2/1000 seconds: 500 fps.
         let original_image = crate::api::decode(&original).unwrap();
-        let error = crate::api::decode(fast)
-            .err()
-            .expect("Level 5 must reject 500 fps");
+        let error = crate::api::decode(fast).expect_err("Level 5 must reject 500 fps");
         assert!(matches!(
             error.error(),
             Error::LimitExceeded {
@@ -1136,11 +1129,11 @@ fn allocate_hf_sections(
     tracker: &MemoryTracker,
 ) -> Result<(Vec<Vec<Option<SectionBuffer>>>, MemoryGuard)> {
     let bytes = groups
-        .checked_mul(std::mem::size_of::<Vec<Option<SectionBuffer>>>())
+        .checked_mul(core::mem::size_of::<Vec<Option<SectionBuffer>>>())
         .and_then(|outer| {
             groups
                 .checked_mul(passes)
-                .and_then(|n| n.checked_mul(std::mem::size_of::<Option<SectionBuffer>>()))
+                .and_then(|n| n.checked_mul(core::mem::size_of::<Option<SectionBuffer>>()))
                 .and_then(|inner| outer.checked_add(inner))
         })
         .ok_or_else(|| at!(Error::SizeOverflow))?;

@@ -29,7 +29,9 @@ use super::{
 use crate::error::{Error, Result};
 use crate::headers::extra_channels::ExtraChannel;
 use crate::image::{OwnedRawImage, Rect};
-use whereat::At;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+use core::fmt;
 use whereat::at;
 
 /// A decoded JXL image with interleaved RGBA (or GrayAlpha) u8 pixel data.
@@ -74,7 +76,26 @@ pub struct JxlImage {
     pub xmp: Option<Vec<u8>>,
 }
 
+impl fmt::Debug for JxlImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JxlImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("data_len", &self.data.len())
+            .field("channels", &self.channels)
+            .field("is_grayscale", &self.is_grayscale)
+            .field("info", &self.info)
+            .field("output_profile", &self.output_profile)
+            .field("embedded_profile", &self.embedded_profile)
+            .field("gain_map", &self.gain_map.is_some())
+            .field("exif_len", &self.exif.as_ref().map(Vec::len))
+            .field("xmp_len", &self.xmp.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
 /// Image metadata extracted from the file header, without decoding pixels.
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct JxlImageInfo {
     /// Image metadata (dimensions, bit depth, orientation, extra channels, animation).
@@ -103,7 +124,7 @@ pub struct JxlImageInfo {
 /// let image = zenjxl_decoder::decode(&data).unwrap();
 /// assert_eq!(image.data.len(), image.width * image.height * image.channels);
 /// ```
-pub fn decode(data: &[u8]) -> Result<JxlImage, At<Error>> {
+pub fn decode(data: &[u8]) -> Result<JxlImage> {
     decode_with(data, JxlDecoderOptions::default())
 }
 
@@ -111,7 +132,7 @@ pub fn decode(data: &[u8]) -> Result<JxlImage, At<Error>> {
 ///
 /// Same output format as [`decode`] (RGBA u8 or GrayAlpha u8), but allows
 /// configuring security limits, cancellation, parallel mode, and CMS.
-pub fn decode_with(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage, At<Error>> {
+pub fn decode_with(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage> {
     // Errors already carry a `whereat` source location: the crate-wide `Result`
     // alias is `At<Error>`, so origins are captured at the internal `at!()` sites
     // (and where `?` first lifts a bare `Error`). The public boundary returns that
@@ -208,16 +229,16 @@ fn decode_with_inner(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage
     // multiplies a 1-pixel-wide image's footprint by up to 64x (#55).
     let tracker = decoder.memory_tracker();
     let row_bytes = width * channels; // 1 byte per sample for u8
-    let mut output = OwnedRawImage::new_uninit_tracked((row_bytes, height), &tracker)?;
+    let mut output = OwnedRawImage::new_tracked((row_bytes, height), &tracker)?;
     #[cfg(feature = "threads")]
     output.prefault_parallel(parallel);
 
     let mut extra_outputs: Vec<OwnedRawImage> = (0..extra_count)
-        .map(|_| OwnedRawImage::new_uninit_tracked((width, height), &tracker))
+        .map(|_| OwnedRawImage::new_tracked((width, height), &tracker))
         .collect::<Result<_>>()?;
 
     // Phase 3: WithFrameInfo → decode pixels
-    let mut bufs: Vec<JxlOutputBuffer<'_>> = std::iter::once(&mut output)
+    let mut bufs: Vec<JxlOutputBuffer<'_>> = core::iter::once(&mut output)
         .chain(extra_outputs.iter_mut())
         .map(|img| {
             let rect = Rect {

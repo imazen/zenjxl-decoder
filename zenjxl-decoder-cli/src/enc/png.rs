@@ -22,7 +22,7 @@ use jxl::api::{
 
 use crate::dec::{DecodeOutput, OutputDataType};
 use color_eyre::eyre::{Result, eyre};
-use jxl::api::OwnedRawImage;
+use jxl::api::low_level::OwnedRawImage;
 use zencodec::Metadata;
 use zencodec::animation::FrameDuration;
 use zencodec::encode::{AnimationFrameEncoder, EncodeJob, Encoder, EncoderConfig};

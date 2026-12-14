@@ -8,7 +8,7 @@ use crate::{
     bit_reader::BitReader,
     error::{Error, Result},
 };
-use std::default::Default;
+use core::default::Default;
 
 pub const COLOR_TILE_DIM: usize = 64;
 

@@ -18,7 +18,7 @@ pub fn matmul3_vec(m: [f32; 9], v: [f32; 3]) -> [f32; 3] {
 }
 
 pub fn mul_3x3_vector(matrix: &Matrix3x3<f64>, vector: &Vector3<f64>) -> Vector3<f64> {
-    std::array::from_fn(|i| {
+    core::array::from_fn(|i| {
         matrix[i]
             .iter()
             .zip(vector.iter())
@@ -28,7 +28,9 @@ pub fn mul_3x3_vector(matrix: &Matrix3x3<f64>, vector: &Vector3<f64>) -> Vector3
 }
 
 pub fn mul_3x3_matrix(mat1: &Matrix3x3<f64>, mat2: &Matrix3x3<f64>) -> Matrix3x3<f64> {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| mat1[i][k] * mat2[k][j]).sum()))
+    core::array::from_fn(|i| {
+        core::array::from_fn(|j| (0..3).map(|k| mat1[i][k] * mat2[k][j]).sum())
+    })
 }
 
 fn det2x2(a: f64, b: f64, c: f64, d: f64) -> f64 {
@@ -75,8 +77,8 @@ fn calculate_cofactor(m: &Matrix3x3<f64>, r: usize, c: usize) -> f64 {
 
 /// Calculates the inverse of a 3x3 matrix.
 pub fn inv_3x3_matrix(m: &Matrix3x3<f64>) -> Result<Matrix3x3<f64>, Error> {
-    let cofactor_matrix: [[f64; 3]; 3] = std::array::from_fn(|r_idx| {
-        std::array::from_fn(|c_idx| calculate_cofactor(m, r_idx, c_idx))
+    let cofactor_matrix: [[f64; 3]; 3] = core::array::from_fn(|r_idx| {
+        core::array::from_fn(|c_idx| calculate_cofactor(m, r_idx, c_idx))
     });
 
     let det = m[0]
@@ -94,11 +96,11 @@ pub fn inv_3x3_matrix(m: &Matrix3x3<f64>) -> Result<Matrix3x3<f64>, Error> {
     let inv_det = 1.0 / det;
 
     let adjugate_matrix: [[f64; 3]; 3] =
-        std::array::from_fn(|r_idx| std::array::from_fn(|c_idx| cofactor_matrix[c_idx][r_idx]));
+        core::array::from_fn(|r_idx| core::array::from_fn(|c_idx| cofactor_matrix[c_idx][r_idx]));
 
     // Inverse matrix = (1/det) * Adjugate matrix.
-    Ok(std::array::from_fn(|r_idx| {
-        std::array::from_fn(|c_idx| adjugate_matrix[r_idx][c_idx] * inv_det)
+    Ok(core::array::from_fn(|r_idx| {
+        core::array::from_fn(|c_idx| adjugate_matrix[r_idx][c_idx] * inv_det)
     }))
 }
 

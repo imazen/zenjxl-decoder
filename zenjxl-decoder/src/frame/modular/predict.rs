@@ -9,6 +9,8 @@ use crate::{
     image::Image,
     util::TryVecExt,
 };
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use num_derive::FromPrimitive;
 use num_traits::FromPrimitive;
 use whereat::at;
@@ -462,7 +464,7 @@ impl WeightedPredictorState {
     ) -> Result<WeightedPredictorState> {
         let row_len = xsize.checked_add(2).unwrap();
         let total = row_len.checked_mul(2).unwrap();
-        let mut pred_errors = std::mem::take(&mut scratch.pred_errors);
+        let mut pred_errors = core::mem::take(&mut scratch.pred_errors);
         pred_errors.clear();
         if pred_errors.capacity() < total {
             pred_errors
@@ -471,7 +473,7 @@ impl WeightedPredictorState {
         }
         pred_errors.resize(total, [0u32; NUM_PREDICTORS]);
 
-        let mut errors = std::mem::take(&mut scratch.errors);
+        let mut errors = core::mem::take(&mut scratch.errors);
         errors.clear();
         if errors.capacity() < total {
             errors

@@ -4,6 +4,8 @@
 // license that can be found in the LICENSE file.
 
 use crate::error::Error;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 
 #[allow(dead_code)] // Container format support infrastructure, currently test-only
 pub struct ConcatSlice<'first, 'second> {

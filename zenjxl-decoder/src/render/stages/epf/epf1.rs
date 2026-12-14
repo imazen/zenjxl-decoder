@@ -24,8 +24,8 @@ pub struct Epf1Stage {
     sigma: SigmaSource,
 }
 
-impl std::fmt::Display for Epf1Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Epf1Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "EPF stage 1 with sigma scale: {}, border_sad_mul: {}",
@@ -266,7 +266,7 @@ impl RenderPipelineInOutStage for Epf1Stage {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<f32>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         epf1_process_row_chunk_dispatch(self, (xpos, ypos), xsize, input_rows, output_rows);
     }

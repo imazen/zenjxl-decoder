@@ -10,6 +10,8 @@ use crate::{
     render::{buffer_splitter::BufferSplitter, internal::ChannelInfo},
     util::{MemoryTracker, ShiftRightCeil, tracing_wrappers::*},
 };
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use super::{
     RenderPipeline, RenderPipelineInOutStage, RenderPipelineInPlaceStage,
@@ -76,7 +78,7 @@ impl SimpleRenderPipeline {
                     for (c, buf) in output_buffers.iter_mut().enumerate() {
                         if stage.uses_channel(c) {
                             let mut tmp = Image::new((0, 0)).unwrap();
-                            std::mem::swap(&mut tmp, buf);
+                            core::mem::swap(&mut tmp, buf);
                             output_buf.push(tmp);
                         }
                     }

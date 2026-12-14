@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{fmt::Debug, marker::PhantomData};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+use core::{fmt::Debug, marker::PhantomData};
 
 use crate::{
     error::Result,
@@ -68,16 +70,6 @@ impl<T: ImageDataType> Image<T> {
     #[instrument(ret, err)]
     pub fn new(size: (usize, usize)) -> Result<Image<T>> {
         Self::new_with_padding(size, (0, 0), (0, 0))
-    }
-
-    /// Allocates a zeroed image buffer using fallible allocator-provided zeroing.
-    ///
-    /// The historical name is retained for compatibility; the buffer is always
-    /// initialized.
-    pub fn new_uninit(size: (usize, usize)) -> Result<Image<T>> {
-        let s = T::DATA_TYPE_ID.size();
-        let img = OwnedRawImage::new_uninit((size.0 * s, size.1))?;
-        Ok(Self::from_raw(img))
     }
 
     pub fn new_with_value(size: (usize, usize), value: T) -> Result<Image<T>> {
@@ -360,7 +352,7 @@ impl<'a, T: ImageDataType> ImageRectMut<'a, T> {
 }
 
 impl<T: ImageDataType> Debug for Image<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "{:?} {}x{}",
@@ -372,7 +364,7 @@ impl<T: ImageDataType> Debug for Image<T> {
 }
 
 impl<T: ImageDataType> Debug for ImageRect<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "{:?} rect {}x{}",
@@ -384,7 +376,7 @@ impl<T: ImageDataType> Debug for ImageRect<'_, T> {
 }
 
 impl<T: ImageDataType> Debug for ImageRectMut<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "{:?} mutrect {}x{}",

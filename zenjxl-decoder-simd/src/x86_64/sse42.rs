@@ -9,7 +9,7 @@ use super::super::{F32SimdVec, I32SimdVec, SimdDescriptor, SimdMask, U8SimdVec, 
 use archmage::SimdToken;
 use archmage::arcane;
 use archmage::intrinsics::x86_64::*;
-use std::ops::{
+use core::ops::{
     Add, AddAssign, BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Div, DivAssign,
     Mul, MulAssign, Neg, Sub, SubAssign,
 };
@@ -323,7 +323,7 @@ impl F32SimdVec for F32VecSse42 {
         this.store(&mut a);
         mul.store(&mut b);
         add.store(&mut c);
-        let out = std::array::from_fn::<_, 4, _>(|i| a[i].mul_add(b[i], c[i]));
+        let out = core::array::from_fn::<_, 4, _>(|i| crate::fma_f32(a[i], b[i], c[i]));
         F32VecSse42::load(this.1, &out)
     });
 
@@ -334,7 +334,7 @@ impl F32SimdVec for F32VecSse42 {
         this.store(&mut a);
         mul.store(&mut b);
         add.store(&mut c);
-        let out = std::array::from_fn::<_, 4, _>(|i| (-a[i]).mul_add(b[i], c[i]));
+        let out = core::array::from_fn::<_, 4, _>(|i| crate::fma_f32(-a[i], b[i], c[i]));
         F32VecSse42::load(this.1, &out)
     });
 

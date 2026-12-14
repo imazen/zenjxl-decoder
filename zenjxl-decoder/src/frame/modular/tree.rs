@@ -3,13 +3,18 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::fmt::Debug;
 use whereat::at;
 
 use super::{
     Predictor,
     predict::{WeightedPredictorState, WpRowCursor},
 };
+#[cfg(not(feature = "std"))]
+use core::cell::OnceCell as OnceLock;
+#[cfg(feature = "std")]
 use std::sync::OnceLock;
 
 use crate::{
@@ -523,7 +528,7 @@ impl BitsetTree {
 
         let mut masks = Vec::new();
         masks.try_reserve_exact(num_properties).ok()?;
-        let mut splits: [Vec<i32>; MAX_MASK_PROPERTIES] = std::array::from_fn(|_| Vec::new());
+        let mut splits: [Vec<i32>; MAX_MASK_PROPERTIES] = core::array::from_fn(|_| Vec::new());
         let mut ranges = [(0, 0); MAX_MASK_PROPERTIES];
         for (slot, &property) in properties[..num_properties].iter().enumerate() {
             let cuts = &mut splits[slot];
@@ -856,7 +861,7 @@ fn validate_tree(tree: &[TreeNode], num_properties: usize, height_limit: usize) 
 }
 
 impl Debug for Tree {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "Tree[{:?}]", self.nodes)
     }
 }
@@ -1277,7 +1282,7 @@ impl Tree {
         validate_tree(&tree, num_properties, height_limit)?;
 
         // Check memory budget for flat tree allocation
-        memory_tracker.check_alloc((tree.len() * std::mem::size_of::<FlatTreeNode>()) as u64)?;
+        memory_tracker.check_alloc((tree.len() * core::mem::size_of::<FlatTreeNode>()) as u64)?;
 
         let histograms = Histograms::decode(tree.len().div_ceil(2), br, true)?;
 
@@ -1311,7 +1316,7 @@ impl Tree {
     /// Build flat tree using BFS traversal (matches C++ encoding.cc:81-144).
     /// Each flat node stores parent + both children info to reduce branches.
     pub(super) fn build_flat_tree(nodes: &[TreeNode]) -> Result<Vec<FlatTreeNode>> {
-        use std::collections::VecDeque;
+        use alloc::collections::VecDeque;
 
         if nodes.is_empty() {
             return Ok(vec![]);

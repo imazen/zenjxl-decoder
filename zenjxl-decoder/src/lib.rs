@@ -15,17 +15,27 @@
 //!
 //! # Crate layout
 //!
-//! Most users only need the [`api`] module:
+//! One-shot decoding and its companion option/error types are re-exported at
+//! the crate root:
 //!
 //! ```no_run
-//! use zenjxl_decoder::api::decode;
+//! use zenjxl_decoder::decode;
 //!
 //! let bytes = std::fs::read("image.jxl").unwrap();
 //! let image = decode(&bytes).unwrap();
 //! ```
 //!
-//! Pass [`api::JxlDecoderOptions`] to [`api::decode_with`] to configure
-//! resource limits, cancellation, or colour conversion.
+//! Pass [`JxlDecoderOptions`] to [`decode_with`] to configure resource limits,
+//! cooperative cancellation/progress ([`api::Pulse`]), or colour conversion.
+//! Streaming and animation decoding live in [`api::JxlDecoder`]; the untyped
+//! state machine and aligned raw image buffers live in [`api::low_level`].
+//!
+//! # `no_std` support
+//!
+//! Disable default features (`default-features = false`) for `#![no_std]` +
+//! `alloc` builds (for example `thumbv7em-none-eabihf`, `aarch64-unknown-none`,
+//! or `wasm32-unknown-unknown`). Optional features (`threads`, `cms`, `brob`,
+//! `jpeg`, `profiling`) imply `std`.
 //!
 //! # SIMD
 //!
@@ -37,22 +47,32 @@
 //!
 //! # Safety
 //!
-//! The main `jxl` crate forbids unsafe code in every feature configuration.
+//! The main `zenjxl-decoder` crate forbids unsafe code in every feature configuration.
 //!
 //! # Features
 //!
-//! - `threads` -- rayon-based parallel group decode and render.
+//! - `std` (default) -- standard library integration (`BufReader` input, `std::io::Error`, `Mutex`).
+//! - `all-simd` (default) / `sse42` / `avx` / `avx512` / `neon` / `wasm128` -- SIMD backends.
+//! - `threads` -- rayon-based parallel group decode and render (implies `std`).
 //! - `cms` -- [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC profile transforms
-//!   (required for CMYK input).
-//! - `brob` -- brotli decompression of `brob`-wrapped `Exif` / `xml ` metadata boxes.
+//!   (required for CMYK input; implies `std`).
+//! - `brob` -- brotli decompression of `brob`-wrapped `Exif` / `xml ` metadata boxes (implies `std`).
 //! - `jpeg` -- lossless JPEG reconstruction from JXL containers (implies `brob`).
-//! - `all-simd` / `sse42` / `avx` / `avx512` / `neon` / `wasm128` -- SIMD backends.
 //!
 //! # License
 //!
 //! BSD-3-Clause, matching upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs).
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
+
+extern crate alloc;
+// `libm` and `atomic_refcell` back the `no_std` paths; Cargo features are
+// additive so they remain direct dependencies when `std` is enabled.
+#[cfg(feature = "std")]
+use atomic_refcell as _;
+#[cfg(feature = "std")]
+use libm as _;
 
 // Enables `at!()` source-location tracking (`whereat`) and clickable GitHub
 // links in error traces. The `path` matches this crate's location within the
@@ -60,7 +80,10 @@
 whereat::define_at_crate_info!(path = "zenjxl-decoder/");
 
 pub mod api;
-pub use api::{decode, decode_with, read_header, read_header_with};
+pub use api::{
+    Error, ErrorClass, JxlDecoderLimits, JxlDecoderOptions, JxlImage, JxlImageInfo, Result, decode,
+    decode_with, read_header, read_header_with,
+};
 #[cfg(feature = "jpeg")]
 pub use api::{reconstruct_jpeg, reconstruct_jpeg_with};
 pub(crate) mod bit_reader;
@@ -84,6 +107,7 @@ pub mod __bench_kernels {
     pub use crate::transforms::*;
 }
 pub(crate) mod util;
+pub(crate) use util::profiling::profile;
 
 #[cfg(feature = "jpeg")]
 pub(crate) mod jpeg;

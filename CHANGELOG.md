@@ -8,11 +8,46 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
 
 ## [Unreleased]
 
+### 0.5.0 (in preparation)
+
+#### Migrating from 0.4.0
+
+**True `no_std + alloc` support.** `zenjxl-decoder` and `zenjxl-decoder-simd`
+now build with `#![no_std]` + `alloc` when `default-features = false` (verified
+on `thumbv7em-none-eabihf`, `aarch64-unknown-none`, and
+`wasm32-unknown-unknown`). Default features are now `["std", "all-simd"]`.
+`threads`, `cms`, `brob`, `jpeg`, `profiling`, `Error::IOError`, and
+`impl JxlBitstreamInput for BufReader<R>` are gated on `std`. The `byteorder`
+dependency has been removed.
+
+**Single unified `how-far` `Pulse` route.** Cancellation and progress reporting
+now share one interface through [`how-far`](https://docs.rs/how-far) (`Pulse`,
+`SharedPulse`, `NoPulse`, `StopOnly`, `WithStop` re-exported from `api`).
+
+**Signature and type changes**
+
+| 0.4.0 | 0.5.0 |
+|---|---|
+| `allow-unsafe` feature & `JxlOutputBuffer::new_from_ptr` | removed (`#![forbid(unsafe_code)]` unconditionally); pass `&mut [u8]` to `new` / `new_with_stride` |
+| `JxlBitstreamInput::read(&mut [IoSliceMut<'_>]) -> std::io::Result<usize>` | `read(&mut [&mut [u8]]) -> crate::api::Result<usize>` (`no_std`-native; `available_bytes` and `skip` also return `api::Result<usize>`) |
+| `JxlDecoderOptions::stop: Arc<dyn Stop>` & `with_stop(Arc<dyn Stop>)` | `pulse()` getter, `with_pulse(impl Pulse + 'static)`, and `with_stop(impl Stop + 'static)` (accepts bare tokens or `Arc<dyn Stop>`; `.with_stop(s).with_pulse(p)` and `.with_pulse(p).with_stop(s)` both compose cleanly) |
+| `process_with_stop`, `flush_pixels_with_stop`, `skip_frame_with_stop` (8 methods) | removed; use `process_with_pulse`, `flush_pixels_with_pulse`, `skip_frame_with_pulse` (wrap `&dyn Stop` without allocation via `&StopOnly::borrowed(stop)`) |
+| `JxlDecoderOptions::recover_partial_image` + `parallel_streaming_batches` booleans | `StreamingMode::{Incremental, RecoverPartial, ParallelBatches}` via `with_streaming_mode` / `streaming_mode()` (and `set_streaming_mode` on `JxlDecoderInner`) |
+| Public fields on `JxlDecoderOptions` and `JxlDecoderLimits` | crate-private fields with fluent `with_*` builders, `&self` getters, `limits_mut()`, `set_desired_intensity_target`, `set_cms`, and `JxlDecoderLimits::set_max_*` |
+| `JxlDecoder<WithImageInfo>::start_new_frame(..) -> ()` + `try_start_new_frame(..) -> Result<()>` | single fallible `start_new_frame(..) -> Result<()>`; `try_start_new_frame` removed |
+| `api::{JxlDecoderInner, OwnedRawImage, Image, ImageDataType, DataTypeTag, ImageRect, ImageRectMut, RawImageRect, RawImageRectMut, print_profile_report}` | moved to `api::low_level::*` |
+| `OwnedRawImage::new_uninit`, `Image::new_uninit` | removed (identical to `new`) |
+| `profile!` macro export & `api::compute_md5` | crate-private (`pub(crate)`) |
+
+#### Highlights since 0.4.0
+
+- **Root ergonomics & `Debug`:** re-exported `Error`, `ErrorClass`, `JxlDecoderLimits`, `JxlDecoderOptions`, `JxlImage`, `JxlImageInfo`, and `Result` at crate root alongside `decode_with` / `read_header_with`; implemented `Debug` for `JxlBasicInfo`, `ToneMapping`, `JxlImageInfo`, `JxlDecoderOptions`, and `JxlImage` (compact `data_len` summary).
+- **Native streaming & parallel batching:** explicit EOF trailer handling, bounded fallible `SmallBuffer` growth, `StreamingMode::ParallelBatches` for multithreaded incremental streams without preview flushes, and real completed `(group, pass)` `how-far` progress reporting.
+- **Modular architecture & conformance:** decomposed monolithic decoder/color/render modules (`< 2,000` lines per production file), added comprehensive self-contained JXL feature conformance vectors, and kept 40/40 `libjxl/conformance` passing.
+
 ### Queued breaking changes
 <!-- Breaking changes that will ship together in the next 0.x minor release.
      Add items here as you discover them. Do NOT ship these piecemeal. -->
-- Removed `allow-unsafe` and `JxlOutputBuffer::new_from_ptr`. Pass an
-  initialized mutable byte slice to `new` or `new_with_stride`.
 - Consider upstream jxl-rs `d7ecec1`'s `set_pixel_format(..) -> Result`,
   which rejects format changes after the first frame header. Not needed for
   safety here: format changes between frames decode correctly

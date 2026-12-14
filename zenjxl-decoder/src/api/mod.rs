@@ -5,6 +5,8 @@
 
 // #![warn(missing_docs)]
 
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 mod color;
 mod convenience;
 mod data_types;
@@ -30,7 +32,8 @@ pub use convenience::{reconstruct_jpeg, reconstruct_jpeg_with};
 pub use data_types::*;
 pub use decoder::*;
 pub use enough::{Stop, StopReason, Unstoppable};
-pub use inner::*;
+pub use how_far::{NoPulse, Pulse, SharedPulse, StopOnly, WithStop};
+pub(crate) use inner::JxlDecoderInner;
 pub use input::*;
 #[cfg(feature = "cms")]
 pub use lcms_wrapper::*;
@@ -40,11 +43,8 @@ pub use signature::*;
 // Error types
 pub use crate::error::{Error, ErrorClass, Result};
 
-// Image types used by CLI/fuzz for output buffer construction
-pub use crate::image::{
-    DataTypeTag, Image, ImageDataType, ImageRect, ImageRectMut, OwnedRawImage, RawImageRect,
-    RawImageRectMut, Rect,
-};
+// Geometry type shared by high-level and low-level APIs
+pub use crate::image::Rect;
 
 // Header types that appear in public API structs
 pub use crate::headers::color_encoding::RenderingIntent;
@@ -58,9 +58,21 @@ pub use crate::container::gain_map::GainMapBundle;
 // Point type used in Error variants
 pub use crate::features::spline::Point;
 
-// Profiling (feature-gated, used by CLI)
-#[cfg(feature = "profiling")]
-pub use crate::util::profiling::print_profile_report;
+/// Low-level decoder state machine and aligned image-buffer primitives.
+///
+/// Most callers should use the top-level convenience functions ([`decode`],
+/// [`decode_with`], [`read_header`]) or the typestate [`JxlDecoder`] API.
+/// This module exposes the untyped [`JxlDecoderInner`] state machine and the
+/// cache-line-aligned image buffer types used by CLI tools and codec wrappers.
+pub mod low_level {
+    pub use super::inner::JxlDecoderInner;
+    pub use crate::image::{
+        DataTypeTag, Image, ImageDataType, ImageRect, ImageRectMut, OwnedRawImage, RawImageRect,
+        RawImageRectMut,
+    };
+    #[cfg(feature = "profiling")]
+    pub use crate::util::profiling::print_profile_report;
+}
 
 /// This type represents the return value of a function that reads input from a bitstream. The
 /// variant `Complete` indicates that the operation was completed successfully, and its return
@@ -93,7 +105,7 @@ impl<T> ProcessingResult<T, ()> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ToneMapping {
     pub intensity_target: f32,
@@ -102,7 +114,7 @@ pub struct ToneMapping {
     pub linear_below: f32,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct JxlBasicInfo {
     /// Dimensions of the pixel data the decoder will emit, in the order the

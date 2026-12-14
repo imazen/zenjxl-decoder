@@ -10,6 +10,8 @@ use crate::{
     entropy_coding::{decode::unpack_signed, huffman::Table, hybrid_uint::HybridUint},
     util::{MemoryGuard, MemoryTracker},
 };
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
 
 const WINDOW_BITS: u32 = 12;
 
@@ -39,7 +41,7 @@ impl FusedRleLut {
         min_symbol: u32,
         tracker: &MemoryTracker,
     ) -> Option<Self> {
-        let bytes = std::mem::size_of::<[u32; RLE_TABLE_SIZE]>() as u64;
+        let bytes = core::mem::size_of::<[u32; RLE_TABLE_SIZE]>() as u64;
         tracker.try_allocate(bytes).ok()?;
         let memory = MemoryGuard::new(tracker.clone(), bytes);
         let mut entries = Vec::new();
@@ -113,7 +115,7 @@ pub(crate) struct FusedPrefixLut {
 
 impl FusedPrefixLut {
     pub(super) fn build(table: &Table, uint: &HybridUint, tracker: &MemoryTracker) -> Option<Self> {
-        let bytes = std::mem::size_of::<[u32; TABLE_SIZE]>() as u64;
+        let bytes = core::mem::size_of::<[u32; TABLE_SIZE]>() as u64;
         tracker.try_allocate(bytes).ok()?;
         let memory = MemoryGuard::new(tracker.clone(), bytes);
         let mut entries = Vec::new();

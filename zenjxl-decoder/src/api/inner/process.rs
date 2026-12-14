@@ -3,10 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{
-    io::IoSliceMut,
-    ops::{Deref, Range},
-};
+use alloc::{vec, vec::Vec};
+use core::ops::{Deref, Range};
 use whereat::at;
 
 use crate::error::Result;
@@ -27,7 +25,7 @@ pub(super) struct SmallBuffer {
 impl SmallBuffer {
     pub(super) fn refill(
         &mut self,
-        mut get_input: impl FnMut(&mut [IoSliceMut]) -> Result<usize, std::io::Error>,
+        mut get_input: impl FnMut(&mut [&mut [u8]]) -> Result<usize>,
         max: Option<usize>,
     ) -> Result<usize> {
         let mut total = 0;
@@ -53,8 +51,7 @@ impl SmallBuffer {
             } else {
                 self.buf.len()
             };
-            let num = get_input(&mut [IoSliceMut::new(&mut self.buf[self.range.end..stop])])
-                .map_err(|e| at!(crate::error::Error::from(e)))?;
+            let num = get_input(&mut [&mut self.buf[self.range.end..stop]])?;
             total += num;
             self.range.end += num;
             if num == 0 {
@@ -64,7 +61,7 @@ impl SmallBuffer {
         Ok(total)
     }
 
-    pub(super) fn take(&mut self, mut buffers: &mut [IoSliceMut]) -> usize {
+    pub(super) fn take(&mut self, mut buffers: &mut [&mut [u8]]) -> usize {
         let mut num = 0;
         while !self.range.is_empty() {
             let Some((buf, rest)) = buffers.split_first_mut() else {
@@ -183,7 +180,7 @@ struct CombinedStop<'a> {
 impl enough::Stop for CombinedStop<'_> {
     #[track_caller]
     #[inline]
-    fn check(&self) -> std::result::Result<(), enough::StopReason> {
+    fn check(&self) -> core::result::Result<(), enough::StopReason> {
         self.retained.check()?;
         self.step.check()
     }
@@ -212,45 +209,36 @@ impl JxlDecoderInner {
         input: &mut dyn JxlBitstreamInput,
         buffers: Option<&mut [JxlOutputBuffer]>,
     ) -> Result<ProcessingResult<(), ()>> {
-        self.process_inner(input, buffers, None, None)
+        self.process_inner(input, buffers, None)
     }
 
     /// Like [`Self::process`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token (including any upcast `&dyn how_far::Pulse`)
-    /// alongside the decoder's retained
-    /// [`JxlDecoderOptions::stop`](crate::api::JxlDecoderOptions::stop).
+    /// [`how_far::Pulse`] alongside the decoder's retained
+    /// [`JxlDecoderOptions::pulse`](crate::api::JxlDecoderOptions::pulse).
     ///
-    /// Both tokens are checked during box parsing, header/ICC parsing,
-    /// `scan_frames_only` frame skipping, trailing-box draining, and frame
-    /// decode/render. Exact [`enough::StopReason`] variants (`Cancelled`,
-    /// `TimedOut`, etc.) are preserved through `whereat::At<Error>`.
+    /// Callers with a bare `&dyn enough::Stop` can wrap it without allocation
+    /// via [`how_far::StopOnly::borrowed`]. Both cancellation tokens are
+    /// checked during box parsing, header/ICC parsing, `scan_frames_only`
+    /// frame skipping, trailing-box draining, and frame decode/render; exact
+    /// [`enough::StopReason`] variants (`Cancelled`, `TimedOut`, etc.) are
+    /// preserved through `whereat::At<Error>`.
+    ///
+    /// Each decoded HF `(group, pass)` of a visible frame advances the active
+    /// reporting pulse by `1` after the group finishes decoding (never on raw
+    /// byte arrival alone and never for skipped/hidden frames). The total for
+    /// the active frame is [`Self::current_frame_work_units`]. When
+    /// `pulse.may_report()` is `true`, progress is reported to `pulse`;
+    /// otherwise progress falls back to the retained
+    /// [`JxlDecoderOptions::pulse`](crate::api::JxlDecoderOptions::pulse) if
+    /// its `may_report()` is `true`. When neither reports, progress reporting
+    /// is bypassed. The caller retains ownership of `pulse`; this method never
+    /// calls `split` or finishes `pulse`.
     ///
     /// Once a stop trips, this decoder enters a terminal stopped state: further
     /// `process*` / `flush_pixels*` / `start_new_frame` calls return the same
     /// stop reason until [`Self::reset`] or [`Self::rewind`] is called. Normal
     /// [`ProcessingResult::NeedsMoreInput`] suspensions remain resumable with a
-    /// fresh per-call token on the next call.
-    #[inline(never)]
-    pub fn process_with_stop(
-        &mut self,
-        input: &mut dyn JxlBitstreamInput,
-        buffers: Option<&mut [JxlOutputBuffer]>,
-        stop: &dyn enough::Stop,
-    ) -> Result<ProcessingResult<(), ()>> {
-        self.process_inner(input, buffers, Some(stop), None)
-    }
-
-    /// Like [`Self::process_with_stop`], while also reporting real completed
-    /// `(group, pass)` decode work to `pulse` when `pulse.may_report()` is
-    /// `true`.
-    ///
-    /// Each decoded HF `(group, pass)` of a visible frame advances `pulse` by
-    /// `1` after the group finishes decoding (never on raw byte arrival alone
-    /// and never for skipped/hidden frames). The total for the active frame is
-    /// [`Self::current_frame_work_units`]. When `pulse.may_report()` is
-    /// `false` (e.g. `NoPulse` or `StopOnly`), no progress calls are made.
-    /// The caller retains ownership of `pulse`; this method never calls `split`
-    /// or finishes `pulse`.
+    /// fresh per-call pulse on the next call.
     #[inline(never)]
     pub fn process_with_pulse(
         &mut self,
@@ -258,27 +246,24 @@ impl JxlDecoderInner {
         buffers: Option<&mut [JxlOutputBuffer]>,
         pulse: &dyn how_far::Pulse,
     ) -> Result<ProcessingResult<(), ()>> {
-        let report = pulse.may_report().then_some(pulse as &dyn how_far::Report);
-        self.process_inner(input, buffers, Some(pulse), report)
+        self.process_inner(input, buffers, Some(pulse))
     }
 
     fn process_inner(
         &mut self,
         input: &mut dyn JxlBitstreamInput,
         buffers: Option<&mut [JxlOutputBuffer]>,
-        step_stop: Option<&dyn enough::Stop>,
-        report: Option<&dyn how_far::Report>,
+        step_pulse: Option<&dyn how_far::Pulse>,
     ) -> Result<ProcessingResult<(), ()>> {
         if let Some(reason) = self.stopped {
             return Err(whereat::at!(crate::error::Error::from(reason)));
         }
-        if self.options.recover_partial_image
-            && (self.options.parallel_streaming_batches
-                || self
-                    .codestream_parser
-                    .frame
-                    .as_ref()
-                    .is_some_and(|f| f.is_parallel_streaming_locked()))
+        if self.options.streaming_mode == crate::api::StreamingMode::RecoverPartial
+            && self
+                .codestream_parser
+                .frame
+                .as_ref()
+                .is_some_and(|f| f.is_parallel_streaming_locked())
         {
             return Err(whereat::at!(
                 crate::error::Error::ParallelStreamingFlushUnsupported
@@ -298,15 +283,20 @@ impl JxlDecoderInner {
         self.validate_raw_output()?;
         let result = {
             let options = &self.options;
-            let retained: &dyn enough::Stop = &*options.stop;
+            let retained: &dyn how_far::Pulse = options.pulse.as_pulse();
             let combined;
-            let active_stop: &dyn enough::Stop = match step_stop {
+            let active_stop: &dyn enough::Stop = match step_pulse {
                 Some(step) if retained.may_stop() && step.may_stop() => {
                     combined = CombinedStop { retained, step };
                     &combined
                 }
                 Some(step) if step.may_stop() => step,
                 _ => retained,
+            };
+            let report: Option<&dyn how_far::Report> = match step_pulse {
+                Some(step) if step.may_report() => Some(step as &dyn how_far::Report),
+                _ if retained.may_report() => Some(retained as &dyn how_far::Report),
+                _ => None,
             };
             self.codestream_parser.process(
                 &mut self.box_parser,
@@ -329,7 +319,7 @@ impl JxlDecoderInner {
             Err(e)
                 if matches!(e.error(), crate::error::Error::OutOfBounds(_))
                     && self.codestream_ended()
-                    && !self.options.recover_partial_image =>
+                    && self.options.streaming_mode != crate::api::StreamingMode::RecoverPartial =>
             {
                 Err(whereat::at!(
                     crate::error::Error::UnexpectedCodestreamBoxEnd
@@ -357,7 +347,7 @@ impl JxlDecoderInner {
         if format.extra_channel_format.len() != info.extra_channels.len() {
             return Err(reject("one format entry per source extra channel"));
         }
-        if std::iter::once(&format.color_data_format)
+        if core::iter::once(&format.color_data_format)
             .chain(format.extra_channel_format.iter())
             .flatten()
             .any(|f| !matches!(f, JxlDataFormat::F32 { .. }))
@@ -407,28 +397,31 @@ impl JxlDecoderInner {
     }
 
     /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside
-    /// [`JxlDecoderOptions::stop`](crate::api::JxlDecoderOptions::stop).
-    pub fn flush_pixels_with_stop(
+    /// [`how_far::Pulse`] alongside
+    /// [`JxlDecoderOptions::pulse`](crate::api::JxlDecoderOptions::pulse).
+    ///
+    /// Callers with a bare `&dyn enough::Stop` can wrap it without allocation
+    /// via [`how_far::StopOnly::borrowed`].
+    pub fn flush_pixels_with_pulse(
         &mut self,
         buffers: &mut [JxlOutputBuffer],
-        stop: &dyn enough::Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> Result<bool> {
-        self.flush_pixels_inner(buffers, Some(stop))
+        self.flush_pixels_inner(buffers, Some(pulse))
     }
 
     fn flush_pixels_inner(
         &mut self,
         buffers: &mut [JxlOutputBuffer],
-        step_stop: Option<&dyn enough::Stop>,
+        step_pulse: Option<&dyn how_far::Pulse>,
     ) -> Result<bool> {
         if let Some(reason) = self.stopped {
             return Err(whereat::at!(crate::error::Error::from(reason)));
         }
         let check_err = {
-            let retained: &dyn enough::Stop = &*self.options.stop;
+            let retained: &dyn enough::Stop = self.options.pulse.as_pulse();
             let combined;
-            let active_stop: &dyn enough::Stop = match step_stop {
+            let active_stop: &dyn enough::Stop = match step_pulse {
                 Some(step) if retained.may_stop() && step.may_stop() => {
                     combined = CombinedStop { retained, step };
                     &combined
@@ -444,7 +437,7 @@ impl JxlDecoderInner {
             }
             return Err(err);
         }
-        if self.options.parallel_streaming_batches
+        if self.options.streaming_mode == crate::api::StreamingMode::ParallelBatches
             || self
                 .codestream_parser
                 .frame
@@ -473,9 +466,9 @@ impl JxlDecoderInner {
         let mut input: &[u8] = &[];
         let result = {
             let options = &self.options;
-            let retained: &dyn enough::Stop = &*options.stop;
+            let retained: &dyn enough::Stop = options.pulse.as_pulse();
             let combined;
-            let active_stop: &dyn enough::Stop = match step_stop {
+            let active_stop: &dyn enough::Stop = match step_pulse {
                 Some(step) if retained.may_stop() && step.may_stop() => {
                     combined = CombinedStop { retained, step };
                     &combined
@@ -520,8 +513,11 @@ mod small_buffer_tests {
         b.inject_bytes_front((0u8..27).collect()).unwrap();
         assert_eq!(b.consume(13), 13);
         let mut src: &[u8] = &[100, 101];
-        b.refill(|bufs| std::io::Read::read_vectored(&mut src, bufs), None)
-            .unwrap();
+        b.refill(
+            |bufs| crate::api::JxlBitstreamInput::read(&mut src, bufs),
+            None,
+        )
+        .unwrap();
         assert_eq!(&b[..14], &(13u8..27).collect::<Vec<_>>()[..]);
     }
 
@@ -529,8 +525,11 @@ mod small_buffer_tests {
     fn enlarge_enforces_memory_limit_and_clamps_within_budget() {
         let mut b = SmallBuffer::new(16);
         let mut src: &[u8] = &[0xAB; 8];
-        b.refill(|bufs| std::io::Read::read_vectored(&mut src, bufs), None)
-            .unwrap();
+        b.refill(
+            |bufs| crate::api::JxlBitstreamInput::read(&mut src, bufs),
+            None,
+        )
+        .unwrap();
         assert_eq!(b.len(), 8);
         assert!(!b.can_read_more());
 

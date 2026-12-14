@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{collections::BTreeSet, sync::Arc};
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
+use alloc::{collections::BTreeSet, sync::Arc};
 use whereat::at;
 
 #[cfg(feature = "jpeg")]
@@ -146,8 +148,6 @@ pub struct DecoderState {
     pub embedded_color_profile: Option<JxlColorProfile>,
     /// Security limits for decoding. Stored here to propagate through frame decoding.
     pub limits: crate::api::JxlDecoderLimits,
-    /// Cooperative cancellation / timeout handle.
-    pub stop: std::sync::Arc<dyn enough::Stop>,
     /// Memory tracker for enforcing max_memory_bytes limits.
     pub memory_tracker: MemoryTracker,
     /// Desired display intensity target in nits. When set, the decoder applies
@@ -187,7 +187,7 @@ impl DecoderState {
         Self {
             file_header,
             reference_frames: Arc::new([None, None, None, None]),
-            lf_frames: std::array::from_fn(|_| None),
+            lf_frames: core::array::from_fn(|_| None),
             render_spotcolors: true,
             coalescing: true,
             #[cfg(test)]
@@ -203,7 +203,6 @@ impl DecoderState {
             desired_intensity_target: None,
             embedded_color_profile: None,
             limits: crate::api::JxlDecoderLimits::default(),
-            stop: std::sync::Arc::new(enough::Unstoppable),
             memory_tracker: MemoryTracker::unlimited(),
             parallel: false,
             lf_frame_was_rendered: false,
@@ -227,8 +226,8 @@ impl DecoderState {
     }
 }
 
-impl std::fmt::Debug for DecoderState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for DecoderState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DecoderState")
             .field("visible_frame_index", &self.visible_frame_index)
             .field("nonvisible_frame_index", &self.nonvisible_frame_index)
@@ -274,7 +273,7 @@ pub struct Frame {
     #[cfg(test)]
     use_simple_pipeline: bool,
     #[cfg(test)]
-    render_pipeline: Option<Box<dyn std::any::Any>>,
+    render_pipeline: Option<Box<dyn core::any::Any>>,
     #[cfg(not(test))]
     render_pipeline: Option<Box<crate::render::LowMemoryRenderPipeline>>,
     reference_frame_data: Option<Vec<Image<f32>>>,

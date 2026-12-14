@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::ops::Range;
+use core::ops::Range;
 
 use crate::{
     api::JxlOutputBuffer,
@@ -330,7 +330,7 @@ pub(crate) fn render(
             let group_dim = 1 << view.shared.log_group_size;
             let group = gy * view.shared.group_count.0 + gx;
             let input = view.input_buffer(group);
-            let planes = std::array::from_fn(|c| input.data[c].as_ref().unwrap());
+            let planes = core::array::from_fn(|c| input.data[c].as_ref().unwrap());
             let start_x = (image_area.origin.0 - gx * group_dim) * size_of::<i32>();
             let end_x = start_x + image_area.size.0 * size_of::<i32>();
             let start_y = image_area.origin.1 - gy * group_dim;

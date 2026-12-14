@@ -10,14 +10,23 @@
 //! listing keyframe byte offsets in the codestream, timestamps, and
 //! frame counts.
 
-use std::num::NonZero;
+use alloc::vec::Vec;
+use core::num::NonZero;
 use whereat::at;
 
-use byteorder::{BigEndian, ReadBytesExt};
-
 use crate::error::{Error, Result};
-use crate::icc::read_varint_from_reader;
+use crate::icc::read_varint_from_slice;
 use crate::util::NewWithCapacity;
+
+fn read_u32_be(reader: &mut &[u8]) -> Result<u32> {
+    let bytes: [u8; 4] = reader
+        .get(..4)
+        .ok_or_else(|| at!(Error::InvalidBox))?
+        .try_into()
+        .unwrap();
+    *reader = &reader[4..];
+    Ok(u32::from_be_bytes(bytes))
+}
 
 /// A single entry in the frame index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,21 +84,14 @@ impl FrameIndexBox {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut reader = data;
 
-        let nf = read_varint_from_reader(&mut reader)?;
+        let nf = read_varint_from_slice(&mut reader)?;
         if nf > u32::MAX as u64 {
             return Err(at!(Error::InvalidBox));
         }
         let nf = nf as usize;
 
-        let tnum = reader
-            .read_u32::<BigEndian>()
-            .map_err(|_| Error::InvalidBox)?;
-        let tden = NonZero::new(
-            reader
-                .read_u32::<BigEndian>()
-                .map_err(|_| Error::InvalidBox)?,
-        )
-        .ok_or(Error::InvalidBox)?;
+        let tnum = read_u32_be(&mut reader)?;
+        let tden = NonZero::new(read_u32_be(&mut reader)?).ok_or(Error::InvalidBox)?;
 
         // Each entry requires at least 3 bytes (three varints, min 1 byte each).
         // Cap the pre-allocation to avoid OOM from a crafted NF value.
@@ -99,9 +101,9 @@ impl FrameIndexBox {
         let mut absolute_offset: u64 = 0;
 
         for _ in 0..nf {
-            let off_delta = read_varint_from_reader(&mut reader)?;
-            let duration_ticks = read_varint_from_reader(&mut reader)?;
-            let frame_count = read_varint_from_reader(&mut reader)?;
+            let off_delta = read_varint_from_slice(&mut reader)?;
+            let duration_ticks = read_varint_from_slice(&mut reader)?;
+            let frame_count = read_varint_from_slice(&mut reader)?;
 
             absolute_offset = absolute_offset
                 .checked_add(off_delta)

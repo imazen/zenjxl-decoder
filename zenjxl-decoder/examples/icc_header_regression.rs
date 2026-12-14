@@ -19,8 +19,8 @@ fn main() {
     let data = std::fs::read(&args[0]).expect("read regression stream");
     let expected = std::fs::read(&args[1]).expect("read expected profile");
     for chunk in [usize::MAX, 1, 7, 257] {
-        let mut options = JxlDecoderOptions::default();
-        options.limits = zenjxl_decoder::api::JxlDecoderLimits::unlimited();
+        let options = JxlDecoderOptions::default()
+            .with_limits(zenjxl_decoder::api::JxlDecoderLimits::unlimited());
         let mut state = JxlDecoder::<states::Initialized>::new(options);
         let (mut consumed, mut offered) = (0, 0usize);
         let mut calls = 0;

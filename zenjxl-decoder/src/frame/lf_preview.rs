@@ -21,6 +21,8 @@ use crate::{
     },
     util::{f16, mirror},
 };
+#[cfg(not(feature = "std"))]
+use alloc::vec;
 
 impl Frame {
     #[allow(clippy::too_many_arguments)]
@@ -197,7 +199,7 @@ impl Frame {
                 macro_rules! convert {
                     ($s: expr, $t: ty) => {
                         for c in 0..3 {
-                            let input_rows_refs = std::iter::once(
+                            let input_rows_refs = core::iter::once(
                                 &upsampled_rows[c].get_row(uy)[RowBuffer::x0_offset::<f32>()..],
                             )
                             .collect();

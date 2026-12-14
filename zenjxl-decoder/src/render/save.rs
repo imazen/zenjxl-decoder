@@ -9,6 +9,8 @@ use crate::{
     headers::Orientation,
     image::DataTypeTag,
 };
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use whereat::at;
 
 #[derive(Debug)]
@@ -96,8 +98,8 @@ impl SaveStage {
     }
 }
 
-impl std::fmt::Display for SaveStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SaveStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "save channels {:?} (type {:?} {:?})",

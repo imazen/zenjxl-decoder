@@ -43,8 +43,8 @@ impl ToLinearStage {
     }
 }
 
-impl std::fmt::Display for ToLinearStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ToLinearStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let channel = self.first_channel;
         write!(
             f,
@@ -126,7 +126,7 @@ impl RenderPipelineInPlaceStage for ToLinearStage {
         _position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         to_linear_process_dispatch(&self.tf, xsize, row)
     }

@@ -48,8 +48,7 @@ fn native_empty_dht_and_zero_symbol_table_reconstruct_exactly() {
             "{label}: complete rendered frame"
         );
         for dither in [false, true] {
-            let mut options = zenjxl_decoder::api::JxlDecoderOptions::default();
-            options.dither_u8 = dither;
+            let options = zenjxl_decoder::api::JxlDecoderOptions::default().with_dither_u8(dither);
             let actual = zenjxl_decoder::reconstruct_jpeg_with(&stream, options)
                 .unwrap_or_else(|error| panic!("{label}, dither={dither}: {error}"))
                 .unwrap_or_else(|| panic!("{label}: native control retains JBRD"));

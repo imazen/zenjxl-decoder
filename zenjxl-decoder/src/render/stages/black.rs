@@ -22,8 +22,8 @@ pub struct BlackChannelStage {
     black_c: usize,
 }
 
-impl std::fmt::Display for BlackChannelStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for BlackChannelStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "black channel stage for channel {}", self.black_c)
     }
 }
@@ -48,7 +48,7 @@ impl RenderPipelineInPlaceStage for BlackChannelStage {
         _position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let [row_c, row_m, row_y, row_k] = row else {
             panic!(
