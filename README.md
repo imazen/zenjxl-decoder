@@ -229,7 +229,7 @@ Against [codec-corpus](https://github.com/imazen/codec-corpus) (184 JXL files wi
 Default builds (`#![forbid(unsafe_code)]`) depend only on pure-Rust crates:
 
 - **Imazen / Zen foundations:** [`archmage`](https://crates.io/crates/archmage), [`magetypes`](https://crates.io/crates/magetypes), [`enough`](https://crates.io/crates/enough), [`how-far`](https://crates.io/crates/how-far), [`whereat`](https://crates.io/crates/whereat), plus workspace crates `zenjxl-decoder-simd` and `zenjxl-decoder-macros`.
-- **Core utilities:** `aligned-vec`, `array-init`, `atomic_refcell`, `bytemuck`, `libm`, `num-derive`, `num-traits`, `pastey`, `smallvec`, `thiserror`.
+- **Core utilities:** `atomic_refcell`, `bytemuck`, `libm`, `num-derive`, `num-traits`, `smallvec`, `thiserror`.
 - **Optional (feature-gated, off by default):** [`lcms`](https://crates.io/crates/lcms) (`cms`, pure-Rust Imazen port of Little CMS 2.20), `brotli` (`brob` / `jpeg`), `rayon` (`threads`), `tracing` (`tracing`).
 
 ## License & Support
