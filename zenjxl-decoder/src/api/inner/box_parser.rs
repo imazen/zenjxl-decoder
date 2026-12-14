@@ -242,10 +242,10 @@ impl BoxParser {
     /// would leave the parser looking for the *next box in the file* while the
     /// following indices are still held here -- at end of file that is an
     /// unsatisfiable read, reported as a truncated file.
-    fn try_inject_next_buffered_jxlp(&mut self) {
+    fn try_inject_next_buffered_jxlp(&mut self) -> Result<()> {
         while let Some(next) = self.next_expected_jxlp_index() {
             let Some((payload, is_last)) = self.ooo_jxlp.buffered.remove(&next) else {
-                return;
+                return Ok(());
             };
             self.box_type = if is_last {
                 CodestreamBoxType::LastJxlp
@@ -257,10 +257,11 @@ impl BoxParser {
                 continue;
             }
             let len = payload.len() as u64;
-            self.box_buffer.inject_bytes_front(payload);
+            self.box_buffer.inject_bytes_front(payload)?;
             self.state = ParseState::CodestreamBox(len);
-            return;
+            return Ok(());
         }
+        Ok(())
     }
 
     /// Take the accumulated JBRD box data, if any was found.
@@ -334,7 +335,7 @@ impl BoxParser {
                 }
                 return Err(at!(Error::OutOfBounds(want)));
             }
-            self.consume_codestream(skipped as u64);
+            self.consume_codestream(skipped as u64)?;
         }
     }
 
@@ -437,7 +438,7 @@ impl BoxParser {
                     // An empty codestream box (e.g. a `jxlp` with an index but no
                     // payload) contributes nothing; look for the next box.
                     self.state = ParseState::BoxNeeded;
-                    self.try_inject_next_buffered_jxlp();
+                    self.try_inject_next_buffered_jxlp()?;
                 }
                 ParseState::FtypHead {
                     head,
@@ -932,19 +933,20 @@ impl BoxParser {
         });
     }
 
-    pub(super) fn consume_codestream(&mut self, amount: u64) {
+    pub(super) fn consume_codestream(&mut self, amount: u64) -> Result<()> {
         self.codestream_consumed += amount;
         if let ParseState::CodestreamBox(cb) = &mut self.state {
             if *cb != u64::MAX {
                 *cb = cb.checked_sub(amount).unwrap();
                 if *cb == 0 {
                     self.state = ParseState::BoxNeeded;
-                    self.try_inject_next_buffered_jxlp();
+                    self.try_inject_next_buffered_jxlp()?;
                 }
             }
         } else if amount != 0 {
             unreachable!()
         }
+        Ok(())
     }
 }
 
@@ -1172,7 +1174,7 @@ mod tests {
         assert!(parser.gain_map.take().is_some());
         // Seeking back can revisit the same box without inventing a duplicate.
         parser.reset_for_codestream_seek(42, 0, super::CodestreamBoxType::Jxlc);
-        parser.consume_codestream(0);
+        parser.consume_codestream(0).unwrap();
         assert_eq!(
             parser
                 .get_more_codestream(&mut boxed.as_slice(), &enough::Unstoppable)
@@ -1180,7 +1182,7 @@ mod tests {
             0
         );
         parser.reset_for_codestream_seek(43, 0, super::CodestreamBoxType::Jxlc);
-        parser.consume_codestream(0);
+        parser.consume_codestream(0).unwrap();
         assert!(matches!(
             parser
                 .get_more_codestream(&mut boxed.as_slice(), &enough::Unstoppable)

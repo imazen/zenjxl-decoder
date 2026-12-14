@@ -105,24 +105,62 @@ impl SmallBuffer {
     /// spliced bytes, a payload shorter than the next box header would leave
     /// a buffer that [`Self::refill`] can never fill up to a whole header, and
     /// the box parser would ask for more input forever without consuming any.
-    pub(super) fn inject_bytes_front(&mut self, data: Vec<u8>) {
+    pub(super) fn inject_bytes_front(&mut self, data: Vec<u8>) -> Result<()> {
         if data.is_empty() {
-            return;
+            return Ok(());
         }
         let capacity = self.buf.len();
+        let tail = &self.buf[self.range.clone()];
+        let live = data.len().checked_add(tail.len()).ok_or_else(|| {
+            at!(crate::error::Error::LimitExceeded {
+                resource: "memory_bytes",
+                actual: u64::MAX,
+                limit: usize::MAX as u64,
+            })
+        })?;
+        let target_len = live.max(capacity);
         let mut combined = data;
-        combined.extend_from_slice(&self.buf[self.range.clone()]);
-        let live = combined.len();
+        combined
+            .try_reserve(target_len - combined.len())
+            .map_err(|e| at!(crate::error::Error::OutOfMemory(e)))?;
+        combined.extend_from_slice(tail);
         if live < capacity {
             combined.resize(capacity, 0);
         }
         self.buf = combined;
         self.range = 0..live;
+        Ok(())
     }
 
-    pub(super) fn enlarge(&mut self) {
+    pub(super) fn enlarge(&mut self, max_bytes: Option<usize>) -> Result<()> {
         // Note: we need a *4 here because doubling the buffer size might still not allow refill() to make progress.
-        self.buf.resize(self.buf.len() * 4, 0);
+        let desired = self.buf.len().checked_mul(4).ok_or_else(|| {
+            at!(crate::error::Error::LimitExceeded {
+                resource: "memory_bytes",
+                actual: u64::MAX,
+                limit: max_bytes.unwrap_or(usize::MAX) as u64,
+            })
+        })?;
+        let target = if let Some(limit) = max_bytes {
+            let clamped = desired.min(limit);
+            let min_useful = self.len().saturating_mul(2).max(self.buf.len());
+            if clamped <= min_useful {
+                return Err(at!(crate::error::Error::LimitExceeded {
+                    resource: "memory_bytes",
+                    actual: desired as u64,
+                    limit: limit as u64,
+                }));
+            }
+            clamped
+        } else {
+            desired
+        };
+        let add = target - self.buf.len();
+        self.buf
+            .try_reserve(add)
+            .map_err(|e| at!(crate::error::Error::OutOfMemory(e)))?;
+        self.buf.resize(target, 0);
+        Ok(())
     }
 
     pub(super) fn can_read_more(&self) -> bool {
@@ -479,11 +517,81 @@ mod small_buffer_tests {
     #[test]
     fn refill_after_splice_compacts_without_panicking() {
         let mut b = SmallBuffer::new(4);
-        b.inject_bytes_front((0u8..27).collect());
+        b.inject_bytes_front((0u8..27).collect()).unwrap();
         assert_eq!(b.consume(13), 13);
         let mut src: &[u8] = &[100, 101];
         b.refill(|bufs| std::io::Read::read_vectored(&mut src, bufs), None)
             .unwrap();
         assert_eq!(&b[..14], &(13u8..27).collect::<Vec<_>>()[..]);
+    }
+
+    #[test]
+    fn enlarge_enforces_memory_limit_and_clamps_within_budget() {
+        let mut b = SmallBuffer::new(16);
+        let mut src: &[u8] = &[0xAB; 8];
+        b.refill(|bufs| std::io::Read::read_vectored(&mut src, bufs), None)
+            .unwrap();
+        assert_eq!(b.len(), 8);
+        assert!(!b.can_read_more());
+
+        // Cap too tight to allow refill progress -> typed LimitExceeded, buffer unchanged.
+        let err = b.enlarge(Some(16)).unwrap_err();
+        assert!(matches!(
+            err.error(),
+            crate::error::Error::LimitExceeded {
+                resource: "memory_bytes",
+                limit: 16,
+                ..
+            }
+        ));
+        assert_eq!(b.buf.len(), 16);
+
+        // Cap smaller than 4x (64) but still large enough to allow progress (32 > 8*2).
+        b.enlarge(Some(32)).unwrap();
+        assert_eq!(b.buf.len(), 32);
+        assert!(b.can_read_more());
+
+        // Next enlarge hits the 32-byte cap and returns LimitExceeded.
+        let err = b.enlarge(Some(32)).unwrap_err();
+        assert!(matches!(
+            err.error(),
+            crate::error::Error::LimitExceeded {
+                resource: "memory_bytes",
+                limit: 32,
+                ..
+            }
+        ));
+    }
+
+    /// Feeding container + out-of-order `jxlp` + multi-frame animation files
+    /// one byte at a time across box/FileHeader/FrameHeader/TOC/section
+    /// boundaries must match full-buffer decoding bit-for-bit.
+    #[test]
+    fn one_byte_incremental_feed_matches_full_buffer_exact() {
+        use crate::api::decoder::tests::decode;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata");
+        for name in [
+            "exif_brob_trailing_finite.jxl",
+            "empty_ooo_jxlp.jxl",
+            "5_frames_numbered_jxli.jxl",
+        ] {
+            let data = std::fs::read(dir.join(name)).unwrap();
+            let (_, full_frames) = decode(&data, usize::MAX, false, false, None).unwrap();
+            let (_, byte_frames) = decode(&data, 1, false, false, None).unwrap();
+            assert_eq!(
+                full_frames.len(),
+                byte_frames.len(),
+                "{name}: frame count mismatch"
+            );
+            for (fi, (a_chans, b_chans)) in full_frames.iter().zip(&byte_frames).enumerate() {
+                assert_eq!(a_chans.len(), b_chans.len(), "{name} frame {fi}: channels");
+                for (ci, (a, b)) in a_chans.iter().zip(b_chans).enumerate() {
+                    assert_eq!(a.size(), b.size(), "{name} f{fi} c{ci}: dims");
+                    for y in 0..a.size().1 {
+                        assert_eq!(a.row(y), b.row(y), "{name} f{fi} c{ci} y{y}: pixel diff");
+                    }
+                }
+            }
+        }
     }
 }
