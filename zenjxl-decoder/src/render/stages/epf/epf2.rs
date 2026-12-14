@@ -105,7 +105,21 @@ fn epf2_process_row_chunk(
         .min(out_len.checked_sub(len).expect("output shorter than one vector"));
     for x in (0..xsize).step_by(len) {
         assert!(x <= last_window);
-        let [wx, wy, wb] = rows.map(|ch| ch.map(|r| &r[x..x + len + 2]));
+        let wx = [
+            &rows[0][0][x..x + len + 2],
+            &rows[0][1][x..x + len + 2],
+            &rows[0][2][x..x + len + 2],
+        ];
+        let wy = [
+            &rows[1][0][x..x + len + 2],
+            &rows[1][1][x..x + len + 2],
+            &rows[1][2][x..x + len + 2],
+        ];
+        let wb = [
+            &rows[2][0][x..x + len + 2],
+            &rows[2][1][x..x + len + 2],
+            &rows[2][2][x..x + len + 2],
+        ];
 
         let x_cc = D::F32Vec::load_from(d, wx[1], 1);
         let y_cc = D::F32Vec::load_from(d, wy[1], 1);

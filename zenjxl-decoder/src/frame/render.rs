@@ -1257,7 +1257,7 @@ impl Frame {
                                 return Ok(());
                             }
                             if let Some(g) = d.pop_ready() {
-                                if let Err(e) = d.render_decoded(&view, g) {
+                                if let Err(e) = d.render_decoded(&view, g, &pixel_pool) {
                                     d.failed.store(true, std::sync::atomic::Ordering::Relaxed);
                                     queue
                                         .lock()
@@ -3137,11 +3137,19 @@ struct InlineRender<'o, 'p> {
     ctx_pool: crate::render::low_memory_pipeline::ContextPool<'p>,
     groups: (usize, usize),
     needs_neighbours: bool,
-    /// Decoded inputs, published by `publish`.
-    inputs:
-        Vec<std::sync::OnceLock<crate::render::low_memory_pipeline::group_scheduler::InputBuffer>>,
+    /// Decoded inputs, published by `publish` and released back to the pixel
+    /// pool as soon as every group in their 3x3 neighbourhood has rendered.
+    inputs: Vec<
+        std::sync::Mutex<
+            Option<
+                std::sync::Arc<crate::render::low_memory_pipeline::group_scheduler::InputBuffer>,
+            >,
+        >,
+    >,
     /// Per group: groups of its 3x3 neighbourhood not yet decoded.
     waiting: Vec<std::sync::atomic::AtomicUsize>,
+    /// Per group: groups of its 3x3 neighbourhood that still need to read its input.
+    remaining_readers: Vec<std::sync::atomic::AtomicUsize>,
     /// Groups whose neighbourhood is decoded, not yet rendered.
     ready: std::sync::Mutex<Vec<usize>>,
     rendered: std::sync::atomic::AtomicUsize,
@@ -3179,14 +3187,18 @@ impl<'o, 'p> InlineRender<'o, 'p> {
             groups,
             needs_neighbours,
             inputs: (0..num_groups)
-                .map(|_| std::sync::OnceLock::new())
+                .map(|_| std::sync::Mutex::new(None))
                 .collect(),
             waiting: Vec::new(),
+            remaining_readers: Vec::new(),
             ready: std::sync::Mutex::new(Vec::new()),
             rendered: std::sync::atomic::AtomicUsize::new(0),
             failed: std::sync::atomic::AtomicBool::new(false),
         };
         this.waiting = (0..num_groups)
+            .map(|g| std::sync::atomic::AtomicUsize::new(this.neighbourhood(g).count()))
+            .collect();
+        this.remaining_readers = (0..num_groups)
             .map(|g| std::sync::atomic::AtomicUsize::new(this.neighbourhood(g).count()))
             .collect();
         this
@@ -3329,7 +3341,11 @@ impl<'o, 'p> InlineRender<'o, 'p> {
         g: usize,
         input: crate::render::low_memory_pipeline::group_scheduler::InputBuffer,
     ) {
-        if self.inputs[g].set(input).is_err() {
+        let prev = self.inputs[g]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(std::sync::Arc::new(input));
+        if prev.is_some() {
             unreachable!("group {g} decoded twice");
         }
         for n in self.neighbourhood(g) {
@@ -3351,14 +3367,70 @@ impl<'o, 'p> InlineRender<'o, 'p> {
             .pop()
     }
 
-    /// Renders a group taken from `pop_ready`.
+    /// Renders a group taken from `pop_ready`, releasing and recycling any
+    /// neighbour inputs whose final consumer just finished rendering.
     fn render_decoded(
         &self,
         view: &crate::render::low_memory_pipeline::PipelineReadView<'_>,
         g: usize,
+        pixel_pool: &std::sync::Mutex<Vec<[Image<f32>; 3]>>,
     ) -> Result<()> {
-        let input = self.inputs[g].get().expect("queued groups are decoded");
-        self.render(&view.with_group_inputs(&self.inputs), g, input)?;
+        let (xs, ys) = self.groups;
+        let (gx, gy) = (g % xs, g / xs);
+        let mut snapshot: [Option<
+            std::sync::Arc<crate::render::low_memory_pipeline::group_scheduler::InputBuffer>,
+        >; 9] = std::array::from_fn(|_| None);
+        for dy in -1isize..=1 {
+            let ny = gy as isize + dy;
+            if ny < 0 || ny >= ys as isize {
+                continue;
+            }
+            for dx in -1isize..=1 {
+                let nx = gx as isize + dx;
+                if nx < 0 || nx >= xs as isize {
+                    continue;
+                }
+                let n = ny as usize * xs + nx as usize;
+                let slot = ((dy + 1) * 3 + (dx + 1)) as usize;
+                snapshot[slot] = self.inputs[n]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+            }
+        }
+
+        let render_res = {
+            let slots: [Option<&crate::render::low_memory_pipeline::group_scheduler::InputBuffer>;
+                9] = std::array::from_fn(|i| snapshot[i].as_deref());
+            let center = slots[4].expect("queued groups are decoded");
+            let neighbours = crate::render::low_memory_pipeline::InlineNeighbours {
+                groups: self.groups,
+                center: (gx, gy),
+                slots,
+            };
+            self.render(&view.with_neighbours(neighbours), g, center)
+        };
+        drop(snapshot);
+        render_res?;
+
+        for n in self.neighbourhood(g) {
+            if self.remaining_readers[n].fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+                let arc = self.inputs[n]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(arc) = arc
+                    && let Ok(mut input) = std::sync::Arc::try_unwrap(arc)
+                    && let [Some(a), Some(b), Some(c)] = input.take_colour_data()
+                {
+                    pixel_pool
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push([Image::from_raw(a), Image::from_raw(b), Image::from_raw(c)]);
+                }
+            }
+        }
+
         self.rendered
             .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(())

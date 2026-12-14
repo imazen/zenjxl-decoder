@@ -185,7 +185,13 @@ fn channel_sads<D: SimdDescriptor>(
     scale: D::F32Vec,
     sads: &mut [D::F32Vec; 4],
 ) {
-    let ch = rows.map(|r| window::<D>(r, x));
+    let ch = [
+        window::<D>(rows[0], x),
+        window::<D>(rows[1], x),
+        window::<D>(rows[2], x),
+        window::<D>(rows[3], x),
+        window::<D>(rows[4], x),
+    ];
     let p20 = D::F32Vec::load_from(d, ch[0], 2);
     let p11 = D::F32Vec::load_from(d, ch[1], 1);
     let p21 = D::F32Vec::load_from(d, ch[1], 2);

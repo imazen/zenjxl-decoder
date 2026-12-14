@@ -143,6 +143,31 @@ impl ContextFactory<'_> {
     }
 }
 
+/// Zero-lock 3x3 neighbourhood snapshot of inline-decoded group inputs.
+#[cfg(feature = "threads")]
+#[derive(Clone, Copy)]
+pub(crate) struct InlineNeighbours<'a> {
+    pub(crate) groups: (usize, usize),
+    pub(crate) center: (usize, usize),
+    pub(crate) slots: [Option<&'a InputBuffer>; 9],
+}
+
+#[cfg(feature = "threads")]
+impl<'a> InlineNeighbours<'a> {
+    #[inline]
+    fn get(&self, g: usize) -> Option<&'a InputBuffer> {
+        let gx = g % self.groups.0;
+        let gy = g / self.groups.0;
+        let dx = gx as isize - self.center.0 as isize;
+        let dy = gy as isize - self.center.1 as isize;
+        if (-1..=1).contains(&dx) && (-1..=1).contains(&dy) {
+            self.slots[((dy + 1) * 3 + (dx + 1)) as usize]
+        } else {
+            None
+        }
+    }
+}
+
 /// Immutable view of pipeline data needed during rendering.
 /// Bundles all read-only references so render functions can operate
 /// without borrowing the entire pipeline.
@@ -159,10 +184,10 @@ pub(crate) struct PipelineReadView<'a> {
     /// A group whose input is read from here instead of `input_buffers`
     /// (see [`Self::render_group_with_data`]).
     pub(super) own_group: Option<(usize, &'a InputBuffer)>,
-    /// Inputs of every group, read instead of `input_buffers` (see
-    /// [`Self::with_group_inputs`]).
+    /// Neighbourhood inputs read instead of `input_buffers` (see
+    /// [`Self::with_neighbours`]).
     #[cfg(feature = "threads")]
-    pub(super) group_inputs: Option<&'a [std::sync::OnceLock<InputBuffer>]>,
+    pub(super) group_inputs: Option<InlineNeighbours<'a>>,
 }
 
 impl<'a> PipelineReadView<'a> {
@@ -175,22 +200,20 @@ impl<'a> PipelineReadView<'a> {
             return buf;
         }
         #[cfg(feature = "threads")]
-        if let Some(inputs) = self.group_inputs {
-            return inputs[g]
-                .get()
+        if let Some(neighbours) = self.group_inputs {
+            return neighbours
+                .get(g)
                 .expect("a group is rendered only after its neighbours are decoded");
         }
         &self.input_buffers[g]
     }
 
-    /// This view, reading each group's input from `inputs` (set once the
-    /// group is decoded) instead of the pipeline. With it,
-    /// [`Self::render_group_with_data`] renders a group whose neighbours'
-    /// entries are set.
+    /// This view, reading a group's 3x3 neighbourhood inputs from `neighbours`
+    /// instead of the pipeline.
     #[cfg(feature = "threads")]
-    pub(crate) fn with_group_inputs(&self, inputs: &'a [std::sync::OnceLock<InputBuffer>]) -> Self {
+    pub(crate) fn with_neighbours(&self, neighbours: InlineNeighbours<'a>) -> Self {
         Self {
-            group_inputs: Some(inputs),
+            group_inputs: Some(neighbours),
             ..*self
         }
     }
