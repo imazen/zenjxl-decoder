@@ -2431,7 +2431,7 @@ fn decode_after_seek(
     target: VisibleFrameSeekTarget,
     chunk_size: usize,
 ) -> (JxlDecoder<states::WithImageInfo>, Vec<Image<f32>>, &[u8]) {
-    decoder.start_new_frame(target);
+    decoder.start_new_frame(target).unwrap();
     let mut input = &data[target.decode_start_file_offset as usize..];
     // No manual `skip_frame` loop: the decoder passes over
     // `visible_frames_to_skip` frames by itself.
@@ -2630,7 +2630,7 @@ fn upstream_seek_after_interrupted_seek() {
     let (_, sequential) = decode(&data, usize::MAX, false, false, None).unwrap();
     let (mut decoder, _) = decoder_with_image_info(&data);
     let target = frames[1].seek_target.unwrap();
-    decoder.start_new_frame(target);
+    decoder.start_new_frame(target).unwrap();
     // This decoder's resolved dependency can start after visible frame
     // zero. Interrupt inside the target rather than using the range
     // chosen for upstream's reference-cache implementation.
@@ -2939,7 +2939,7 @@ fn test_start_new_frame_restores_frame_counters() {
     let (mut seeked, _) = decoder_with_image_info(&data);
     let target = scanned[target_index].seek_target.unwrap();
     assert_eq!(target.visible_frames_to_skip, 0);
-    seeked.start_new_frame(target);
+    seeked.start_new_frame(target).unwrap();
     let mut input = &data[target.decode_start_file_offset as usize..];
     let ProcessingResult::Complete { result: seeked } = seeked.process(&mut input).unwrap() else {
         panic!("need more input")

@@ -2154,6 +2154,50 @@ mod per_step_stop_tests {
             Some(enough::StopReason::TimedOut)
         );
 
+        // 2b. Reverse order: with_stop(stopper).with_pulse(tracker) ALSO preserves both!
+        let rev_units = Arc::new(AtomicU64::new(0));
+        let rev_stop_polls = Arc::new(AtomicUsize::new(0));
+        let rev_img = crate::api::decode_with(
+            &data,
+            JxlDecoderOptions::default()
+                .with_stop(CountingOwnedStop {
+                    polls: rev_stop_polls.clone(),
+                    trip_on: None,
+                    reason: enough::StopReason::TimedOut,
+                })
+                .with_pulse(SharedTracker {
+                    units: rev_units.clone(),
+                    polls: Arc::new(AtomicUsize::new(0)),
+                    trip_on_poll: None,
+                    reason: enough::StopReason::Cancelled,
+                }),
+        )
+        .unwrap();
+        assert_eq!(img.data, rev_img.data);
+        assert_eq!(rev_units.load(Ordering::Relaxed), expected_units);
+        assert!(rev_stop_polls.load(Ordering::Relaxed) >= 4);
+
+        let rev_err = crate::api::decode_with(
+            &data,
+            JxlDecoderOptions::default()
+                .with_stop(CountingOwnedStop {
+                    polls: Arc::new(AtomicUsize::new(0)),
+                    trip_on: Some(2),
+                    reason: enough::StopReason::TimedOut,
+                })
+                .with_pulse(SharedTracker {
+                    units: Arc::new(AtomicU64::new(0)),
+                    polls: Arc::new(AtomicUsize::new(0)),
+                    trip_on_poll: None,
+                    reason: enough::StopReason::Cancelled,
+                }),
+        )
+        .expect_err("with_stop followed by with_pulse must preserve earlier stop");
+        assert_eq!(
+            rev_err.error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
+
         // 3. with_stop(stop1).with_stop(stop2) enforces both stops (and accepts Arc<dyn Stop>).
         let p_a = Arc::new(AtomicUsize::new(0));
         let p_b = Arc::new(AtomicUsize::new(0));

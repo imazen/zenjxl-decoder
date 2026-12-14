@@ -32,7 +32,6 @@ use crate::image::{OwnedRawImage, Rect};
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 use core::fmt;
-use whereat::At;
 use whereat::at;
 
 /// A decoded JXL image with interleaved RGBA (or GrayAlpha) u8 pixel data.
@@ -125,7 +124,7 @@ pub struct JxlImageInfo {
 /// let image = zenjxl_decoder::decode(&data).unwrap();
 /// assert_eq!(image.data.len(), image.width * image.height * image.channels);
 /// ```
-pub fn decode(data: &[u8]) -> Result<JxlImage, At<Error>> {
+pub fn decode(data: &[u8]) -> Result<JxlImage> {
     decode_with(data, JxlDecoderOptions::default())
 }
 
@@ -133,7 +132,7 @@ pub fn decode(data: &[u8]) -> Result<JxlImage, At<Error>> {
 ///
 /// Same output format as [`decode`] (RGBA u8 or GrayAlpha u8), but allows
 /// configuring security limits, cancellation, parallel mode, and CMS.
-pub fn decode_with(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage, At<Error>> {
+pub fn decode_with(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage> {
     // Errors already carry a `whereat` source location: the crate-wide `Result`
     // alias is `At<Error>`, so origins are captured at the internal `at!()` sites
     // (and where `?` first lifts a bare `Error`). The public boundary returns that

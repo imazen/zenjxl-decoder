@@ -745,14 +745,26 @@ impl JxlDecoderOptions {
     /// Set the cooperative cancellation and progress handle (a
     /// [`how_far::Pulse`]).
     ///
-    /// Replaces any previously configured pulse or stop token. Chain
-    /// [`Self::with_stop`] afterward or pass a [`how_far::WithStop`] to combine
-    /// multiple policies.
+    /// If a stop-only token was previously attached via [`Self::with_stop`],
+    /// that stop policy is preserved and composed with `pulse` via
+    /// [`how_far::WithStop`] (so `.with_stop(s).with_pulse(p)` and
+    /// `.with_pulse(p).with_stop(s)` both enforce both stops and report
+    /// progress). Calling `with_pulse` after another reporting pulse replaces
+    /// it.
     #[must_use]
     pub fn with_pulse(mut self, pulse: impl how_far::Pulse + 'static) -> Self {
-        self.pulse = pulse
+        use how_far::{Pulse as _, Report as _, Stop as _};
+        let next = pulse
             .share()
             .unwrap_or_else(|_| how_far::SharedPulse::new(pulse));
+        if self.pulse.may_stop() && !self.pulse.may_report() {
+            // Preserve a previously attached stop-only token (`.with_stop(s).with_pulse(p)`).
+            self.pulse = how_far::WithStop::new(&next, self.pulse)
+                .share()
+                .expect("SharedPulse + owned SharedPulse is always shareable");
+        } else {
+            self.pulse = next;
+        }
         self
     }
 

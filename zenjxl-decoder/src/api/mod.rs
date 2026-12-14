@@ -68,7 +68,7 @@ pub mod low_level {
     pub use super::inner::JxlDecoderInner;
     pub use crate::image::{
         DataTypeTag, Image, ImageDataType, ImageRect, ImageRectMut, OwnedRawImage, RawImageRect,
-        RawImageRectMut, Rect,
+        RawImageRectMut,
     };
     #[cfg(feature = "profiling")]
     pub use crate::util::profiling::print_profile_report;

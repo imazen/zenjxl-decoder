@@ -311,7 +311,7 @@ fn raw_layer_output_refusals_preserve_sequential_decode() {
         color_data_format: Some(JxlDataFormat::f32()),
         extra_channel_format: vec![None; decoder.basic_info().extra_channels.len()],
     });
-    let error = decoder.try_start_new_frame(target).unwrap_err();
+    let error = decoder.start_new_frame(target).unwrap_err();
     assert!(matches!(
         error.error(),
         Error::UncoalescedOutputRequirement(_)
