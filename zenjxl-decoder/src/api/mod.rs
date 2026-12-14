@@ -32,6 +32,7 @@ pub use convenience::{reconstruct_jpeg, reconstruct_jpeg_with};
 pub use data_types::*;
 pub use decoder::*;
 pub use enough::{Stop, StopReason, Unstoppable};
+pub use how_far::{NoPulse, Pulse, SharedPulse, StopOnly, WithStop};
 pub use inner::*;
 pub use input::*;
 #[cfg(feature = "cms")]

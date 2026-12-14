@@ -305,17 +305,10 @@ impl JxlDecoder<Initialized> {
     }
 
     /// Like [`Self::process`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
-    pub fn process_with_stop(
-        mut self,
-        input: &mut impl JxlBitstreamInput,
-        stop: &dyn enough::Stop,
-    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
-        let inner_result = self.inner.process_with_stop(input, None, stop)?;
-        Ok(self.map_inner_processing_result(inner_result))
-    }
-
-    /// Like [`Self::process_with_stop`], accepting a borrowed [`how_far::Pulse`].
+    /// [`how_far::Pulse`] alongside [`JxlDecoderOptions::pulse`].
+    ///
+    /// Pass [`how_far::StopOnly::borrowed`] to poll a bare `&dyn enough::Stop`
+    /// without allocating.
     pub fn process_with_pulse(
         mut self,
         input: &mut impl JxlBitstreamInput,
@@ -403,17 +396,10 @@ impl JxlDecoder<WithImageInfo> {
     }
 
     /// Like [`Self::process`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
-    pub fn process_with_stop(
-        mut self,
-        input: &mut impl JxlBitstreamInput,
-        stop: &dyn enough::Stop,
-    ) -> Result<ProcessingResult<JxlDecoder<WithFrameInfo>, Self>> {
-        let inner_result = self.inner.process_with_stop(input, None, stop)?;
-        Ok(self.map_inner_processing_result(inner_result))
-    }
-
-    /// Like [`Self::process_with_stop`], accepting a borrowed [`how_far::Pulse`].
+    /// [`how_far::Pulse`] alongside [`JxlDecoderOptions::pulse`].
+    ///
+    /// Pass [`how_far::StopOnly::borrowed`] to poll a bare `&dyn enough::Stop`
+    /// without allocating.
     pub fn process_with_pulse(
         mut self,
         input: &mut impl JxlBitstreamInput,
@@ -437,13 +423,16 @@ impl JxlDecoder<WithImageInfo> {
     }
 
     /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
-    pub fn flush_pixels_with_stop(
+    /// [`how_far::Pulse`] alongside [`JxlDecoderOptions::pulse`].
+    ///
+    /// Pass [`how_far::StopOnly::borrowed`] to poll a bare `&dyn enough::Stop`
+    /// without allocating.
+    pub fn flush_pixels_with_pulse(
         &mut self,
         buffers: &mut [JxlOutputBuffer<'_>],
-        stop: &dyn enough::Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> Result<bool> {
-        self.inner.flush_pixels_with_stop(buffers, stop)
+        self.inner.flush_pixels_with_pulse(buffers, pulse)
     }
 
     pub fn has_more_frames(&self) -> bool {
@@ -549,13 +538,16 @@ impl JxlDecoder<WithFrameInfo> {
     }
 
     /// Like [`Self::skip_frame`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
-    pub fn skip_frame_with_stop(
+    /// [`how_far::Pulse`] alongside [`JxlDecoderOptions::pulse`].
+    ///
+    /// Pass [`how_far::StopOnly::borrowed`] to poll a bare `&dyn enough::Stop`
+    /// without allocating.
+    pub fn skip_frame_with_pulse(
         mut self,
         input: &mut impl JxlBitstreamInput,
-        stop: &dyn enough::Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
-        let inner_result = self.inner.process_with_stop(input, None, stop)?;
+        let inner_result = self.inner.process_with_pulse(input, None, pulse)?;
         Ok(self.map_inner_processing_result(inner_result))
     }
 
@@ -605,13 +597,16 @@ impl JxlDecoder<WithFrameInfo> {
     }
 
     /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
-    pub fn flush_pixels_with_stop(
+    /// [`how_far::Pulse`] alongside [`JxlDecoderOptions::pulse`].
+    ///
+    /// Pass [`how_far::StopOnly::borrowed`] to poll a bare `&dyn enough::Stop`
+    /// without allocating.
+    pub fn flush_pixels_with_pulse(
         &mut self,
         buffers: &mut [JxlOutputBuffer<'_>],
-        stop: &dyn enough::Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> Result<bool> {
-        self.inner.flush_pixels_with_stop(buffers, stop)
+        self.inner.flush_pixels_with_pulse(buffers, pulse)
     }
 
     /// Guarantees to populate exactly the appropriate part of the buffers.
@@ -631,23 +626,15 @@ impl JxlDecoder<WithFrameInfo> {
     }
 
     /// Like [`Self::process`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside [`JxlDecoderOptions::stop`].
-    pub fn process_with_stop<In: JxlBitstreamInput>(
-        mut self,
-        input: &mut In,
-        buffers: &mut [JxlOutputBuffer<'_>],
-        stop: &dyn enough::Stop,
-    ) -> Result<ProcessingResult<JxlDecoder<WithImageInfo>, Self>> {
-        let inner_result = self.inner.process_with_stop(input, Some(buffers), stop)?;
-        Ok(self.map_inner_processing_result(inner_result))
-    }
-
-    /// Like [`Self::process_with_stop`], while also reporting real completed
-    /// `(group, pass)` decode work to `pulse` when `pulse.may_report()` is
+    /// [`how_far::Pulse`] alongside [`JxlDecoderOptions::pulse`] and reporting
+    /// real completed `(group, pass)` decode work when `pulse.may_report()` is
     /// `true`.
     ///
     /// Each decoded HF `(group, pass)` advances `pulse` by `1`, matching
-    /// [`Self::frame_work_units`]. The caller retains ownership of `pulse`.
+    /// [`Self::frame_work_units`]. Pass [`how_far::StopOnly::borrowed`] to poll
+    /// a bare `&dyn enough::Stop` without allocating (preserving progress
+    /// reporting to [`JxlDecoderOptions::pulse`]). The caller retains ownership
+    /// of `pulse`.
     pub fn process_with_pulse<In: JxlBitstreamInput>(
         mut self,
         input: &mut In,

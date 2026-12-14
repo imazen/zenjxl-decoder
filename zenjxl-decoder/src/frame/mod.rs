@@ -148,8 +148,6 @@ pub struct DecoderState {
     pub embedded_color_profile: Option<JxlColorProfile>,
     /// Security limits for decoding. Stored here to propagate through frame decoding.
     pub limits: crate::api::JxlDecoderLimits,
-    /// Cooperative cancellation / timeout handle.
-    pub stop: alloc::sync::Arc<dyn enough::Stop>,
     /// Memory tracker for enforcing max_memory_bytes limits.
     pub memory_tracker: MemoryTracker,
     /// Desired display intensity target in nits. When set, the decoder applies
@@ -205,7 +203,6 @@ impl DecoderState {
             desired_intensity_target: None,
             embedded_color_profile: None,
             limits: crate::api::JxlDecoderLimits::default(),
-            stop: alloc::sync::Arc::new(enough::Unstoppable),
             memory_tracker: MemoryTracker::unlimited(),
             parallel: false,
             lf_frame_was_rendered: false,

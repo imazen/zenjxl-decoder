@@ -7,8 +7,6 @@ use crate::api::JxlCms;
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
 
-use alloc::sync::Arc;
-
 /// The JPEG XL conformance level (ISO/IEC 18181-2) whose bounds on
 /// feature use the decoder enforces; see
 /// [`JxlDecoderLimits::max_codestream_level`].
@@ -425,9 +423,12 @@ pub struct JxlDecoderOptions {
     /// Security limits to prevent resource exhaustion attacks.
     /// Use `JxlDecoderLimits::restrictive()` for untrusted input.
     pub limits: JxlDecoderLimits,
-    /// Cooperative cancellation / timeout handle.
-    /// Default: `Arc::new(enough::Unstoppable)` (no cancellation).
-    pub stop: Arc<dyn enough::Stop>,
+    /// Cooperative cancellation and progress handle.
+    ///
+    /// Default: [`how_far::SharedPulse::default()`] (no cancellation or progress
+    /// reporting overhead). Configure via [`Self::with_pulse`] or
+    /// [`Self::with_stop`].
+    pub(crate) pulse: how_far::SharedPulse,
     /// Enable parallel decoding and rendering using rayon.
     ///
     /// When `true` (the default when the `threads` feature is enabled),
@@ -481,7 +482,7 @@ pub struct JxlDecoderOptions {
     /// sequential incremental renderer on the first partial chunk.
     ///
     /// Incompatible with [`recover_partial_image`](Self::recover_partial_image)
-    /// and with calling `flush_pixels` / `flush_pixels_with_stop`: either
+    /// and with calling `flush_pixels` / `flush_pixels_with_pulse`: either
     /// returns [`Error::ParallelStreamingFlushUnsupported`](crate::error::Error::ParallelStreamingFlushUnsupported)
     /// without mutating decoder state or touching output buffers, and once a
     /// frame locks into batched parallel streaming that refusal holds for the
@@ -506,7 +507,7 @@ impl Default for JxlDecoderOptions {
             high_precision: false,
             premultiply_output: false,
             limits: JxlDecoderLimits::default(),
-            stop: Arc::new(enough::Unstoppable),
+            pulse: how_far::SharedPulse::default(),
             parallel: cfg!(feature = "threads"),
             scan_frames_only: false,
             recover_partial_image: false,
@@ -598,10 +599,47 @@ impl JxlDecoderOptions {
         self
     }
 
-    /// Set the cooperative-cancellation token (an [`enough::Stop`]).
+    /// Borrow the retained [`how_far::SharedPulse`] handle.
+    pub fn pulse(&self) -> &how_far::SharedPulse {
+        &self.pulse
+    }
+
+    /// Set the cooperative cancellation and progress handle (a
+    /// [`how_far::Pulse`]).
+    ///
+    /// Replaces any previously configured pulse or stop token. Chain
+    /// [`Self::with_stop`] afterward or pass a [`how_far::WithStop`] to combine
+    /// multiple policies.
     #[must_use]
-    pub fn with_stop(mut self, stop: Arc<dyn enough::Stop>) -> Self {
-        self.stop = stop;
+    pub fn with_pulse(mut self, pulse: impl how_far::Pulse + 'static) -> Self {
+        self.pulse = pulse
+            .share()
+            .unwrap_or_else(|_| how_far::SharedPulse::new(pulse));
+        self
+    }
+
+    /// Attach a cooperative-cancellation token (any [`enough::Stop`] + `'static`,
+    /// including `Arc<dyn Stop>`).
+    ///
+    /// If no pulse is configured yet, wraps `stop` in a [`how_far::StopOnly`]
+    /// pulse. If a pulse or stop is already configured, combines both policies
+    /// via [`how_far::WithStop`] so existing progress reporting and prior stop
+    /// tokens are preserved. Passing an inert token (`!stop.may_stop()`, such
+    /// as [`enough::Unstoppable`]) leaves the current pulse unchanged.
+    #[must_use]
+    pub fn with_stop(mut self, stop: impl enough::Stop + 'static) -> Self {
+        use how_far::{Pulse as _, Report as _, Stop as _};
+        if !stop.may_stop() {
+            return self;
+        }
+        if self.pulse.may_stop() || self.pulse.may_report() {
+            let combined = how_far::WithStop::new(&self.pulse, stop)
+                .share()
+                .expect("SharedPulse + owned Stop is always shareable");
+            self.pulse = combined;
+        } else {
+            self.pulse = how_far::SharedPulse::new(how_far::StopOnly::new(stop));
+        }
         self
     }
 

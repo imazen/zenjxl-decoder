@@ -890,7 +890,7 @@ mod tests {
     ///   (`ErrorClass::Unsupported`) without consuming input.
     /// - After the first partial parallel batch completes (proven by real
     ///   group-pass progress `0 < advanced < expected_units`), calling
-    ///   `flush_pixels` or `flush_pixels_with_stop` returns
+    ///   `flush_pixels` or `flush_pixels_with_pulse` returns
     ///   `Error::ParallelStreamingFlushUnsupported` without touching the flush
     ///   buffer or mutating frame state, and continuing `process` to EOF yields
     ///   0-bit exact final pixels (both VarDCT and borderless Modular).
@@ -969,7 +969,7 @@ mod tests {
         }
 
         // 2 & 3. After the first partial parallel batch executes:
-        //    - flush_pixels / flush_pixels_with_stop return typed refusal
+        //    - flush_pixels / flush_pixels_with_pulse return typed refusal
         //      without touching the flush buffer (both while enabled and after
         //      toggling `set_parallel_streaming_batches(false)` mid-frame);
         //    - continuing `process` to EOF yields 0-bit exact final pixels.
@@ -1080,8 +1080,8 @@ mod tests {
                                     ));
                                     assert_eq!(err.error().kind(), ErrorClass::Unsupported);
                                     let err_stop = inner
-                                        .flush_pixels_with_stop(&mut flush_bufs, &enough::Unstoppable)
-                                        .expect_err("flush_pixels_with_stop must also refuse");
+                                        .flush_pixels_with_pulse(&mut flush_bufs, &how_far::NoPulse)
+                                        .expect_err("flush_pixels_with_pulse must also refuse");
                                     assert!(matches!(
                                         err_stop.error(),
                                         Error::ParallelStreamingFlushUnsupported

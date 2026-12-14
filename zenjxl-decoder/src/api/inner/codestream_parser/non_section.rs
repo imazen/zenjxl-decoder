@@ -5,7 +5,6 @@
 
 #[cfg(not(feature = "std"))]
 use alloc::borrow::ToOwned;
-use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
 use whereat::at;
 
@@ -57,7 +56,6 @@ pub(super) fn apply_decoder_options(
     state.desired_intensity_target = decode_options.desired_intensity_target;
     state.embedded_color_profile = embedded_color_profile.clone();
     state.limits = decode_options.limits.clone();
-    state.stop = Arc::clone(&decode_options.stop);
     state.memory_tracker = MemoryTracker::from_limit(decode_options.limits.max_memory_bytes);
     state.parallel = decode_options.parallel;
     state.scan_only = decode_options.scan_frames_only;

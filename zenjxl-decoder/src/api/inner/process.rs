@@ -209,45 +209,36 @@ impl JxlDecoderInner {
         input: &mut dyn JxlBitstreamInput,
         buffers: Option<&mut [JxlOutputBuffer]>,
     ) -> Result<ProcessingResult<(), ()>> {
-        self.process_inner(input, buffers, None, None)
+        self.process_inner(input, buffers, None)
     }
 
     /// Like [`Self::process`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token (including any upcast `&dyn how_far::Pulse`)
-    /// alongside the decoder's retained
-    /// [`JxlDecoderOptions::stop`](crate::api::JxlDecoderOptions::stop).
+    /// [`how_far::Pulse`] alongside the decoder's retained
+    /// [`JxlDecoderOptions::pulse`](crate::api::JxlDecoderOptions::pulse).
     ///
-    /// Both tokens are checked during box parsing, header/ICC parsing,
-    /// `scan_frames_only` frame skipping, trailing-box draining, and frame
-    /// decode/render. Exact [`enough::StopReason`] variants (`Cancelled`,
-    /// `TimedOut`, etc.) are preserved through `whereat::At<Error>`.
+    /// Callers with a bare `&dyn enough::Stop` can wrap it without allocation
+    /// via [`how_far::StopOnly::borrowed`]. Both cancellation tokens are
+    /// checked during box parsing, header/ICC parsing, `scan_frames_only`
+    /// frame skipping, trailing-box draining, and frame decode/render; exact
+    /// [`enough::StopReason`] variants (`Cancelled`, `TimedOut`, etc.) are
+    /// preserved through `whereat::At<Error>`.
+    ///
+    /// Each decoded HF `(group, pass)` of a visible frame advances the active
+    /// reporting pulse by `1` after the group finishes decoding (never on raw
+    /// byte arrival alone and never for skipped/hidden frames). The total for
+    /// the active frame is [`Self::current_frame_work_units`]. When
+    /// `pulse.may_report()` is `true`, progress is reported to `pulse`;
+    /// otherwise progress falls back to the retained
+    /// [`JxlDecoderOptions::pulse`](crate::api::JxlDecoderOptions::pulse) if
+    /// its `may_report()` is `true`. When neither reports, progress reporting
+    /// is bypassed. The caller retains ownership of `pulse`; this method never
+    /// calls `split` or finishes `pulse`.
     ///
     /// Once a stop trips, this decoder enters a terminal stopped state: further
     /// `process*` / `flush_pixels*` / `start_new_frame` calls return the same
     /// stop reason until [`Self::reset`] or [`Self::rewind`] is called. Normal
     /// [`ProcessingResult::NeedsMoreInput`] suspensions remain resumable with a
-    /// fresh per-call token on the next call.
-    #[inline(never)]
-    pub fn process_with_stop(
-        &mut self,
-        input: &mut dyn JxlBitstreamInput,
-        buffers: Option<&mut [JxlOutputBuffer]>,
-        stop: &dyn enough::Stop,
-    ) -> Result<ProcessingResult<(), ()>> {
-        self.process_inner(input, buffers, Some(stop), None)
-    }
-
-    /// Like [`Self::process_with_stop`], while also reporting real completed
-    /// `(group, pass)` decode work to `pulse` when `pulse.may_report()` is
-    /// `true`.
-    ///
-    /// Each decoded HF `(group, pass)` of a visible frame advances `pulse` by
-    /// `1` after the group finishes decoding (never on raw byte arrival alone
-    /// and never for skipped/hidden frames). The total for the active frame is
-    /// [`Self::current_frame_work_units`]. When `pulse.may_report()` is
-    /// `false` (e.g. `NoPulse` or `StopOnly`), no progress calls are made.
-    /// The caller retains ownership of `pulse`; this method never calls `split`
-    /// or finishes `pulse`.
+    /// fresh per-call pulse on the next call.
     #[inline(never)]
     pub fn process_with_pulse(
         &mut self,
@@ -255,16 +246,14 @@ impl JxlDecoderInner {
         buffers: Option<&mut [JxlOutputBuffer]>,
         pulse: &dyn how_far::Pulse,
     ) -> Result<ProcessingResult<(), ()>> {
-        let report = pulse.may_report().then_some(pulse as &dyn how_far::Report);
-        self.process_inner(input, buffers, Some(pulse), report)
+        self.process_inner(input, buffers, Some(pulse))
     }
 
     fn process_inner(
         &mut self,
         input: &mut dyn JxlBitstreamInput,
         buffers: Option<&mut [JxlOutputBuffer]>,
-        step_stop: Option<&dyn enough::Stop>,
-        report: Option<&dyn how_far::Report>,
+        step_pulse: Option<&dyn how_far::Pulse>,
     ) -> Result<ProcessingResult<(), ()>> {
         if let Some(reason) = self.stopped {
             return Err(whereat::at!(crate::error::Error::from(reason)));
@@ -295,15 +284,20 @@ impl JxlDecoderInner {
         self.validate_raw_output()?;
         let result = {
             let options = &self.options;
-            let retained: &dyn enough::Stop = &*options.stop;
+            let retained: &dyn how_far::Pulse = options.pulse.as_pulse();
             let combined;
-            let active_stop: &dyn enough::Stop = match step_stop {
+            let active_stop: &dyn enough::Stop = match step_pulse {
                 Some(step) if retained.may_stop() && step.may_stop() => {
                     combined = CombinedStop { retained, step };
                     &combined
                 }
                 Some(step) if step.may_stop() => step,
                 _ => retained,
+            };
+            let report: Option<&dyn how_far::Report> = match step_pulse {
+                Some(step) if step.may_report() => Some(step as &dyn how_far::Report),
+                _ if retained.may_report() => Some(retained as &dyn how_far::Report),
+                _ => None,
             };
             self.codestream_parser.process(
                 &mut self.box_parser,
@@ -404,28 +398,31 @@ impl JxlDecoderInner {
     }
 
     /// Like [`Self::flush_pixels`], while also polling a borrowed per-call
-    /// [`enough::Stop`] token alongside
-    /// [`JxlDecoderOptions::stop`](crate::api::JxlDecoderOptions::stop).
-    pub fn flush_pixels_with_stop(
+    /// [`how_far::Pulse`] alongside
+    /// [`JxlDecoderOptions::pulse`](crate::api::JxlDecoderOptions::pulse).
+    ///
+    /// Callers with a bare `&dyn enough::Stop` can wrap it without allocation
+    /// via [`how_far::StopOnly::borrowed`].
+    pub fn flush_pixels_with_pulse(
         &mut self,
         buffers: &mut [JxlOutputBuffer],
-        stop: &dyn enough::Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> Result<bool> {
-        self.flush_pixels_inner(buffers, Some(stop))
+        self.flush_pixels_inner(buffers, Some(pulse))
     }
 
     fn flush_pixels_inner(
         &mut self,
         buffers: &mut [JxlOutputBuffer],
-        step_stop: Option<&dyn enough::Stop>,
+        step_pulse: Option<&dyn how_far::Pulse>,
     ) -> Result<bool> {
         if let Some(reason) = self.stopped {
             return Err(whereat::at!(crate::error::Error::from(reason)));
         }
         let check_err = {
-            let retained: &dyn enough::Stop = &*self.options.stop;
+            let retained: &dyn enough::Stop = self.options.pulse.as_pulse();
             let combined;
-            let active_stop: &dyn enough::Stop = match step_stop {
+            let active_stop: &dyn enough::Stop = match step_pulse {
                 Some(step) if retained.may_stop() && step.may_stop() => {
                     combined = CombinedStop { retained, step };
                     &combined
@@ -470,9 +467,9 @@ impl JxlDecoderInner {
         let mut input: &[u8] = &[];
         let result = {
             let options = &self.options;
-            let retained: &dyn enough::Stop = &*options.stop;
+            let retained: &dyn enough::Stop = options.pulse.as_pulse();
             let combined;
-            let active_stop: &dyn enough::Stop = match step_stop {
+            let active_stop: &dyn enough::Stop = match step_pulse {
                 Some(step) if retained.may_stop() && step.may_stop() => {
                     combined = CombinedStop { retained, step };
                     &combined

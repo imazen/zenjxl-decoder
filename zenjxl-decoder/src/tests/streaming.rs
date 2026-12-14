@@ -1246,7 +1246,9 @@ mod per_step_stop_tests {
         };
         let mut slice = icc_data.as_slice();
         let dec = JxlDecoder::<states::Initialized>::new(JxlDecoderOptions::default());
-        let res = dec.process_with_stop(&mut slice, &counting).unwrap();
+        let res = dec
+            .process_with_pulse(&mut slice, &how_far::StopOnly::borrowed(&counting))
+            .unwrap();
         assert!(matches!(res, ProcessingResult::Complete { .. }));
         let total_header_polls = polls.load(Ordering::Relaxed);
         assert!(
@@ -1265,7 +1267,7 @@ mod per_step_stop_tests {
             let mut s = icc_data.as_slice();
             let dec = JxlDecoder::<states::Initialized>::new(JxlDecoderOptions::default());
             let err = dec
-                .process_with_stop(&mut s, &trip)
+                .process_with_pulse(&mut s, &how_far::StopOnly::borrowed(&trip))
                 .err()
                 .expect("mid-header stop must fail");
             assert_eq!(err.error().stop_reason(), Some(reason));
@@ -1287,7 +1289,10 @@ mod per_step_stop_tests {
         let mut inner =
             JxlDecoderInner::new(JxlDecoderOptions::default().with_scan_frames_only(true));
         while inner.basic_info().is_none() || inner.has_more_frames() {
-            match inner.process_with_stop(&mut s, None, &scan_stop).unwrap() {
+            match inner
+                .process_with_pulse(&mut s, None, &how_far::StopOnly::borrowed(&scan_stop))
+                .unwrap()
+            {
                 ProcessingResult::Complete { .. } => {}
                 ProcessingResult::NeedsMoreInput { .. } => break,
             }
@@ -1310,7 +1315,11 @@ mod per_step_stop_tests {
                 JxlDecoderInner::new(JxlDecoderOptions::default().with_scan_frames_only(true));
             let mut caught = None;
             while inner.basic_info().is_none() || inner.has_more_frames() {
-                match inner.process_with_stop(&mut s, None, &mid_trip) {
+                match inner.process_with_pulse(
+                    &mut s,
+                    None,
+                    &how_far::StopOnly::borrowed(&mid_trip),
+                ) {
                     Ok(ProcessingResult::Complete { .. }) => {}
                     Ok(ProcessingResult::NeedsMoreInput { .. }) => break,
                     Err(e) => {
@@ -1321,9 +1330,9 @@ mod per_step_stop_tests {
             }
             let err = caught.expect("mid-scan stop must trip");
             assert_eq!(err.error().stop_reason(), Some(reason));
-            // Terminal contract: calling process again with Unstoppable returns the same StopReason.
+            // Terminal contract: calling process again with NoPulse returns the same StopReason.
             let repeat = inner
-                .process_with_stop(&mut s, None, &enough::Unstoppable)
+                .process_with_pulse(&mut s, None, &how_far::NoPulse)
                 .expect_err("stopped JxlDecoderInner must stay terminal");
             assert_eq!(repeat.error().stop_reason(), Some(reason));
             // Explicit rewind clears terminal stop and allows clean re-scan.
@@ -1370,7 +1379,11 @@ mod per_step_stop_tests {
                     let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
                     assert!(matches!(
                         inner
-                            .process_with_stop(&mut s, Some(&mut bufs), &counter)
+                            .process_with_pulse(
+                                &mut s,
+                                Some(&mut bufs),
+                                &how_far::StopOnly::borrowed(&counter)
+                            )
                             .unwrap(),
                         ProcessingResult::Complete { .. }
                     ));
@@ -1404,7 +1417,11 @@ mod per_step_stop_tests {
                     let err = {
                         let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
                         inner
-                            .process_with_stop(&mut s, Some(&mut bufs), &trip)
+                            .process_with_pulse(
+                                &mut s,
+                                Some(&mut bufs),
+                                &how_far::StopOnly::borrowed(&trip),
+                            )
                             .expect_err("mid-frame stop must cancel decode")
                     };
                     assert_eq!(err.error().stop_reason(), Some(reason), "{fixture}");
@@ -1412,7 +1429,7 @@ mod per_step_stop_tests {
                     // flush_pixels on stopped decoder must also remain terminal.
                     let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
                     let flush_err = inner
-                        .flush_pixels_with_stop(&mut bufs, &enough::Unstoppable)
+                        .flush_pixels_with_pulse(&mut bufs, &how_far::NoPulse)
                         .expect_err("flush after stop must remain terminal");
                     assert_eq!(flush_err.error().stop_reason(), Some(reason));
                 }
@@ -1446,7 +1463,7 @@ mod per_step_stop_tests {
             reason: enough::StopReason::TimedOut,
         };
         let err = inner
-            .process_with_stop(&mut s, None, &trip)
+            .process_with_pulse(&mut s, None, &how_far::StopOnly::borrowed(&trip))
             .expect_err("trailing Exif drain must honor per-step stop");
         assert_eq!(
             err.error().stop_reason(),
@@ -1461,17 +1478,17 @@ mod per_step_stop_tests {
     }
 
     #[test]
-    fn retained_options_stop_survives_process_with_stop_and_resumes_across_needs_more_input() {
+    fn retained_options_stop_survives_process_with_pulse_and_resumes_across_needs_more_input() {
         let data = crate::util::test::fixture_bytes("3x3_srgb_lossless.jxl");
 
-        // 1. Retained options.stop still trips even when process_with_stop receives Unstoppable.
-        let opts = JxlDecoderOptions::default()
-            .with_stop(Arc::new(OwnedReasonStop(enough::StopReason::TimedOut)));
+        // 1. Retained options.pulse still trips even when process_with_pulse receives NoPulse.
+        let opts =
+            JxlDecoderOptions::default().with_stop(OwnedReasonStop(enough::StopReason::TimedOut));
         let mut inner = JxlDecoderInner::new(opts);
         let mut s = data.as_slice();
         let err = inner
-            .process_with_stop(&mut s, None, &enough::Unstoppable)
-            .expect_err("retained options.stop must not be overridden by Unstoppable step stop");
+            .process_with_pulse(&mut s, None, &how_far::NoPulse)
+            .expect_err("retained options.pulse must not be overridden by NoPulse step");
         assert_eq!(
             err.error().stop_reason(),
             Some(enough::StopReason::TimedOut)
@@ -1496,12 +1513,16 @@ mod per_step_stop_tests {
         let mut first = &data[..split];
         // Partial header must return NeedsMoreInput without entering stopped state.
         assert!(matches!(
-            inner.process_with_stop(&mut first, None, &stop1).unwrap(),
+            inner
+                .process_with_pulse(&mut first, None, &how_far::StopOnly::borrowed(&stop1))
+                .unwrap(),
             ProcessingResult::NeedsMoreInput { .. }
         ));
         let mut rest = &data[split..];
         assert!(matches!(
-            inner.process_with_stop(&mut rest, None, &stop2).unwrap(),
+            inner
+                .process_with_pulse(&mut rest, None, &how_far::StopOnly::borrowed(&stop2))
+                .unwrap(),
             ProcessingResult::Complete { .. }
         ));
         let info = inner.basic_info().unwrap().clone();
@@ -1517,7 +1538,9 @@ mod per_step_stop_tests {
             extra_channel_format: vec![None; info.extra_channels.len()],
         });
         assert!(matches!(
-            inner.process_with_stop(&mut rest, None, &stop2).unwrap(),
+            inner
+                .process_with_pulse(&mut rest, None, &how_far::StopOnly::borrowed(&stop2))
+                .unwrap(),
             ProcessingResult::Complete { .. }
         ));
         let mut out = vec![0u8; w * h * channels];
@@ -1525,7 +1548,11 @@ mod per_step_stop_tests {
             let mut bufs = [JxlOutputBuffer::new(&mut out, h, w * channels)];
             assert!(matches!(
                 inner
-                    .process_with_stop(&mut rest, Some(&mut bufs), &stop2)
+                    .process_with_pulse(
+                        &mut rest,
+                        Some(&mut bufs),
+                        &how_far::StopOnly::borrowed(&stop2)
+                    )
                     .unwrap(),
                 ProcessingResult::Complete { .. }
             ));
@@ -2003,6 +2030,259 @@ mod per_step_stop_tests {
         assert_eq!(err.error().kind(), ErrorClass::Unsupported);
         drop(bufs);
         assert!(sentinel.iter().all(|&b| b == 0x5A));
+    }
+
+    #[test]
+    fn unified_options_pulse_and_with_stop_composition() {
+        use std::sync::atomic::AtomicU64;
+
+        struct SharedTracker {
+            units: Arc<AtomicU64>,
+            polls: Arc<AtomicUsize>,
+            trip_on_poll: Option<usize>,
+            reason: enough::StopReason,
+        }
+        impl enough::Stop for SharedTracker {
+            fn check(&self) -> std::result::Result<(), enough::StopReason> {
+                let n = self.polls.fetch_add(1, Ordering::Relaxed);
+                if self.trip_on_poll == Some(n) {
+                    return Err(self.reason);
+                }
+                Ok(())
+            }
+        }
+        impl how_far::Report for SharedTracker {
+            fn advance(&self, completed: u64) {
+                self.units.fetch_add(completed, Ordering::Relaxed);
+            }
+            fn may_report(&self) -> bool {
+                true
+            }
+        }
+        impl how_far::Pulse for SharedTracker {
+            fn split(
+                &self,
+                _execution: how_far::Execution,
+                _parts: &[how_far::PhaseSpec<'_>],
+            ) -> std::result::Result<Vec<how_far::Child<'_>>, how_far::PlanError> {
+                Err(how_far::PlanError::Unsupported)
+            }
+        }
+
+        let data = crate::util::test::fixture_bytes("bike_web_q85.jxl");
+
+        // 1. decode_with + options.with_pulse reports real completed (group, pass) work.
+        let units = Arc::new(AtomicU64::new(0));
+        let polls = Arc::new(AtomicUsize::new(0));
+        let img = crate::api::decode_with(
+            &data,
+            JxlDecoderOptions::default().with_pulse(SharedTracker {
+                units: units.clone(),
+                polls: polls.clone(),
+                trip_on_poll: None,
+                reason: enough::StopReason::Cancelled,
+            }),
+        )
+        .unwrap();
+        assert!(img.width > 0 && img.height > 0);
+        let expected_units = units.load(Ordering::Relaxed);
+        assert!(
+            expected_units >= 4,
+            "expected >= 4 group-passes, got {expected_units}"
+        );
+        assert!(polls.load(Ordering::Relaxed) >= 4);
+
+        // 1b. decode_with + options.with_pulse honors cancellation with exact StopReason.
+        let err = crate::api::decode_with(
+            &data,
+            JxlDecoderOptions::default().with_pulse(SharedTracker {
+                units: Arc::new(AtomicU64::new(0)),
+                polls: Arc::new(AtomicUsize::new(0)),
+                trip_on_poll: Some(2),
+                reason: enough::StopReason::TimedOut,
+            }),
+        )
+        .err()
+        .expect("pulse cancellation must abort decode_with");
+        assert_eq!(
+            err.error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
+
+        // 2. with_pulse(tracker).with_stop(stopper) preserves progress AND enforces both stops.
+        let units2 = Arc::new(AtomicU64::new(0));
+        let polls2 = Arc::new(AtomicUsize::new(0));
+        let extra_polls = Arc::new(AtomicUsize::new(0));
+        struct CountingOwnedStop {
+            polls: Arc<AtomicUsize>,
+            trip_on: Option<usize>,
+            reason: enough::StopReason,
+        }
+        impl enough::Stop for CountingOwnedStop {
+            fn check(&self) -> std::result::Result<(), enough::StopReason> {
+                let n = self.polls.fetch_add(1, Ordering::Relaxed);
+                if self.trip_on == Some(n) {
+                    return Err(self.reason);
+                }
+                Ok(())
+            }
+        }
+        let img2 = crate::api::decode_with(
+            &data,
+            JxlDecoderOptions::default()
+                .with_pulse(SharedTracker {
+                    units: units2.clone(),
+                    polls: polls2.clone(),
+                    trip_on_poll: None,
+                    reason: enough::StopReason::Cancelled,
+                })
+                .with_stop(CountingOwnedStop {
+                    polls: extra_polls.clone(),
+                    trip_on: None,
+                    reason: enough::StopReason::TimedOut,
+                }),
+        )
+        .unwrap();
+        assert_eq!(img.data, img2.data);
+        assert_eq!(units2.load(Ordering::Relaxed), expected_units);
+        assert!(polls2.load(Ordering::Relaxed) >= 4);
+        assert!(extra_polls.load(Ordering::Relaxed) >= 4);
+
+        // Tripping the chained with_stop reports its exact TimedOut reason.
+        let err = crate::api::decode_with(
+            &data,
+            JxlDecoderOptions::default()
+                .with_pulse(SharedTracker {
+                    units: Arc::new(AtomicU64::new(0)),
+                    polls: Arc::new(AtomicUsize::new(0)),
+                    trip_on_poll: None,
+                    reason: enough::StopReason::Cancelled,
+                })
+                .with_stop(CountingOwnedStop {
+                    polls: Arc::new(AtomicUsize::new(0)),
+                    trip_on: Some(2),
+                    reason: enough::StopReason::TimedOut,
+                }),
+        )
+        .err()
+        .expect("chained with_stop must trip");
+        assert_eq!(
+            err.error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
+
+        // 3. with_stop(stop1).with_stop(stop2) enforces both stops (and accepts Arc<dyn Stop>).
+        let p_a = Arc::new(AtomicUsize::new(0));
+        let p_b = Arc::new(AtomicUsize::new(0));
+        let err = crate::api::decode_with(
+            &data,
+            JxlDecoderOptions::default()
+                .with_stop(CountingOwnedStop {
+                    polls: p_a.clone(),
+                    trip_on: None,
+                    reason: enough::StopReason::Cancelled,
+                })
+                .with_stop(Arc::new(CountingOwnedStop {
+                    polls: p_b.clone(),
+                    trip_on: Some(1),
+                    reason: enough::StopReason::TimedOut,
+                }) as Arc<dyn enough::Stop>),
+        )
+        .err()
+        .expect("second chained with_stop must trip");
+        assert_eq!(
+            err.error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
+        assert!(p_a.load(Ordering::Relaxed) >= 1);
+        assert!(p_b.load(Ordering::Relaxed) >= 1);
+
+        // 4. Borrowed non-shareable StopOnly::borrowed and WithStop::borrowed work across
+        //    process_with_pulse, flush_pixels_with_pulse, and skip_frame_with_pulse; and
+        //    options.with_pulse still receives progress when step pulse is StopOnly::borrowed.
+        let retained_units = Arc::new(AtomicU64::new(0));
+        let step_stop_polls = AtomicUsize::new(0);
+        let step_stop = BorrowedStop {
+            polls: &step_stop_polls,
+            trip_on: None,
+            reason: enough::StopReason::Cancelled,
+        };
+        let dec = JxlDecoder::<states::Initialized>::new(JxlDecoderOptions::default().with_pulse(
+            SharedTracker {
+                units: retained_units.clone(),
+                polls: Arc::new(AtomicUsize::new(0)),
+                trip_on_poll: None,
+                reason: enough::StopReason::Cancelled,
+            },
+        ));
+        let mut s = data.as_slice();
+        let ProcessingResult::Complete { result: mut dec } = dec
+            .process_with_pulse(&mut s, &how_far::StopOnly::borrowed(&step_stop))
+            .unwrap()
+        else {
+            panic!("expected header");
+        };
+        let (w, h) = dec.basic_info().size;
+        let extra = vec![None; dec.basic_info().extra_channels.len()];
+        dec.set_pixel_format(JxlPixelFormat {
+            color_type: JxlColorType::Rgba,
+            color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+            extra_channel_format: extra,
+        });
+        let ProcessingResult::Complete { result: mut dec } = dec
+            .process_with_pulse(&mut s, &how_far::StopOnly::borrowed(&step_stop))
+            .unwrap()
+        else {
+            panic!("expected frame header");
+        };
+        // Exercise flush_pixels_with_pulse with borrowed StopOnly (and tripping stop).
+        let mut flush_buf = vec![0u8; w * h * 4];
+        {
+            let mut bufs = [JxlOutputBuffer::new(&mut flush_buf, h, w * 4)];
+            let _ = dec
+                .flush_pixels_with_pulse(&mut bufs, &how_far::StopOnly::borrowed(&step_stop))
+                .unwrap();
+        }
+        let mut pixels = vec![0u8; w * h * 4];
+        let mut bufs = [JxlOutputBuffer::new(&mut pixels, h, w * 4)];
+        let ProcessingResult::Complete { .. } = dec
+            .process_with_pulse(&mut s, &mut bufs, &how_far::StopOnly::borrowed(&step_stop))
+            .unwrap()
+        else {
+            panic!("expected frame pixels");
+        };
+        assert_eq!(
+            retained_units.load(Ordering::Relaxed),
+            expected_units,
+            "retained options.pulse must keep receiving progress when step pulse is StopOnly"
+        );
+        assert!(step_stop_polls.load(Ordering::Relaxed) >= 4);
+
+        // Exercise skip_frame_with_pulse with WithStop::borrowed on animation fixture.
+        let anim = crate::util::test::fixture_bytes("animation_seek_sprite_sheets.jxl");
+        let skip_polls = AtomicUsize::new(0);
+        let skip_stop = BorrowedStop {
+            polls: &skip_polls,
+            trip_on: Some(1),
+            reason: enough::StopReason::TimedOut,
+        };
+        let mut s = anim.as_slice();
+        let dec = JxlDecoder::<states::Initialized>::new(JxlDecoderOptions::default());
+        let ProcessingResult::Complete { result: dec } = dec.process(&mut s).unwrap() else {
+            panic!("expected anim header");
+        };
+        let ProcessingResult::Complete { result: dec } = dec.process(&mut s).unwrap() else {
+            panic!("expected anim frame header");
+        };
+        let combined = how_far::WithStop::borrowed(&how_far::NoPulse, &skip_stop);
+        let err = dec
+            .skip_frame_with_pulse(&mut s, &combined)
+            .err()
+            .expect("skip_frame_with_pulse must honor borrowed WithStop");
+        assert_eq!(
+            err.error().stop_reason(),
+            Some(enough::StopReason::TimedOut)
+        );
     }
 
     struct ChunkWithEof<'a> {
