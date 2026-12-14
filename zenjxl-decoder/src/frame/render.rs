@@ -1589,7 +1589,9 @@ impl Frame {
                             // Create rect sub-views from fragments.
                             // Fragments cover the full band; rect() narrows
                             // to the tile's exact row range and resets to 0-based.
-                            let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
+                            let mut local_bufs: crate::util::SmallVec<
+                                [Option<JxlOutputBuffer<'_>>; 8],
+                            > = slot_bufs
                                 .iter_mut()
                                 .enumerate()
                                 .map(|(slot_idx, frag_opt)| {
@@ -3232,7 +3234,7 @@ impl<'o, 'p> InlineRender<'o, 'p> {
             let Some(mut slot_bufs) = slot_bufs else {
                 continue;
             };
-            let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
+            let mut local_bufs: crate::util::SmallVec<[Option<JxlOutputBuffer<'_>>; 8]> = slot_bufs
                 .iter_mut()
                 .enumerate()
                 .map(|(slot_idx, frag_opt)| {
@@ -3283,7 +3285,7 @@ impl<'o, 'p> InlineRender<'o, 'p> {
             let Some(mut slot_bufs) = slot_bufs else {
                 continue;
             };
-            let mut local_bufs: Vec<Option<JxlOutputBuffer<'_>>> = slot_bufs
+            let mut local_bufs: crate::util::SmallVec<[Option<JxlOutputBuffer<'_>>; 8]> = slot_bufs
                 .iter_mut()
                 .enumerate()
                 .map(|(slot_idx, frag_opt)| {

@@ -13,7 +13,9 @@
 
 use std::sync::Arc;
 
-use lcms::api::{ColorSpace, Format, Intent, Plan, Profile, Scratch, flags};
+use lcms::api::{
+    ColorSpace, FloatCurveMode, Format, Intent, Plan, PlanOptions, Profile, Scratch, flags,
+};
 use whereat::at;
 
 use crate::api::JxlColorProfile;
@@ -98,14 +100,20 @@ impl JxlCms for Lcms {
             color_space_to_f32_format(dst_profile.color_space())?;
 
         // Link once and share the immutable Plan across all `n` workers.
+        // `FloatCurveMode::SampledHdr` uses log-spaced SIMD tables (<= 4e-6
+        // end-to-end relative error on [0, 1] SDR and HDR > 1.0, exact fallback
+        // outside domain and on CMYK/CLUT transforms) instead of per-pixel pow().
+        let plan_options = PlanOptions::new()
+            .intent(Intent::RelativeColorimetric)
+            .flags(flags::NO_CACHE | flags::BLACK_POINT_COMPENSATION | flags::HIGH_RES_PRECALC)
+            .float_curve_mode(FloatCurveMode::SampledHdr);
         let plan = Arc::new(
-            Plan::build(
+            Plan::with_options(
                 &src_profile,
                 &dst_profile,
                 input_format,
                 output_format,
-                Intent::RelativeColorimetric,
-                flags::NO_CACHE | flags::BLACK_POINT_COMPENSATION | flags::HIGH_RES_PRECALC,
+                &plan_options,
             )
             .map_err(|e| {
                 at!(Error::CmsError(format!(
