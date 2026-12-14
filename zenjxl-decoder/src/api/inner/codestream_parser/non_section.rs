@@ -3,8 +3,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::io::IoSliceMut;
-use std::sync::Arc;
+#[cfg(not(feature = "std"))]
+use alloc::borrow::ToOwned;
+use alloc::sync::Arc;
+use alloc::{vec, vec::Vec};
 use whereat::at;
 
 use super::SECTION_PADDING;
@@ -180,7 +182,7 @@ fn check_sample_precision(
     metadata: &crate::headers::ImageMetadata,
 ) -> Result<()> {
     let level = limits.max_codestream_level;
-    for depth in std::iter::once(metadata.bit_depth)
+    for depth in core::iter::once(metadata.bit_depth)
         .chain(metadata.extra_channel_info.iter().map(|ec| ec.bit_depth()))
     {
         if depth.bits_per_sample() > level.max_bits_per_sample() {
@@ -685,9 +687,7 @@ impl CodestreamParser {
                 .map_err(|e| at!(Error::from(e)))?;
             data.resize(target, 0);
             buf.data = data;
-            self.ready_section_data += self
-                .non_section_buf
-                .take(&mut [IoSliceMut::new(&mut buf.data[..readable])]);
+            self.ready_section_data += self.non_section_buf.take(&mut [&mut buf.data[..readable]]);
         }
 
         self.section_state =
@@ -1136,11 +1136,11 @@ fn allocate_hf_sections(
     tracker: &MemoryTracker,
 ) -> Result<(Vec<Vec<Option<SectionBuffer>>>, MemoryGuard)> {
     let bytes = groups
-        .checked_mul(std::mem::size_of::<Vec<Option<SectionBuffer>>>())
+        .checked_mul(core::mem::size_of::<Vec<Option<SectionBuffer>>>())
         .and_then(|outer| {
             groups
                 .checked_mul(passes)
-                .and_then(|n| n.checked_mul(std::mem::size_of::<Option<SectionBuffer>>()))
+                .and_then(|n| n.checked_mul(core::mem::size_of::<Option<SectionBuffer>>()))
                 .and_then(|inner| outer.checked_add(inner))
         })
         .ok_or_else(|| at!(Error::SizeOverflow))?;

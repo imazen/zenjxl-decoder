@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::sync::Arc;
+use alloc::sync::Arc;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec, vec::Vec};
 
 use smallvec::SmallVec;
 
@@ -65,7 +67,7 @@ impl BlendingStage {
             file_header.size.xsize() as usize,
             file_header.size.ysize() as usize,
         );
-        for (index, info) in std::iter::once(&frame_header.blending_info)
+        for (index, info) in core::iter::once(&frame_header.blending_info)
             .chain(frame_header.ec_blending_info.iter())
             .enumerate()
         {
@@ -124,8 +126,8 @@ impl BlendingStage {
     }
 }
 
-impl std::fmt::Display for BlendingStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for BlendingStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "blending")
     }
 }
@@ -140,7 +142,7 @@ impl RenderPipelineInPlaceStage for BlendingStage {
     fn init_local_state(
         &self,
         _thread_index: usize,
-    ) -> Result<Option<Box<dyn std::any::Any + Send>>> {
+    ) -> Result<Option<Box<dyn core::any::Any + Send>>> {
         Ok(Some(Box::new(BlendingScratch { tmp: Vec::new() })))
     }
 
@@ -149,7 +151,7 @@ impl RenderPipelineInPlaceStage for BlendingStage {
         position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        state: Option<&mut (dyn std::any::Any + Send)>,
+        state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let num_ec = self.extra_channels.len();
         let fg_y0 = self.frame_origin.1 + position.1 as isize;

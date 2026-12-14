@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::ops::Range;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use core::ops::Range;
 
 use crate::error::Result;
 use crate::image::{OwnedRawImage, Rect};
@@ -284,7 +286,7 @@ impl InputBuffer {
     /// The colour channel buffers, taken out.
     #[cfg(feature = "threads")]
     pub(crate) fn take_colour_data(&mut self) -> [Option<OwnedRawImage>; 3] {
-        std::array::from_fn(|c| self.data[c].take())
+        core::array::from_fn(|c| self.data[c].take())
     }
 
     #[cfg(feature = "threads")]
@@ -542,7 +544,7 @@ impl LowMemoryRenderPipeline {
 
         // Recycle center data buffers.
         for c in 0..self.input_buffers[g].data.len() {
-            if let Some(b) = std::mem::take(&mut self.input_buffers[g].data[c]) {
+            if let Some(b) = core::mem::take(&mut self.input_buffers[g].data[c]) {
                 self.store_scratch_buffer(c, 0, b);
             }
         }
@@ -580,10 +582,10 @@ impl LowMemoryRenderPipeline {
                 // rendering would try to read the recycled (None) buffers.
                 self.input_buffers[g].is_ready = false;
                 for c in 0..self.input_buffers[g].data.len() {
-                    if let Some(b) = std::mem::take(&mut self.input_buffers[g].topbottom[c]) {
+                    if let Some(b) = core::mem::take(&mut self.input_buffers[g].topbottom[c]) {
                         self.store_scratch_buffer(c, 1, b);
                     }
-                    if let Some(b) = std::mem::take(&mut self.input_buffers[g].leftright[c]) {
+                    if let Some(b) = core::mem::take(&mut self.input_buffers[g].leftright[c]) {
                         self.store_scratch_buffer(c, 2, b);
                     }
                 }
@@ -597,10 +599,10 @@ impl LowMemoryRenderPipeline {
         for buf in &mut self.input_buffers {
             buf.is_ready = false;
             for c in 0..buf.data.len() {
-                if let Some(b) = std::mem::take(&mut buf.topbottom[c]) {
+                if let Some(b) = core::mem::take(&mut buf.topbottom[c]) {
                     self.scratch_channel_buffers[c * 3 + 1].push(b);
                 }
-                if let Some(b) = std::mem::take(&mut buf.leftright[c]) {
+                if let Some(b) = core::mem::take(&mut buf.leftright[c]) {
                     self.scratch_channel_buffers[c * 3 + 2].push(b);
                 }
             }

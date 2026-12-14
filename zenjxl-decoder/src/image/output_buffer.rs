@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+use core::fmt::Debug;
 
 use super::{RawImageRectMut, Rect, internal::RawImageBuffer};
 
@@ -167,7 +169,7 @@ impl<'a> JxlOutputBuffer<'a> {
                 let mut remaining: &mut [u8] = data;
                 let mut current_row = 0;
 
-                for &split_row in split_rows.iter().chain(std::iter::once(&nrows)) {
+                for &split_row in split_rows.iter().chain(core::iter::once(&nrows)) {
                     assert!(
                         split_row >= current_row && split_row <= nrows,
                         "split_rows must be sorted and <= num_rows"
@@ -224,7 +226,7 @@ impl<'a> JxlOutputBuffer<'a> {
                 let mut remaining: &mut [&'_ mut [u8]] = rows;
                 let mut current_row = 0;
 
-                for &split_row in split_rows.iter().chain(std::iter::once(&nrows)) {
+                for &split_row in split_rows.iter().chain(core::iter::once(&nrows)) {
                     assert!(
                         split_row >= current_row && split_row <= nrows,
                         "split_rows must be sorted and <= num_rows"
@@ -517,7 +519,7 @@ impl<'a> JxlOutputBuffer<'a> {
 }
 
 impl Debug for JxlOutputBuffer<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "JxlOutputBuffer {}x{}",

@@ -8,11 +8,72 @@
 //! Provides a thread-safe memory tracker that can be used to enforce
 //! `max_memory_bytes` limits during decoding.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use alloc::sync::Arc;
+#[cfg(target_has_atomic = "64")]
+use core::sync::atomic::{AtomicU64, Ordering};
 use whereat::at;
 
 use crate::error::{Error, Result};
+#[cfg(not(target_has_atomic = "64"))]
+use crate::util::sync::Lock;
+
+#[derive(Debug)]
+struct AtomicCounter {
+    #[cfg(target_has_atomic = "64")]
+    inner: AtomicU64,
+    #[cfg(not(target_has_atomic = "64"))]
+    inner: Lock<u64>,
+}
+
+impl AtomicCounter {
+    fn new(val: u64) -> Self {
+        Self {
+            #[cfg(target_has_atomic = "64")]
+            inner: AtomicU64::new(val),
+            #[cfg(not(target_has_atomic = "64"))]
+            inner: Lock::new(val),
+        }
+    }
+
+    fn load(&self) -> u64 {
+        #[cfg(target_has_atomic = "64")]
+        {
+            self.inner.load(Ordering::Relaxed)
+        }
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            *self.inner.lock()
+        }
+    }
+
+    fn fetch_add(&self, val: u64) -> u64 {
+        #[cfg(target_has_atomic = "64")]
+        {
+            self.inner.fetch_add(val, Ordering::Relaxed)
+        }
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            let mut guard = self.inner.lock();
+            let prev = *guard;
+            *guard = prev.wrapping_add(val);
+            prev
+        }
+    }
+
+    fn fetch_sub(&self, val: u64) -> u64 {
+        #[cfg(target_has_atomic = "64")]
+        {
+            self.inner.fetch_sub(val, Ordering::Relaxed)
+        }
+        #[cfg(not(target_has_atomic = "64"))]
+        {
+            let mut guard = self.inner.lock();
+            let prev = *guard;
+            *guard = prev.wrapping_sub(val);
+            prev
+        }
+    }
+}
 
 /// A thread-safe memory tracker for enforcing memory limits.
 ///
@@ -24,7 +85,7 @@ pub struct MemoryTracker {
 
 #[derive(Debug)]
 struct MemoryTrackerInner {
-    allocated: AtomicU64,
+    allocated: AtomicCounter,
     limit: u64,
 }
 
@@ -38,7 +99,7 @@ impl MemoryTracker {
     pub fn with_limit(limit: u64) -> Self {
         Self {
             inner: Some(Arc::new(MemoryTrackerInner {
-                allocated: AtomicU64::new(0),
+                allocated: AtomicCounter::new(0),
                 limit,
             })),
         }
@@ -61,10 +122,7 @@ impl MemoryTracker {
     /// Returns the current allocated bytes.
     #[cfg(test)]
     pub fn allocated(&self) -> u64 {
-        self.inner
-            .as_ref()
-            .map(|i| i.allocated.load(Ordering::Relaxed))
-            .unwrap_or(0)
+        self.inner.as_ref().map(|i| i.allocated.load()).unwrap_or(0)
     }
 
     /// Returns the limit, or None if unlimited.
@@ -83,12 +141,12 @@ impl MemoryTracker {
         // Use fetch_add and check after - this is slightly optimistic but avoids
         // the complexity of a CAS loop. In the worst case we slightly exceed the
         // limit temporarily.
-        let prev = inner.allocated.fetch_add(bytes, Ordering::Relaxed);
+        let prev = inner.allocated.fetch_add(bytes);
         let new_total = prev.saturating_add(bytes);
 
         if new_total > inner.limit {
             // Rollback the allocation
-            inner.allocated.fetch_sub(bytes, Ordering::Relaxed);
+            inner.allocated.fetch_sub(bytes);
             return Err(at!(Error::LimitExceeded {
                 resource: "memory_bytes",
                 actual: new_total,
@@ -103,7 +161,7 @@ impl MemoryTracker {
     /// Call this when deallocating tracked memory.
     pub fn release(&self, bytes: u64) {
         if let Some(inner) = &self.inner {
-            inner.allocated.fetch_sub(bytes, Ordering::Relaxed);
+            inner.allocated.fetch_sub(bytes);
         }
     }
 
@@ -112,7 +170,7 @@ impl MemoryTracker {
         let Some(inner) = &self.inner else {
             return false;
         };
-        let current = inner.allocated.load(Ordering::Relaxed);
+        let current = inner.allocated.load();
         current.saturating_add(bytes) > inner.limit
     }
 
@@ -126,10 +184,7 @@ impl MemoryTracker {
             };
             return Err(at!(Error::LimitExceeded {
                 resource: "memory_bytes",
-                actual: inner
-                    .allocated
-                    .load(Ordering::Relaxed)
-                    .saturating_add(bytes),
+                actual: inner.allocated.load().saturating_add(bytes),
                 limit: inner.limit,
             }));
         }
@@ -155,7 +210,7 @@ impl MemoryGuard {
     /// Use when transferring ownership of the allocation to another structure
     /// (e.g., `OwnedRawImage`'s `Drop`).
     ///
-    /// Unlike `std::mem::forget`, this properly drops the internal `MemoryTracker`
+    /// Unlike `core::mem::forget`, this properly drops the internal `MemoryTracker`
     /// clone, avoiding a 32-byte `Arc` leak per call.
     pub fn disarm(mut self) {
         self.bytes = 0;
@@ -166,12 +221,12 @@ impl MemoryGuard {
     /// Consumes the guard without releasing memory.
     ///
     /// **Deprecated**: use [`disarm`](Self::disarm) instead. `forget` leaks the
-    /// internal `Arc` allocation (32 bytes per call) because `std::mem::forget`
+    /// internal `Arc` allocation (32 bytes per call) because `core::mem::forget`
     /// prevents the destructor from running.
     #[deprecated(note = "use disarm() instead — forget() leaks the internal Arc")]
     #[allow(dead_code)]
     pub fn forget(self) {
-        std::mem::forget(self);
+        core::mem::forget(self);
     }
 }
 

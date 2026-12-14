@@ -4,6 +4,8 @@
 // license that can be found in the LICENSE file.
 
 use crate::{error::Result, util::NewWithCapacity};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use whereat::at;
 
 use super::{ICC_HEADER_SIZE, IccStream};

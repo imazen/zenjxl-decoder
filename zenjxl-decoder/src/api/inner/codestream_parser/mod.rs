@@ -3,13 +3,29 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
-    io::IoSliceMut,
+use alloc::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    vec,
+    vec::Vec,
 };
 use whereat::at;
 
 use sections::SectionState;
+
+fn advance_slices(bufs: &mut &mut [&mut [u8]], mut n: usize) {
+    while !bufs.is_empty() && n > 0 {
+        let len = bufs[0].len();
+        if n >= len {
+            n -= len;
+            let tmp = core::mem::take(bufs);
+            *bufs = &mut tmp[1..];
+        } else {
+            let first = core::mem::take(&mut bufs[0]);
+            bufs[0] = &mut first[n..];
+            break;
+        }
+    }
+}
 
 #[cfg(test)]
 use crate::api::FrameCallback;
@@ -195,7 +211,7 @@ pub(super) struct CodestreamParser {
     hf_sections: Vec<Vec<Option<SectionBuffer>>>,
     hf_sections_memory: Option<crate::util::MemoryGuard>,
     // group indices that *might* have new renderable data.
-    candidate_hf_sections: HashSet<usize>,
+    candidate_hf_sections: BTreeSet<usize>,
 
     /// Total length of the file, in bytes, once known: set when the last
     /// frame finishes decoding, as the count of input bytes actually consumed
@@ -321,7 +337,7 @@ impl CodestreamParser {
             hf_global_section: None,
             hf_sections: vec![],
             hf_sections_memory: None,
-            candidate_hf_sections: HashSet::new(),
+            candidate_hf_sections: BTreeSet::new(),
             file_length: None,
             codestream_length: None,
             pixels_dirty: false,
@@ -639,7 +655,7 @@ impl CodestreamParser {
         crate::error::check_stop(stop)?;
         if let Some(output_buffers) = &output_buffers {
             let px = self.pixel_format.as_ref().unwrap();
-            let expected_len = std::iter::once(&px.color_data_format)
+            let expected_len = core::iter::once(&px.color_data_format)
                 .chain(px.extra_channel_format.iter())
                 .filter(|x| x.is_some())
                 .count();
@@ -696,7 +712,7 @@ impl CodestreamParser {
                     let obtainable = box_parser
                         .box_buffer
                         .len()
-                        .saturating_add(input.available_bytes().map_err(|e| at!(Error::from(e)))?);
+                        .saturating_add(input.available_bytes()?);
                     available_codestream = available_codestream.min(obtainable);
                     let mut section_buffers = vec![];
                     let sections_before = self.sections.len();
@@ -716,7 +732,7 @@ impl CodestreamParser {
                             // BitReader::refill() always use the fast 8-byte path and is
                             // what BitReader::new_padded() checks for. (jxl-rs #856)
                             grow_section_buffer(buf, readable)?;
-                            section_buffers.push(IoSliceMut::new(&mut buf.data[ready..readable]));
+                            section_buffers.push(&mut buf.data[ready..readable]);
                             available_codestream -= readable - ready;
                         }
                         ready = ready.saturating_sub(len);
@@ -727,13 +743,13 @@ impl CodestreamParser {
                         let num = if !box_parser.box_buffer.is_empty() {
                             box_parser.box_buffer.take(buffers)
                         } else {
-                            let num = input.read(buffers).map_err(|e| at!(Error::from(e)))?;
+                            let num = input.read(buffers)?;
                             box_parser.total_file_read += num as u64;
                             num
                         };
                         self.ready_section_data += num;
                         box_parser.consume_codestream(num as u64)?;
-                        IoSliceMut::advance_slices(&mut buffers, num);
+                        advance_slices(&mut buffers, num);
                         if num == 0 || buffers.is_empty() {
                             break;
                         }
@@ -801,7 +817,7 @@ impl CodestreamParser {
                         let skipped = if !box_parser.box_buffer.is_empty() {
                             box_parser.box_buffer.consume(to_skip)
                         } else {
-                            let skipped = input.skip(to_skip).map_err(|e| at!(Error::from(e)))?;
+                            let skipped = input.skip(to_skip)?;
                             box_parser.total_file_read += skipped as u64;
                             skipped
                         };
@@ -1221,9 +1237,7 @@ mod jpeg_drain_tests {
             .unwrap();
         assert_eq!(avail, 36);
         let mut frame0 = [0u8; 4];
-        let take = box_parser
-            .box_buffer
-            .take(&mut [IoSliceMut::new(&mut frame0)]);
+        let take = box_parser.box_buffer.take(&mut [&mut frame0]);
         assert_eq!(take, 4);
         box_parser.consume_codestream(4).unwrap();
 

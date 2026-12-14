@@ -9,6 +9,8 @@ use crate::{
     frame::modular::Predictor,
     headers::encodings::*,
 };
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use jxl_macros::UnconditionalCoder;
 use num_derive::FromPrimitive;
 

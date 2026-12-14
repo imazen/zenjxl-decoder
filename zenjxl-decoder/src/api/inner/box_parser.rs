@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{collections::VecDeque, io::IoSliceMut};
+use alloc::{collections::VecDeque, vec::Vec};
 use whereat::at;
 
 use crate::container::frame_index::FrameIndexBox;
@@ -97,7 +97,7 @@ struct OooJxlp {
     /// Payload of the box currently in `ParseState::BufferingOooJxlp`.
     pending: Vec<u8>,
     /// Complete out-of-order payloads keyed by logical index (`is_last` flag kept).
-    buffered: std::collections::BTreeMap<u32, (Vec<u8>, bool)>,
+    buffered: alloc::collections::BTreeMap<u32, (Vec<u8>, bool)>,
 }
 
 impl OooJxlp {
@@ -126,17 +126,17 @@ impl JxlBitstreamInput for CountingInput<'_> {
         self.inner.is_eof()
     }
 
-    fn available_bytes(&mut self) -> Result<usize, std::io::Error> {
+    fn available_bytes(&mut self) -> Result<usize> {
         self.inner.available_bytes()
     }
 
-    fn read(&mut self, bufs: &mut [std::io::IoSliceMut]) -> Result<usize, std::io::Error> {
+    fn read(&mut self, bufs: &mut [&mut [u8]]) -> Result<usize> {
         let num = self.inner.read(bufs)?;
         self.count += num as u64;
         Ok(num)
     }
 
-    fn skip(&mut self, bytes: usize) -> Result<usize, std::io::Error> {
+    fn skip(&mut self, bytes: usize) -> Result<usize> {
         let num = self.inner.skip(bytes)?;
         self.count += num as u64;
         Ok(num)
@@ -325,7 +325,7 @@ impl BoxParser {
             let skipped = if !self.box_buffer.is_empty() {
                 self.box_buffer.consume(want)
             } else {
-                let n = input.skip(want).map_err(|e| at!(Error::from(e)))?;
+                let n = input.skip(want)?;
                 self.total_file_read += n as u64;
                 n
             };
@@ -494,7 +494,7 @@ impl BoxParser {
                         &mut self.ooo_jxlp.pending,
                     )? {
                         let (idx, last) = (*idx, *last);
-                        let payload = std::mem::take(&mut self.ooo_jxlp.pending);
+                        let payload = core::mem::take(&mut self.ooo_jxlp.pending);
                         self.ooo_jxlp.buffered.insert(idx, (payload, last));
                         self.state = ParseState::BoxNeeded;
                     }
@@ -513,7 +513,7 @@ impl BoxParser {
                     let skipped = if !self.box_buffer.is_empty() {
                         self.box_buffer.consume(num)
                     } else {
-                        input.skip(num).map_err(|e| at!(Error::from(e)))?
+                        input.skip(num)?
                     };
                     if skipped == 0 {
                         if to_eof && input.is_eof() {
@@ -581,7 +581,7 @@ impl BoxParser {
                         status => {
                             // Exif box payload starts with a 4-byte TIFF header offset
                             // (big-endian u32). Strip it in place to return raw EXIF/TIFF data.
-                            let mut buf = std::mem::take(buf);
+                            let mut buf = core::mem::take(buf);
                             if strip_exif_offset(&mut buf) {
                                 self.exif = Some(buf);
                             }
@@ -600,7 +600,7 @@ impl BoxParser {
                     )? {
                         MetadataFill::More => {}
                         status => {
-                            self.xmp = Some(std::mem::take(buf));
+                            self.xmp = Some(core::mem::take(buf));
                             self.state = status.next_state();
                         }
                     }
@@ -616,7 +616,7 @@ impl BoxParser {
                     )? {
                         MetadataFill::More => {}
                         MetadataFill::Complete => {
-                            let payload = std::mem::take(buf);
+                            let payload = core::mem::take(buf);
                             if self.hcdr.is_none() && is_valid_hcdr_len(payload.len()) {
                                 self.hcdr = Some(payload);
                             }
@@ -988,9 +988,7 @@ fn read_box_bytes(
     // Reserve the bounded read window in `buf` before consuming from `input`
     // so an allocation failure can never occur after bytes have been read.
     buf.try_reserve(step).map_err(|e| at!(Error::from(e)))?;
-    let read = input
-        .read(&mut [IoSliceMut::new(&mut read_scratch[..step])])
-        .map_err(|e| at!(Error::from(e)))?;
+    let read = input.read(&mut [&mut read_scratch[..step]])?;
     if read > 0 {
         buf.extend_from_slice(&read_scratch[..read]);
         // Best-effort growth of the reused scratch up to READ_SCRATCH_CAP after
@@ -1278,18 +1276,23 @@ mod tests {
             _ => panic!("expected to be buffering the gain map box"),
         }
     }
+    #[cfg(feature = "std")]
     #[test]
     fn trailing_box_io_errors_remain_errors() {
         struct FailingInput;
         impl crate::api::JxlBitstreamInput for FailingInput {
-            fn available_bytes(&mut self) -> std::io::Result<usize> {
+            fn available_bytes(&mut self) -> crate::error::Result<usize> {
                 Ok(0)
             }
-            fn read(&mut self, _: &mut [std::io::IoSliceMut<'_>]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("injected trailing-box read error"))
+            fn read(&mut self, _: &mut [&mut [u8]]) -> crate::error::Result<usize> {
+                Err(whereat::at!(crate::error::Error::from(
+                    std::io::Error::other("injected trailing-box read error")
+                )))
             }
-            fn skip(&mut self, _: usize) -> std::io::Result<usize> {
-                Err(std::io::Error::other("injected trailing-box skip error"))
+            fn skip(&mut self, _: usize) -> crate::error::Result<usize> {
+                Err(whereat::at!(crate::error::Error::from(
+                    std::io::Error::other("injected trailing-box skip error")
+                )))
             }
         }
         for kind in [

@@ -9,6 +9,8 @@ use crate::{
     entropy_coding::decode::{Histograms, SymbolReader, unpack_signed},
     error::Error,
 };
+#[cfg(not(feature = "std"))]
+use alloc::{string::String, vec, vec::Vec};
 
 pub enum U32 {
     Bits(usize),

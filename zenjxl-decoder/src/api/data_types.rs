@@ -4,6 +4,8 @@
 // license that can be found in the LICENSE file.
 
 use crate::{headers::extra_channels::ExtraChannel, image::DataTypeTag};
+#[cfg(not(feature = "std"))]
+use alloc::{string::String, vec, vec::Vec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JxlColorType {

@@ -304,12 +304,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "byteorder"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
-
-[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2393,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aligned-vec",
  "almost-enough",
@@ -2403,12 +2397,12 @@ dependencies = [
  "atomic_refcell",
  "brotli",
  "bytemuck",
- "byteorder",
  "codec-corpus",
  "criterion",
  "enough",
  "how-far",
  "lcms",
+ "libm",
  "magetypes",
  "num-derive",
  "num-traits",
@@ -2432,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2456,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder-macros"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2465,10 +2459,11 @@ dependencies = [
 
 [[package]]
 name = "zenjxl-decoder-simd"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arbtest",
  "archmage",
+ "libm",
  "pastey",
 ]
 

@@ -3,7 +3,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::io::{BufRead, BufReader, Error, IoSliceMut, Read, Seek, SeekFrom};
+#[cfg(feature = "std")]
+use std::io::{BufReader, IoSliceMut, Read, Seek, SeekFrom};
+#[cfg(feature = "std")]
+use whereat::at;
+
+#[cfg(feature = "std")]
+use crate::error::Error;
+use crate::error::Result;
 
 pub trait JxlBitstreamInput {
     /// Returns whether a zero-byte [`read`](Self::read) or [`skip`](Self::skip)
@@ -25,17 +32,17 @@ pub trait JxlBitstreamInput {
     /// Returns an estimate bound of the total number of bytes that can be read via `read`.
     /// Returning a too-low estimate here can impede parallelism. Returning a too-high
     /// estimate can increase memory usage.
-    fn available_bytes(&mut self) -> Result<usize, Error>;
+    fn available_bytes(&mut self) -> Result<usize>;
 
     /// Fills in `bufs` with more bytes, returning the number of bytes written.
     /// Buffers are filled in order and to completion.
-    fn read(&mut self, bufs: &mut [IoSliceMut]) -> Result<usize, Error>;
+    fn read(&mut self, bufs: &mut [&mut [u8]]) -> Result<usize>;
 
     /// Skips up to `bytes` bytes of input. The provided implementation just uses `read`, but in
     /// some cases this can be implemented faster.
     /// Returns the number of bytes that were skipped. If this returns 0, it is assumed that no
     /// more input is available.
-    fn skip(&mut self, bytes: usize) -> Result<usize, Error> {
+    fn skip(&mut self, bytes: usize) -> Result<usize> {
         let mut bytes = bytes;
         const BUF_SIZE: usize = 1024;
         let mut skip_buf = [0; BUF_SIZE];
@@ -45,7 +52,7 @@ pub trait JxlBitstreamInput {
             // Count what `read` actually returned: a short read (normal for
             // sockets and pipes) used to be counted as a full `num`, so the
             // skip reported more than it consumed and the stream desynced.
-            let n = self.read(&mut [IoSliceMut::new(&mut skip_buf[..num])])?;
+            let n = self.read(&mut [&mut skip_buf[..num]])?;
             if n == 0 {
                 break;
             }
@@ -57,46 +64,65 @@ pub trait JxlBitstreamInput {
 }
 
 impl JxlBitstreamInput for &[u8] {
-    fn available_bytes(&mut self) -> Result<usize, Error> {
+    fn available_bytes(&mut self) -> Result<usize> {
         Ok(self.len())
     }
 
-    fn read(&mut self, bufs: &mut [IoSliceMut]) -> Result<usize, Error> {
-        self.read_vectored(bufs)
+    fn read(&mut self, bufs: &mut [&mut [u8]]) -> Result<usize> {
+        let mut total = 0;
+        for buf in bufs {
+            if self.is_empty() {
+                break;
+            }
+            let n = buf.len().min(self.len());
+            buf[..n].copy_from_slice(&self[..n]);
+            *self = &self[n..];
+            total += n;
+        }
+        Ok(total)
     }
 
-    fn skip(&mut self, bytes: usize) -> Result<usize, Error> {
+    fn skip(&mut self, bytes: usize) -> Result<usize> {
         let num = bytes.min(self.len());
-        self.consume(num);
+        *self = &self[num..];
         Ok(num)
     }
 }
 
+#[cfg(feature = "std")]
 impl<R: Read + Seek> JxlBitstreamInput for BufReader<R> {
-    fn available_bytes(&mut self) -> Result<usize, Error> {
-        let pos = self.stream_position()?;
-        let end = self.seek(SeekFrom::End(0))?;
-        self.seek(SeekFrom::Start(pos))?;
+    fn available_bytes(&mut self) -> Result<usize> {
+        let pos = self.stream_position().map_err(|e| at!(Error::from(e)))?;
+        let end = self
+            .seek(SeekFrom::End(0))
+            .map_err(|e| at!(Error::from(e)))?;
+        self.seek(SeekFrom::Start(pos))
+            .map_err(|e| at!(Error::from(e)))?;
         Ok(end.saturating_sub(pos) as usize)
     }
 
-    fn read(&mut self, bufs: &mut [IoSliceMut]) -> Result<usize, Error> {
-        self.read_vectored(bufs)
+    fn read(&mut self, bufs: &mut [&mut [u8]]) -> Result<usize> {
+        let mut io_bufs: alloc::vec::Vec<IoSliceMut<'_>> =
+            bufs.iter_mut().map(|b| IoSliceMut::new(b)).collect();
+        self.read_vectored(&mut io_bufs)
+            .map_err(|e| at!(Error::from(e)))
     }
 
-    fn skip(&mut self, bytes: usize) -> Result<usize, Error> {
-        let cur = self.stream_position()?;
+    fn skip(&mut self, bytes: usize) -> Result<usize> {
+        let cur = self.stream_position().map_err(|e| at!(Error::from(e)))?;
         // `bytes as i64` turned very large skips negative -- `usize::MAX`
         // became a one-byte seek *backwards*.
         if let Ok(offset) = i64::try_from(bytes) {
             self.seek(SeekFrom::Current(offset))
                 .map(|x| x.saturating_sub(cur) as usize)
+                .map_err(|e| at!(Error::from(e)))
         } else {
             // Beyond i64::MAX: skipping that far means "to the end"; a clamped
             // Current(i64::MAX) seek fails with EINVAL on file descriptors.
             // Upstream jxl-rs c1e2e3d.
             self.seek(SeekFrom::End(0))
                 .map(|x| x.saturating_sub(cur) as usize)
+                .map_err(|e| at!(Error::from(e)))
         }
     }
 }
@@ -104,16 +130,16 @@ impl<R: Read + Seek> JxlBitstreamInput for BufReader<R> {
 #[cfg(test)]
 mod skip_tests {
     use super::JxlBitstreamInput;
-    use std::io::{BufReader, Cursor, Error, IoSliceMut, Read, Seek};
+    use crate::error::Result;
 
     /// Returns at most 3 bytes per read, like a socket delivering small
     /// packets.
     struct Trickle<'a>(&'a [u8]);
     impl JxlBitstreamInput for Trickle<'_> {
-        fn available_bytes(&mut self) -> Result<usize, Error> {
+        fn available_bytes(&mut self) -> Result<usize> {
             Ok(self.0.len())
         }
-        fn read(&mut self, bufs: &mut [IoSliceMut]) -> Result<usize, Error> {
+        fn read(&mut self, bufs: &mut [&mut [u8]]) -> Result<usize> {
             let n = bufs[0].len().min(3).min(self.0.len());
             bufs[0][..n].copy_from_slice(&self.0[..n]);
             self.0 = &self.0[n..];
@@ -130,7 +156,7 @@ mod skip_tests {
         let mut t = Trickle(&data);
         assert_eq!(t.skip(10).unwrap(), 10);
         let mut next = [0u8; 1];
-        t.read(&mut [IoSliceMut::new(&mut next)]).unwrap();
+        t.read(&mut [&mut next]).unwrap();
         assert_eq!(next[0], 10, "the byte after a 10-byte skip");
 
         let short = [1u8, 2, 3, 4, 5];
@@ -138,8 +164,10 @@ mod skip_tests {
     }
 
     /// `usize::MAX` must seek forwards (to EOF), not one byte backwards.
+    #[cfg(feature = "std")]
     #[test]
     fn bufreader_skip_huge_does_not_seek_backwards() {
+        use std::io::{BufReader, Cursor, Read, Seek};
         let mut r = BufReader::new(Cursor::new(vec![0u8; 64]));
         let mut b = [0u8; 16];
         r.read_exact(&mut b).unwrap();

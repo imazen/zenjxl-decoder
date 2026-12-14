@@ -29,6 +29,8 @@ use super::{
 use crate::error::{Error, Result};
 use crate::headers::extra_channels::ExtraChannel;
 use crate::image::{OwnedRawImage, Rect};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use whereat::At;
 use whereat::at;
 
@@ -217,7 +219,7 @@ fn decode_with_inner(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage
         .collect::<Result<_>>()?;
 
     // Phase 3: WithFrameInfo → decode pixels
-    let mut bufs: Vec<JxlOutputBuffer<'_>> = std::iter::once(&mut output)
+    let mut bufs: Vec<JxlOutputBuffer<'_>> = core::iter::once(&mut output)
         .chain(extra_outputs.iter_mut())
         .map(|img| {
             let rect = Rect {

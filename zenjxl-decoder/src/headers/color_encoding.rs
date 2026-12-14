@@ -4,9 +4,9 @@
 // license that can be found in the LICENSE file.
 
 use crate::{bit_reader::BitReader, error::Error, headers::encodings::*};
+use core::fmt;
 use jxl_macros::UnconditionalCoder;
 use num_derive::FromPrimitive;
-use std::fmt;
 
 #[allow(clippy::upper_case_acronyms)]
 #[derive(UnconditionalCoder, Copy, Clone, PartialEq, Debug, FromPrimitive)]

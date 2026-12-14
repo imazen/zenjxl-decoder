@@ -13,8 +13,8 @@ pub struct SpotColorStage {
     spot_color: [f32; 4],
 }
 
-impl std::fmt::Display for SpotColorStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for SpotColorStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "spot color stage for channel {}", self.spot_c)
     }
 }
@@ -42,7 +42,7 @@ impl RenderPipelineInPlaceStage for SpotColorStage {
         _position: (usize, usize),
         xsize: usize,
         row: &mut [&mut [f32]],
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let [row_r, row_g, row_b, row_s] = row else {
             panic!(

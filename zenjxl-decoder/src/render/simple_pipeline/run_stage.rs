@@ -5,7 +5,9 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use std::any::Any;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use core::any::Any;
 
 use crate::{
     image::{Image, ImageDataType},

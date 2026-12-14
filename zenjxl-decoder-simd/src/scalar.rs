@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::num::Wrapping;
+use core::num::Wrapping;
 
 use crate::{U32SimdVec, f16, impl_f32_array_interface};
 
@@ -128,12 +128,12 @@ impl F32SimdVec for f32 {
 
     #[inline(always)]
     fn mul_add(self, mul: Self, add: Self) -> Self {
-        f32::mul_add(self, mul, add)
+        crate::fma_f32(self, mul, add)
     }
 
     #[inline(always)]
     fn neg_mul_add(self, mul: Self, add: Self) -> Self {
-        f32::mul_add(-self, mul, add)
+        crate::fma_f32(-self, mul, add)
     }
 
     #[inline(always)]
@@ -153,12 +153,12 @@ impl F32SimdVec for f32 {
 
     #[inline(always)]
     fn floor(self) -> Self {
-        self.floor()
+        crate::floor_f32(self)
     }
 
     #[inline(always)]
     fn sqrt(self) -> Self {
-        self.sqrt()
+        crate::sqrt_f32(self)
     }
 
     #[inline(always)]
@@ -217,12 +217,12 @@ impl F32SimdVec for f32 {
         // No explicit clamp is needed here: the `as` cast from float to
         // integer is saturating and maps NaN to 0, which is exactly the
         // `[0, 255]` clamp the SIMD tiers apply before converting.
-        dest[0] = self.round_ties_even() as u8;
+        dest[0] = crate::round_ties_even_f32(self) as u8;
     }
 
     #[inline(always)]
     fn round_store_u16(self, dest: &mut [u16]) {
-        dest[0] = self.round_ties_even() as u16;
+        dest[0] = crate::round_ties_even_f32(self) as u16;
     }
 
     #[inline(always)]

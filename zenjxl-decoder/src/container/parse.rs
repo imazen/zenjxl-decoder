@@ -219,8 +219,8 @@ impl<'inner, 'buf> ParseEvents<'inner, 'buf> {
     }
 }
 
-impl std::fmt::Debug for ParseEvents<'_, '_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for ParseEvents<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ParseEvents")
             .field("inner", &self.inner)
             .field(
@@ -277,8 +277,8 @@ pub enum ParseEvent<'buf> {
     },
 }
 
-impl std::fmt::Debug for ParseEvent<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for ParseEvent<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::BitstreamKind(kind) => f.debug_tuple("BitstreamKind").field(kind).finish(),
             Self::Codestream(buf) => f

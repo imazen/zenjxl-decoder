@@ -5,6 +5,8 @@
 
 // #![warn(missing_docs)]
 
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 mod color;
 mod convenience;
 mod data_types;

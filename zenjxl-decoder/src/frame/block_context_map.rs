@@ -10,6 +10,8 @@ use crate::{
     frame::coeff_order::NUM_ORDERS,
     util::ShiftRightCeil,
 };
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 use whereat::at;
 
 pub const NON_ZERO_BUCKETS: usize = 37;

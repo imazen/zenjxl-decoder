@@ -666,7 +666,7 @@ fn derive_enum(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 if let Some(e) =  #name::from_u32(u) {
                     Ok(e)
                 } else {
-                    Err(Error::InvalidEnum(u, stringify!(#name).to_string()))
+                    Err(Error::InvalidEnum(u, ::alloc::string::ToString::to_string(stringify!(#name))))
                 }
             }
         }

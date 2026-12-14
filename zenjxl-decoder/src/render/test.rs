@@ -15,6 +15,8 @@ use crate::{
         tracing_wrappers::{instrument, trace},
     },
 };
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
 use rand::SeedableRng;
 
 use super::{

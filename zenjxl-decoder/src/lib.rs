@@ -53,6 +53,15 @@
 //! BSD-3-Clause, matching upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs).
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
+
+extern crate alloc;
+// `libm` and `atomic_refcell` back the `no_std` paths; Cargo features are
+// additive so they remain direct dependencies when `std` is enabled.
+#[cfg(feature = "std")]
+use atomic_refcell as _;
+#[cfg(feature = "std")]
+use libm as _;
 
 // Enables `at!()` source-location tracking (`whereat`) and clickable GitHub
 // links in error traces. The `path` matches this crate's location within the

@@ -20,6 +20,8 @@ use crate::{
     headers::{JxlHeader, color_encoding::ColorEncoding},
     icc::IncrementalIccReader,
 };
+#[cfg(not(feature = "std"))]
+use alloc::{format, vec::Vec};
 use whereat::at;
 
 /// Current version of the gain map bundle format.

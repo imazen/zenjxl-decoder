@@ -8,6 +8,8 @@ use crate::{
     error::Error,
     headers::{bit_depth::BitDepth, encodings::*},
 };
+#[cfg(not(feature = "std"))]
+use alloc::{string::String, string::ToString};
 use jxl_macros::UnconditionalCoder;
 use num_derive::FromPrimitive;
 

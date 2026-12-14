@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::ops::DerefMut;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use core::ops::DerefMut;
 
 use crate::{
     error::Result,
@@ -16,8 +18,8 @@ use super::{ModularBufferInfo, ModularChannel};
 
 /// Buffers `with_buffers` took from a recycle pool instead of allocating.
 #[cfg(test)]
-pub(crate) static RECYCLED_REUSES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static RECYCLED_REUSES: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 pub fn with_buffers<T>(
     buffers: &[ModularBufferInfo],
@@ -40,7 +42,7 @@ pub fn with_buffers<T>(
             let image = match recycled {
                 Some(mut raw) => {
                     #[cfg(test)]
-                    RECYCLED_REUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    RECYCLED_REUSES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     raw.zero_fill();
                     Image::from_raw(raw)
                 }

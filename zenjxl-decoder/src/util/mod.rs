@@ -13,6 +13,8 @@ pub(crate) mod clock;
 mod concat_slice;
 mod fast_math;
 mod float16;
+#[cfg(not(feature = "std"))]
+mod float_ext;
 mod isolated;
 mod linalg;
 mod log2;
@@ -21,6 +23,7 @@ mod mirror;
 pub mod profiling;
 mod rational_poly;
 mod shift_right_ceil;
+pub(crate) mod sync;
 // Re-export SmallVec from the smallvec crate (replaces custom implementation)
 pub mod tracing_wrappers;
 mod vec_helpers;
@@ -30,6 +33,8 @@ pub use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 pub use bits::*;
 pub use cacheline::*;
 pub use fast_math::*;
+#[cfg(not(feature = "std"))]
+pub(crate) use float_ext::{F64MathExt, FloatExt};
 pub use float16::f16;
 pub use isolated::IsolatedBuf;
 pub use linalg::*;

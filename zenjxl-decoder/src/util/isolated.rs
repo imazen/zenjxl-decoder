@@ -5,7 +5,9 @@
 
 //! Small buffers that a decoding thread writes for every sample.
 
-use std::ops::{Deref, DerefMut};
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use core::ops::{Deref, DerefMut};
 
 /// Bytes kept unused on each side of the elements: the largest cache line
 /// of the supported targets (128 on Apple M-series).
@@ -24,7 +26,7 @@ pub struct IsolatedBuf<T> {
 }
 
 impl<T: Copy + Default> IsolatedBuf<T> {
-    const GUARD: usize = GUARD_BYTES.div_ceil(std::mem::size_of::<T>());
+    const GUARD: usize = GUARD_BYTES.div_ceil(core::mem::size_of::<T>());
 
     pub fn new(len: usize) -> Self {
         Self {

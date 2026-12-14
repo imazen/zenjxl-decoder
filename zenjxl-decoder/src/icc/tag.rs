@@ -3,16 +3,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::io::{Cursor, Write};
+use alloc::vec::Vec;
 use whereat::at;
-
-use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 
 use crate::error::{Error, Result};
 use crate::util::NewWithCapacity;
 use crate::util::tracing_wrappers::warn;
 
-use super::{ICC_HEADER_SIZE, IccStream, read_varint_from_reader};
+use super::{ICC_HEADER_SIZE, IccStream, SliceWriter, read_varint_from_slice};
 
 const COMMON_TAGS: [&[u8; 4]; 19] = [
     b"rTRC", b"rXYZ", b"cprt", b"wtpt", b"bkpt", b"rXYZ", b"gXYZ", b"bXYZ", b"kXYZ", b"rTRC",
@@ -25,8 +23,8 @@ const COMMON_DATA: [&[u8; 4]; 8] = [
 
 pub(super) fn read_tag_list(
     data_stream: &mut IccStream,
-    commands_stream: &mut Cursor<Vec<u8>>,
-    decoded_profile: &mut Cursor<&mut [u8]>,
+    commands_stream: &mut &[u8],
+    decoded_profile: &mut SliceWriter<'_>,
     num_tags: u32,
     output_size: u64,
 ) -> Result<()> {
@@ -37,10 +35,11 @@ pub(super) fn read_tag_list(
     let mut prev_tagsize = 0u32;
 
     loop {
-        let Ok(command) = commands_stream.read_u8() else {
+        let Some((&command, rest)) = commands_stream.split_first() else {
             // End of commands stream
             return Ok(());
         };
+        *commands_stream = rest;
 
         let tagcode = command & 63;
         let tag = match tagcode {
@@ -62,11 +61,11 @@ pub(super) fn read_tag_list(
             // `as u32` truncated a 64-bit varint, so a huge offset wrapped to
             // a small one and passed the bounds check below. Upstream jxl-rs
             // 0f41860.
-            u32::try_from(read_varint_from_reader(commands_stream)?)
+            u32::try_from(read_varint_from_slice(commands_stream)?)
                 .map_err(|_| Error::InvalidIccStream)?
         };
         let tagsize = match &tag {
-            _ if command & 128 != 0 => u32::try_from(read_varint_from_reader(commands_stream)?)
+            _ if command & 128 != 0 => u32::try_from(read_varint_from_slice(commands_stream)?)
                 .map_err(|_| Error::InvalidIccStream)?,
             b"rXYZ" | b"gXYZ" | b"bXYZ" | b"kXYZ" | b"wtpt" | b"bkpt" | b"lumi" => 20,
             _ => prev_tagsize,
@@ -86,28 +85,24 @@ pub(super) fn read_tag_list(
             .checked_add(tagsize.checked_mul(2).ok_or(Error::InvalidIccStream)?)
             .ok_or(Error::InvalidIccStream)?;
 
-        let write_result = (|| -> std::io::Result<()> {
-            decoded_profile.write_all(&tag)?;
-            decoded_profile.write_u32::<BigEndian>(tagstart)?;
-            decoded_profile.write_u32::<BigEndian>(tagsize)?;
-            if tagcode == 2 {
-                decoded_profile.write_all(b"gTRC")?;
-                decoded_profile.write_u32::<BigEndian>(tagstart)?;
-                decoded_profile.write_u32::<BigEndian>(tagsize)?;
-                decoded_profile.write_all(b"bTRC")?;
-                decoded_profile.write_u32::<BigEndian>(tagstart)?;
-                decoded_profile.write_u32::<BigEndian>(tagsize)?;
-            } else if tagcode == 3 {
-                decoded_profile.write_all(b"gXYZ")?;
-                decoded_profile.write_u32::<BigEndian>(tagstart_plus_size)?;
-                decoded_profile.write_u32::<BigEndian>(tagsize)?;
-                decoded_profile.write_all(b"bXYZ")?;
-                decoded_profile.write_u32::<BigEndian>(tagstart_plus_size_x2)?;
-                decoded_profile.write_u32::<BigEndian>(tagsize)?;
-            }
-            Ok(())
-        })();
-        write_result.map_err(|_| Error::InvalidIccStream)?;
+        decoded_profile.write_all(&tag)?;
+        decoded_profile.write_u32_be(tagstart)?;
+        decoded_profile.write_u32_be(tagsize)?;
+        if tagcode == 2 {
+            decoded_profile.write_all(b"gTRC")?;
+            decoded_profile.write_u32_be(tagstart)?;
+            decoded_profile.write_u32_be(tagsize)?;
+            decoded_profile.write_all(b"bTRC")?;
+            decoded_profile.write_u32_be(tagstart)?;
+            decoded_profile.write_u32_be(tagsize)?;
+        } else if tagcode == 3 {
+            decoded_profile.write_all(b"gXYZ")?;
+            decoded_profile.write_u32_be(tagstart_plus_size)?;
+            decoded_profile.write_u32_be(tagsize)?;
+            decoded_profile.write_all(b"bXYZ")?;
+            decoded_profile.write_u32_be(tagstart_plus_size_x2)?;
+            decoded_profile.write_u32_be(tagsize)?;
+        }
     }
 
     Ok(())
@@ -154,33 +149,32 @@ fn shuffle_w4(bytes: &[u8]) -> Result<Vec<u8>> {
 
 pub(super) fn read_single_command(
     data_stream: &mut IccStream,
-    commands_stream: &mut Cursor<Vec<u8>>,
-    decoded_profile: &mut Cursor<&mut [u8]>,
+    commands_stream: &mut &[u8],
+    decoded_profile: &mut SliceWriter<'_>,
     command: u8,
 ) -> Result<()> {
-    use std::num::Wrapping;
+    use core::num::Wrapping;
 
     match command {
         1 => {
-            let num = read_varint_from_reader(commands_stream)? as usize;
+            let num = read_varint_from_slice(commands_stream)? as usize;
             data_stream.copy_bytes(decoded_profile, num)?;
         }
         2 | 3 => {
-            let num = read_varint_from_reader(commands_stream)? as usize;
+            let num = read_varint_from_slice(commands_stream)? as usize;
             let bytes = data_stream.read_to_vec_exact(num)?;
             let bytes = if command == 2 {
                 shuffle_w2(&bytes)?
             } else {
                 shuffle_w4(&bytes)?
             };
-            decoded_profile
-                .write_all(&bytes)
-                .map_err(|_| Error::InvalidIccStream)?;
+            decoded_profile.write_all(&bytes)?;
         }
         4 => {
-            let flags = commands_stream
-                .read_u8()
-                .map_err(|_| Error::InvalidIccStream)?;
+            let (&flags, rest) = commands_stream
+                .split_first()
+                .ok_or_else(|| at!(Error::InvalidIccStream))?;
+            *commands_stream = rest;
             let width = ((flags & 3) + 1) as usize;
             let order = (flags >> 2) & 3;
             if width == 3 || order == 3 {
@@ -190,7 +184,7 @@ pub(super) fn read_single_command(
             let stride = if (flags & 16) == 0 {
                 width
             } else {
-                let stride = read_varint_from_reader(commands_stream)? as usize;
+                let stride = read_varint_from_slice(commands_stream)? as usize;
                 if stride < width {
                     return Err(at!(Error::InvalidIccStream));
                 }
@@ -200,7 +194,7 @@ pub(super) fn read_single_command(
                 return Err(at!(Error::InvalidIccStream));
             }
 
-            let num = read_varint_from_reader(commands_stream)? as usize;
+            let num = read_varint_from_slice(commands_stream)? as usize;
             let bytes = data_stream.read_to_vec_exact(num)?;
             let bytes = match width {
                 1 => bytes,
@@ -231,9 +225,7 @@ pub(super) fn read_single_command(
                 decoded_profile.set_position(base_position as u64);
                 for j in 0..width.min(num - i) {
                     let val = Wrapping(bytes[i + j] as u32) + (p >> (8 * (width - 1 - j)));
-                    decoded_profile
-                        .write_u8(val.0 as u8)
-                        .map_err(|_| Error::InvalidIccStream)?;
+                    decoded_profile.write_u8(val.0 as u8)?;
                 }
             }
         }
@@ -241,15 +233,11 @@ pub(super) fn read_single_command(
             let mut bytes = [0u8; 20];
             bytes[..4].copy_from_slice(b"XYZ ");
             data_stream.read_exact(&mut bytes[8..])?;
-            decoded_profile
-                .write_all(&bytes)
-                .map_err(|_| Error::InvalidIccStream)?;
+            decoded_profile.write_all(&bytes)?;
         }
         16..=23 => {
-            decoded_profile
-                .write_all(COMMON_DATA[command as usize - 16])
-                .and_then(|_| decoded_profile.write_all(&[0u8; 4]))
-                .map_err(|_| Error::InvalidIccStream)?;
+            decoded_profile.write_all(COMMON_DATA[command as usize - 16])?;
+            decoded_profile.write_all(&[0u8; 4])?;
         }
         _ => {
             return Err(at!(Error::InvalidIccStream));
@@ -278,9 +266,9 @@ mod tests {
 
     fn run(commands: Vec<u8>, num_tags: u32) -> Result<()> {
         let mut data = IccStream::new(Vec::new());
-        let mut commands = Cursor::new(commands);
+        let mut commands: &[u8] = &commands;
         let mut profile = vec![0u8; 1024];
-        let mut profile = Cursor::new(&mut profile[..]);
+        let mut profile = SliceWriter::new(&mut profile, 0);
         read_tag_list(&mut data, &mut commands, &mut profile, num_tags, 1024)
     }
 
@@ -319,21 +307,20 @@ mod tests {
         // Command 4: invalid width (3) and invalid order (3) and stride < width
         let mut profile = [0u8; 128];
         {
-            let mut cur = Cursor::new(&mut profile[..]);
-            cur.set_position(32);
+            let mut cur = SliceWriter::new(&mut profile, 32);
             let mut data = IccStream::new(vec![0u8; 32]);
-            let mut cmds = Cursor::new(vec![2u8]); // width = (2&3)+1 = 3 -> invalid
+            let mut cmds: &[u8] = &[2u8]; // width = (2&3)+1 = 3 -> invalid
             assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_err());
-            let mut cmds = Cursor::new(vec![3u8 << 2]); // order = 3 -> invalid
+            let mut cmds: &[u8] = &[3u8 << 2]; // order = 3 -> invalid
             assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_err());
             // Explicit stride < width (flags: width=2 -> 1, custom stride -> 16; stride=1)
-            let mut cmds = Cursor::new(vec![1u8 | 16u8, 1u8]);
+            let mut cmds: &[u8] = &[1u8 | 16u8, 1u8];
             assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_err());
             // Valid order=2, width=4, custom stride=4, num=4
-            let mut cmds = Cursor::new(vec![3u8 | (2u8 << 2) | 16u8, 4u8, 4u8]);
+            let mut cmds: &[u8] = &[3u8 | (2u8 << 2) | 16u8, 4u8, 4u8];
             assert!(read_single_command(&mut data, &mut cmds, &mut cur, 4).is_ok());
             // Unknown command -> InvalidIccStream
-            let mut cmds = Cursor::new(Vec::new());
+            let mut cmds: &[u8] = &[];
             assert!(read_single_command(&mut data, &mut cmds, &mut cur, 99).is_err());
         }
     }

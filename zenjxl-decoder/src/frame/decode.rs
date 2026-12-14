@@ -3,8 +3,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use alloc::collections::BTreeSet;
+use alloc::sync::Arc;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 use whereat::at;
 
 use super::render::pipeline;
@@ -73,9 +75,9 @@ pub(super) fn upsample_lf_group(
 
     // Temporary buffer for 8 output rows
     // We reuse this buffer for each iteration to minimize allocation
-    let mut temp_out_buf: [_; 8] = std::array::from_fn(|_| vec![0.0f32; max_width + 128]);
+    let mut temp_out_buf: [_; 8] = core::array::from_fn(|_| vec![0.0f32; max_width + 128]);
 
-    let mut input_rows_storage: [_; 5] = std::array::from_fn(|_| vec![0.0; max_width / 8 + 32]);
+    let mut input_rows_storage: [_; 5] = core::array::from_fn(|_| vec![0.0; max_width / 8 + 32]);
 
     for c in 0..3 {
         let lf_img = &lf_image[c];
@@ -572,8 +574,8 @@ impl Frame {
         sections: Vec<(usize, Vec<u8>, usize)>,
         stop: &dyn enough::Stop,
     ) -> Result<()> {
+        use core::sync::atomic::{AtomicU32, Ordering};
         use rayon::prelude::*;
-        use std::sync::atomic::{AtomicU32, Ordering};
 
         assert_eq!(self.header.encoding, Encoding::VarDCT);
 
@@ -897,7 +899,7 @@ impl Frame {
             let alloc_bytes = (coeffs_per_group as u64)
                 .checked_mul(num_groups as u64)
                 .and_then(|v| v.checked_mul(3))
-                .and_then(|v| v.checked_mul(std::mem::size_of::<i32>() as u64))
+                .and_then(|v| v.checked_mul(core::mem::size_of::<i32>() as u64))
                 .ok_or(Error::ArithmeticOverflow)?;
             tracker.try_allocate(alloc_bytes)?;
             let mut channels: [Vec<Vec<i32>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
@@ -935,8 +937,8 @@ impl Frame {
         hf_len: usize,
         stop: &dyn enough::Stop,
     ) -> Result<()> {
+        use core::sync::atomic::{AtomicU32, Ordering};
         use rayon::prelude::*;
-        use std::sync::atomic::{AtomicU32, Ordering};
 
         assert_eq!(self.header.encoding, Encoding::VarDCT);
 
@@ -987,7 +989,7 @@ impl Frame {
 
         // Run LF group decode and HF global parse in parallel.
         let (lf_result, hf_result) = rayon::join(
-            || -> Result<(Vec<LfGroupOutput>, std::time::Duration)> {
+            || -> Result<(Vec<LfGroupOutput>, core::time::Duration)> {
                 let par_start = crate::util::clock::Instant::now();
                 let decode_lf_one =
                     |(group, data, len): (usize, Vec<u8>, usize)| -> Result<LfGroupOutput> {
@@ -1137,7 +1139,7 @@ impl Frame {
                     };
                 Ok((results, par_start.elapsed()))
             },
-            || -> Result<(HfGlobalOutput, std::time::Duration)> {
+            || -> Result<(HfGlobalOutput, core::time::Duration)> {
                 let hf_start = crate::util::clock::Instant::now();
                 crate::error::check_stop(stop)?;
                 let mut br = BitReader::new_padded(&hf_data, hf_len)?;
@@ -1180,7 +1182,7 @@ impl Frame {
                     let alloc_bytes = (coeffs_per_group as u64)
                         .checked_mul(num_groups as u64)
                         .and_then(|v| v.checked_mul(3))
-                        .and_then(|v| v.checked_mul(std::mem::size_of::<i32>() as u64))
+                        .and_then(|v| v.checked_mul(core::mem::size_of::<i32>() as u64))
                         .ok_or(Error::ArithmeticOverflow)?;
                     tracker.try_allocate(alloc_bytes)?;
                     let mut channels: [Vec<Vec<i32>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
@@ -1322,7 +1324,7 @@ impl Frame {
         ];
 
         const FLOATS_PER_BATCH: usize =
-            Xorshift128Plus::N * std::mem::size_of::<u64>() / std::mem::size_of::<f32>();
+            Xorshift128Plus::N * core::mem::size_of::<u64>() / core::mem::size_of::<f32>();
         let mut batch = [0u64; Xorshift128Plus::N];
 
         // libjxl iterates through upsampling subdivisions with separate RNG seeds.

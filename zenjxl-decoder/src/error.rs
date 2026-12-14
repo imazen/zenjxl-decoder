@@ -3,7 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::collections::TryReserveError;
+use alloc::{collections::TryReserveError, string::String};
+use core::ops::Range;
 
 use thiserror::Error;
 use whereat::At;
@@ -198,7 +199,7 @@ pub enum Error {
     #[error(
         "Spline point outside valid bounds: coordinates: {0:?}, out of bounds: {1}, bounds: {2:?}"
     )]
-    SplinesPointOutOfRange(Point, i32, std::ops::Range<i32>),
+    SplinesPointOutOfRange(Point, i32, Range<i32>),
     #[error("Spline coordinates out of bounds: {0}, limit is {1}")]
     SplinesCoordinatesLimit(isize, isize),
     #[error("Spline delta-delta is out of bounds: {0}, limit is {1}")]
@@ -273,6 +274,7 @@ pub enum Error {
     ICCOutputNoCMS,
     #[error("Non-XYB image requires CMS to convert to different output color profile")]
     NonXybOutputNoCMS,
+    #[cfg(feature = "std")]
     #[error("I/O error: {0}")]
     IOError(#[from] std::io::Error),
     #[error("Wrong buffer count: {0} buffers given, {1} buffers expected")]
@@ -425,6 +427,7 @@ impl Error {
             Error::Cancelled | Error::Stopped { .. } => ErrorClass::Cancelled,
 
             // I/O reading the input.
+            #[cfg(feature = "std")]
             Error::IOError(..) => ErrorClass::Io,
 
             // The caller's output request or colour-management configuration is
@@ -495,7 +498,7 @@ pub(crate) fn check_stop(stop: &dyn enough::Stop) -> Result<()> {
 /// Result alias whose default error type carries a `whereat` source-location
 /// trace ([`At<Error>`]). Origins are created with `at!(Error::X)`; propagation
 /// via `?` preserves the trace through `whereat`'s blanket `From<E> for At<E>`.
-pub type Result<T, E = At<Error>> = std::result::Result<T, E>;
+pub type Result<T, E = At<Error>> = core::result::Result<T, E>;
 
 #[cfg(test)]
 mod tests {

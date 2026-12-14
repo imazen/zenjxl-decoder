@@ -282,7 +282,7 @@ pub(crate) fn decode_with_layer_capture(
 
 fn decode_test_file(path: &Path) -> Result<()> {
     decode(
-        &std::fs::read(path).map_err(|e| at!(Error::from(e)))?,
+        &std::fs::read(path).expect("failed to read test fixture"),
         usize::MAX,
         false,
         false,
@@ -391,7 +391,7 @@ fn decode_test_file_sweep() {
 
 fn decode_test_file_chunks(path: &Path) -> Result<()> {
     decode(
-        &std::fs::read(path).map_err(|e| at!(Error::from(e)))?,
+        &std::fs::read(path).expect("failed to read test fixture"),
         1,
         false,
         false,
@@ -463,7 +463,7 @@ fn hash_frames(frames: &[Vec<Image<f32>>]) -> Vec<Vec<Vec<u64>>> {
 }
 
 fn compare_pipelines(path: &Path) -> Result<()> {
-    let file = std::fs::read(path).map_err(|e| at!(Error::from(e)))?;
+    let file = std::fs::read(path).expect("failed to read test fixture");
     let reference_frames = decode(&file, usize::MAX, true, false, None)?.1;
     // Hash and drop reference pixels before second decode to halve peak
     // memory. Critical for 32-bit targets where two full 4K decoded
@@ -3262,7 +3262,7 @@ fn seek_every_visible_frame_sweep() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let dependent_frames = AtomicUsize::new(0);
     let check = |path: &Path| -> Result<()> {
-        let data = std::fs::read(path).map_err(|e| at!(Error::from(e)))?;
+        let data = std::fs::read(path).expect("failed to read test fixture");
         let (_, sequential) = decode(&data, usize::MAX, false, false, None)?;
         let scanned = scan_frames_with_decoder(&data, usize::MAX);
         assert_eq!(

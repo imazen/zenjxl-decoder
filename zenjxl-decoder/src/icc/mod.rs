@@ -3,10 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::io::Cursor;
+use alloc::vec::Vec;
 use whereat::at;
-
-use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 
 use crate::bit_reader::*;
 use crate::entropy_coding::decode::Histograms;
@@ -21,8 +19,8 @@ mod stream;
 mod tag;
 
 use header::read_header;
-use stream::IccStream;
-pub(crate) use stream::read_varint_from_reader;
+pub(crate) use stream::read_varint_from_slice;
+use stream::{IccStream, SliceWriter};
 use tag::{read_single_command, read_tag_list};
 
 const ICC_CONTEXTS: usize = 41;
@@ -74,7 +72,7 @@ fn read_icc_inner(stream: &mut IccStream) -> Result<Vec<u8>> {
 
     // Extract command stream first.
     let commands = stream.read_to_vec_exact(commands_size as usize)?;
-    let mut commands_stream = Cursor::new(commands);
+    let mut commands_stream: &[u8] = &commands;
     // `stream` contains data stream from here.
     let data_stream = stream;
 
@@ -88,11 +86,11 @@ fn read_icc_inner(stream: &mut IccStream) -> Result<Vec<u8>> {
     // `read_header` above returns buffer with capacity of `output_size`, so this doesn't realloc.
     debug_assert_eq!(decoded_profile.capacity(), output_size as usize);
     decoded_profile.resize(output_size as usize, 0);
-    let mut decoded_profile_writer = Cursor::new(&mut *decoded_profile);
-    decoded_profile_writer.set_position(ICC_HEADER_SIZE);
+    let mut decoded_profile_writer =
+        SliceWriter::new(&mut decoded_profile, ICC_HEADER_SIZE as usize);
 
     // Decode tag list.
-    let v = read_varint_from_reader(&mut commands_stream)?;
+    let v = read_varint_from_slice(&mut commands_stream)?;
     if let Some(num_tags) = v.checked_sub(1) {
         if (output_size - ICC_HEADER_SIZE) / 12 < num_tags {
             warn!(output_size, num_tags, "num_tags too large");
@@ -100,9 +98,7 @@ fn read_icc_inner(stream: &mut IccStream) -> Result<Vec<u8>> {
         }
 
         let num_tags = num_tags as u32;
-        decoded_profile_writer
-            .write_u32::<BigEndian>(num_tags)
-            .map_err(|_| Error::InvalidIccStream)?;
+        decoded_profile_writer.write_u32_be(num_tags)?;
 
         read_tag_list(
             data_stream,
@@ -115,7 +111,8 @@ fn read_icc_inner(stream: &mut IccStream) -> Result<Vec<u8>> {
 
     // Decode tag data.
     // Will not enter the loop if end of stream was reached while decoding tag list.
-    while let Ok(command) = commands_stream.read_u8() {
+    while let Some((&command, rest)) = commands_stream.split_first() {
+        commands_stream = rest;
         read_single_command(
             data_stream,
             &mut commands_stream,
@@ -238,9 +235,9 @@ impl IncrementalIccReader {
     fn check_preamble(&self) -> Result<()> {
         let mut cursor = &self.out_buf[..];
         let output_size =
-            read_varint_from_reader(&mut cursor).map_err(|_| at!(Error::InvalidIccStream))?;
+            read_varint_from_slice(&mut cursor).map_err(|_| at!(Error::InvalidIccStream))?;
         let commands_size =
-            read_varint_from_reader(&mut cursor).map_err(|_| at!(Error::InvalidIccStream))?;
+            read_varint_from_slice(&mut cursor).map_err(|_| at!(Error::InvalidIccStream))?;
         if output_size > self.max_output_size as u64 {
             return Err(at!(Error::LimitExceeded {
                 resource: "icc_size",

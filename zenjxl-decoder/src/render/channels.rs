@@ -93,7 +93,7 @@ impl<'a, T> Channels<'a, T> {
 }
 
 /// Implement indexing: channels[ch] returns &[&[T]]
-impl<'a, T> std::ops::Index<usize> for Channels<'a, T> {
+impl<'a, T> core::ops::Index<usize> for Channels<'a, T> {
     type Output = [&'a [T]];
 
     fn index(&self, ch: usize) -> &[&'a [T]] {
@@ -142,7 +142,7 @@ impl<'a, T> ChannelsMut<'a, T> {
     #[inline(always)]
     pub fn empty(num_channels: usize, rows_per_channel: usize) -> Self {
         Self {
-            buf: std::array::from_fn(|_| Default::default()),
+            buf: core::array::from_fn(|_| Default::default()),
             num_rows: 0,
             num_channels,
             rows_per_channel,
@@ -201,7 +201,7 @@ impl<'a, T> ChannelsMut<'a, T> {
 }
 
 /// Implement immutable indexing: channels[ch] returns &[&mut [T]]
-impl<'a, T> std::ops::Index<usize> for ChannelsMut<'a, T> {
+impl<'a, T> core::ops::Index<usize> for ChannelsMut<'a, T> {
     type Output = [&'a mut [T]];
 
     fn index(&self, ch: usize) -> &[&'a mut [T]] {
@@ -211,7 +211,7 @@ impl<'a, T> std::ops::Index<usize> for ChannelsMut<'a, T> {
 }
 
 /// Implement mutable indexing: &mut channels[ch] returns &mut [&mut [T]]
-impl<'a, T> std::ops::IndexMut<usize> for ChannelsMut<'a, T> {
+impl<'a, T> core::ops::IndexMut<usize> for ChannelsMut<'a, T> {
     fn index_mut(&mut self, ch: usize) -> &mut [&'a mut [T]] {
         let start = ch * self.rows_per_channel;
         let end = start + self.rows_per_channel;

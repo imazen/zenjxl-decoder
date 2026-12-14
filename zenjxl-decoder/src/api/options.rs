@@ -4,8 +4,10 @@
 // license that can be found in the LICENSE file.
 
 use crate::api::JxlCms;
+#[cfg(not(feature = "std"))]
+use alloc::boxed::Box;
 
-use std::sync::Arc;
+use alloc::sync::Arc;
 
 /// The JPEG XL conformance level (ISO/IEC 18181-2) whose bounds on
 /// feature use the decoder enforces; see

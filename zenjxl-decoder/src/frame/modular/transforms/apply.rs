@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+#[cfg(not(feature = "std"))]
+use alloc::{format, string::String, vec, vec::Vec};
+use core::fmt::Debug;
 use whereat::at;
 
 use num_traits::FromPrimitive;
@@ -22,8 +24,8 @@ use crate::{
     image::Rect,
     util::{AtomicRef, AtomicRefMut, tracing_wrappers::*},
 };
-use std::ops::Deref;
-use std::ops::DerefMut;
+use core::ops::Deref;
+use core::ops::DerefMut;
 
 use super::{RctOp, RctPermutation};
 
@@ -81,7 +83,7 @@ impl TransformStepChunk {
             TransformStep::Rct { buf_out, .. } => buf_out,
             TransformStep::Palette { buf_out, .. } => buf_out,
             TransformStep::HSqueeze { buf_out, .. } | TransformStep::VSqueeze { buf_out, .. } => {
-                std::slice::from_ref(buf_out)
+                core::slice::from_ref(buf_out)
             }
         }
     }
@@ -783,7 +785,7 @@ impl LocalTransformBuffer<'_> {
     fn take(&mut self) -> Self {
         assert!(!matches!(self, LocalTransformBuffer::Empty));
         let mut r = LocalTransformBuffer::Empty;
-        std::mem::swap(self, &mut r);
+        core::mem::swap(self, &mut r);
         r
     }
 
@@ -860,7 +862,7 @@ pub fn meta_apply_local_transforms<'a, 'b>(
             .iter()
             .map(|x| {
                 let mut b = LocalTransformBuffer::Empty;
-                std::mem::swap(&mut b, &mut buffer_storage[x.0]);
+                core::mem::swap(&mut b, &mut buffer_storage[x.0]);
                 b
             })
             .collect();
@@ -882,7 +884,7 @@ pub fn meta_apply_local_transforms<'a, 'b>(
         }
 
         for step in transform_steps.iter_mut() {
-            use std::iter::once;
+            use core::iter::once;
             match step {
                 TransformStep::Rct {
                     buf_in, buf_out, ..

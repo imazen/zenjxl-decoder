@@ -3,14 +3,17 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{
+use alloc::{
     collections::{BTreeMap, BTreeSet},
+    string::String,
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
+use core::{
     fmt::Debug,
     ops::Range,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::{
@@ -23,7 +26,7 @@ use crate::{
         modular::{GroupHeader, TransformId},
     },
     image::{Image, OwnedRawImage, Rect},
-    util::{AtomicRefCell, CeilLog2, MemoryTracker, SmallVec, tracing_wrappers::*},
+    util::{AtomicRefCell, CeilLog2, MemoryTracker, SmallVec, sync::Lock, tracing_wrappers::*},
 };
 
 mod borrowed_buffers;
@@ -62,7 +65,7 @@ struct ChannelInfo {
 }
 
 impl Debug for ChannelInfo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}x{}", self.size.0, self.size.1)?;
         if let Some(shift) = self.shift {
             write!(f, "(shift {},{})", shift.0, shift.1)?;
@@ -281,14 +284,14 @@ impl ModularBuffer {
 /// `with_buffers` instead of allocating (upstream #812). Bounded so that it
 /// never holds more than the groups in flight.
 pub(crate) struct RecyclePool {
-    images: Mutex<Vec<OwnedRawImage>>,
+    images: Lock<Vec<OwnedRawImage>>,
     capacity: AtomicUsize,
 }
 
 impl Default for RecyclePool {
     fn default() -> Self {
         Self {
-            images: Mutex::new(Vec::new()),
+            images: Lock::new(Vec::new()),
             // The channels of one sequential chunk (two groups) plus
             // transform outputs; raised for parallel batches.
             capacity: AtomicUsize::new(16),
@@ -298,14 +301,14 @@ impl Default for RecyclePool {
 
 impl RecyclePool {
     pub(crate) fn take(&self, fits: impl Fn(&OwnedRawImage) -> bool) -> Option<OwnedRawImage> {
-        let mut images = self.images.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut images = self.images.lock();
         let i = images.iter().position(fits)?;
         Some(images.swap_remove(i))
     }
 
     pub(crate) fn give(&self, recycled: Vec<OwnedRawImage>) {
         let capacity = self.capacity.load(Ordering::Relaxed);
-        let mut images = self.images.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut images = self.images.lock();
         for image in recycled {
             if images.len() >= capacity {
                 break;
@@ -315,16 +318,9 @@ impl RecyclePool {
     }
 }
 
-impl std::fmt::Debug for RecyclePool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "RecyclePool({})",
-            self.images
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .len()
-        )
+impl core::fmt::Debug for RecyclePool {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "RecyclePool({})", self.images.lock().len())
     }
 }
 
@@ -504,7 +500,7 @@ pub struct FullModularImage {
     // Buffers to _start rendering from_ on the next call to process_output.
     // This is initially set to LF global and LF buffers, and populated with HF buffers
     // just before we start decoding them.
-    ready_buffers_dry_run: Mutex<BTreeSet<(usize, usize)>>,
+    ready_buffers_dry_run: Lock<BTreeSet<(usize, usize)>>,
     ready_buffers: BTreeSet<(usize, usize)>,
     // Whether each channel is used or not by the render pipeline.
     pipeline_used_channels: Vec<bool>,
@@ -522,7 +518,7 @@ pub struct FullModularImage {
     recycle_pool: Option<Arc<RecyclePool>>,
     /// Reusable per-worker decode scratch pool (avoids per-group allocations
     /// of LZ77 windows, BitsetTree LUTs, and WP error buffers).
-    scratch_pool: Mutex<Vec<ModularScratch>>,
+    scratch_pool: Lock<Vec<ModularScratch>>,
 }
 
 impl FullModularImage {
@@ -607,7 +603,7 @@ impl FullModularImage {
                 modular_color_channels,
                 can_do_partial_render: true,
                 buffers_for_channels: vec![],
-                ready_buffers_dry_run: Mutex::new(BTreeSet::new()),
+                ready_buffers_dry_run: Lock::new(BTreeSet::new()),
                 ready_buffers: BTreeSet::new(),
                 pipeline_used_channels: vec![],
                 preserve_buffers: false,
@@ -616,7 +612,7 @@ impl FullModularImage {
                 num_groups: frame_header.size_groups(),
                 limits,
                 recycle_pool: None,
-                scratch_pool: Mutex::new(Vec::new()),
+                scratch_pool: Lock::new(Vec::new()),
             });
         }
 
@@ -804,7 +800,7 @@ impl FullModularImage {
             modular_color_channels,
             can_do_partial_render: !has_problematic_palette_transform,
             buffers_for_channels,
-            ready_buffers_dry_run: Mutex::new(ready_buffers),
+            ready_buffers_dry_run: Lock::new(ready_buffers),
             ready_buffers: BTreeSet::new(),
             pipeline_used_channels: vec![],
             preserve_buffers: false,
@@ -813,7 +809,7 @@ impl FullModularImage {
             num_groups: frame_header.size_groups(),
             limits,
             recycle_pool: Some(recycle_pool),
-            scratch_pool: Mutex::new(Vec::new()),
+            scratch_pool: Lock::new(Vec::new()),
         })
     }
 
@@ -841,10 +837,7 @@ impl FullModularImage {
                 .iter()
                 .all(|&b| group < self.buffer_info[b].buffer_grid.len())
         );
-        let mut dry_run = self
-            .ready_buffers_dry_run
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut dry_run = self.ready_buffers_dry_run.lock();
         for b in section {
             self.buffer_info[*b].buffer_grid[group].set_status(BUFFER_STATUS_FINAL_RENDER);
             dry_run.insert((*b, group));
@@ -857,11 +850,8 @@ impl FullModularImage {
     /// `process_output(false)` (asserts dry_run set is empty).
     #[cfg(feature = "threads")]
     pub fn drain_dry_run_to_ready(&mut self) {
-        let dry = self
-            .ready_buffers_dry_run
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        let dry = std::mem::take(dry);
+        let dry = self.ready_buffers_dry_run.get_mut();
+        let dry = core::mem::take(dry);
         self.ready_buffers.extend(dry);
     }
 
@@ -869,10 +859,7 @@ impl FullModularImage {
     /// and rendered directly via [`Self::decode_group_inline`].
     #[cfg(feature = "threads")]
     pub fn clear_ready_buffers(&mut self) {
-        self.ready_buffers_dry_run
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.ready_buffers_dry_run.get_mut().clear();
         self.ready_buffers.clear();
     }
 
@@ -1238,12 +1225,7 @@ impl FullModularImage {
         br: &mut BitReader,
         memory_tracker: &MemoryTracker,
     ) -> Result<()> {
-        let mut scratch = self
-            .scratch_pool
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop()
-            .unwrap_or_default();
+        let mut scratch = self.scratch_pool.lock().pop().unwrap_or_default();
         let res = self.read_stream_with_scratch(
             stream,
             frame_header,
@@ -1252,10 +1234,7 @@ impl FullModularImage {
             memory_tracker,
             &mut scratch,
         );
-        self.scratch_pool
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(scratch);
+        self.scratch_pool.lock().push(scratch);
         res
     }
 
@@ -1458,15 +1437,12 @@ impl FullModularImage {
         let mut to_process_by_layer = BTreeMap::<usize, BTreeMap<usize, bool>>::new();
         let mut buffers_to_output = vec![];
 
-        let ready_dry_run = self
-            .ready_buffers_dry_run
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
+        let ready_dry_run = self.ready_buffers_dry_run.get_mut();
         let ready_buffers = if dry_run {
-            std::mem::take(ready_dry_run)
+            core::mem::take(ready_dry_run)
         } else {
             assert!(ready_dry_run.is_empty());
-            std::mem::take(&mut self.ready_buffers)
+            core::mem::take(&mut self.ready_buffers)
         };
 
         for (buf, grid) in ready_buffers {

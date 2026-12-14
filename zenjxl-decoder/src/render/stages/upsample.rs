@@ -6,7 +6,9 @@
 #![allow(clippy::needless_range_loop)]
 #![allow(clippy::too_many_arguments)]
 
-use std::any::Any;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::any::Any;
 
 use crate::{
     headers::CustomTransformData,
@@ -64,8 +66,8 @@ impl<const N: usize, const SHIFT: u8> Upsample<N, SHIFT> {
     }
 }
 
-impl<const N: usize, const SHIFT: u8> std::fmt::Display for Upsample<N, SHIFT> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<const N: usize, const SHIFT: u8> core::fmt::Display for Upsample<N, SHIFT> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{N}x{N} upsampling of channel {}", self.channel)
     }
 }
@@ -381,7 +383,7 @@ impl<const N: usize, const SHIFT: u8> RenderPipelineInOutStage for Upsample<N, S
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<f32>,
-        state: Option<&mut (dyn std::any::Any + Send)>,
+        state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = &input_rows[0];
         let state: &mut UpsampleState = state.unwrap().downcast_mut().unwrap();

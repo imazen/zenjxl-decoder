@@ -3,7 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{fmt::Debug, marker::PhantomData};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+use core::{fmt::Debug, marker::PhantomData};
 
 use crate::{
     error::Result,
@@ -360,7 +362,7 @@ impl<'a, T: ImageDataType> ImageRectMut<'a, T> {
 }
 
 impl<T: ImageDataType> Debug for Image<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "{:?} {}x{}",
@@ -372,7 +374,7 @@ impl<T: ImageDataType> Debug for Image<T> {
 }
 
 impl<T: ImageDataType> Debug for ImageRect<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "{:?} rect {}x{}",
@@ -384,7 +386,7 @@ impl<T: ImageDataType> Debug for ImageRect<'_, T> {
 }
 
 impl<T: ImageDataType> Debug for ImageRectMut<'_, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "{:?} mutrect {}x{}",

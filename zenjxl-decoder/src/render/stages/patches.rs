@@ -3,7 +3,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{any::Any, sync::Arc};
+use alloc::sync::Arc;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
+use core::any::Any;
 use whereat::at;
 
 use crate::{
@@ -18,8 +21,8 @@ pub struct PatchesStage {
     pub decoder_state: Arc<[Option<ReferenceFrame>; 4]>,
 }
 
-impl std::fmt::Display for PatchesStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for PatchesStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "patches")
     }
 }

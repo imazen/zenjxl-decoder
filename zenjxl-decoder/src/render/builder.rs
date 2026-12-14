@@ -11,6 +11,8 @@ use crate::render::internal::ChannelInfo;
 use crate::render::save::SaveStage;
 use crate::render::stages::ConvertI32ToU8Stage;
 use crate::util::{MemoryTracker, ShiftRightCeil, tracing_wrappers::*};
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, string::ToString, vec};
 use whereat::at;
 
 use super::internal::{RenderPipelineShared, Stage};

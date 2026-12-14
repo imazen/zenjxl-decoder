@@ -3,10 +3,9 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+use core::fmt::Debug;
 
 use crate::{error::Error, util::tracing_wrappers::*};
-use byteorder::{ByteOrder, LittleEndian};
 
 /// Reads bits from a sequence of bytes.
 #[derive(Clone)]
@@ -19,7 +18,7 @@ pub struct BitReader<'a> {
 }
 
 impl Debug for BitReader<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "BitReader{{ data: [{} bytes], bit_buf: {:0width$b}, total_bits_read: {} }}",
@@ -76,7 +75,7 @@ impl FastBits<'_> {
         // branch on how many bits the previous symbols took, which
         // mispredicts in entropy-decode loops.
         if self.data.len() >= 8 {
-            let bits = LittleEndian::read_u64(self.data);
+            let bits = u64::from_le_bytes(self.data[..8].try_into().unwrap());
             self.bit_buf |= bits << (self.bits_in_buf as u32);
             let read_bytes = ((63 - self.bits_in_buf) >> 3) as usize;
             self.bits_in_buf |= 56;
@@ -99,7 +98,7 @@ impl FastBits<'_> {
     #[inline(always)]
     pub fn refill_optimistic(&mut self) {
         if self.data.len() >= 8 {
-            let bits = LittleEndian::read_u64(self.data);
+            let bits = u64::from_le_bytes(self.data[..8].try_into().unwrap());
             self.bit_buf |= bits << (self.bits_in_buf as u32);
             let read_bytes = ((63 - self.bits_in_buf) >> 3) as usize;
             self.bits_in_buf |= 56;
@@ -381,7 +380,7 @@ impl<'a> BitReader<'a> {
     fn refill(&mut self) {
         // See Refill() in C++ code.
         if self.data.len() >= 8 {
-            let bits = LittleEndian::read_u64(self.data);
+            let bits = u64::from_le_bytes(self.data[..8].try_into().unwrap());
             self.bit_buf |= bits << self.bits_in_buf;
             let read_bytes = (63 - self.bits_in_buf) >> 3;
             self.bits_in_buf |= 56;

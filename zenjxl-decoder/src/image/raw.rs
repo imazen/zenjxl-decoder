@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+use core::fmt::Debug;
 
 use crate::{
     error::Result,
@@ -452,19 +452,19 @@ impl<'a> RawImageRectMut<'a> {
 }
 
 impl Debug for OwnedRawImage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "raw {}x{}", self.byte_size().0, self.byte_size().1)
     }
 }
 
 impl Debug for RawImageRect<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "raw rect {}x{}", self.byte_size().0, self.byte_size().1)
     }
 }
 
 impl Debug for RawImageRectMut<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "raw mutrect {}x{}",

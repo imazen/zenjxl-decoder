@@ -14,8 +14,10 @@ use crate::{
     container::{frame_index::FrameIndexBox, gain_map::GainMapBundle},
     error::Result,
 };
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::marker::PhantomData;
 use states::*;
-use std::marker::PhantomData;
 #[cfg(test)]
 use whereat::at;
 

@@ -3,7 +3,19 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{f32::consts::SQRT_2, sync::OnceLock};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::util::FloatExt;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec, vec::Vec};
+#[cfg(not(feature = "std"))]
+use core::cell::OnceCell;
+use core::f32::consts::SQRT_2;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use jxl_simd::F32SimdVec as _;
+#[cfg(feature = "std")]
+use std::sync::OnceLock;
 use whereat::at;
 
 use crate::util::f16;
@@ -370,6 +382,10 @@ pub struct DequantMatrices {
     /// 17 separate tables, one per QuantTable type.
     /// Absent entries use the shared standard table for that transform.
     tables: [Option<Box<[f32]>>; QuantTable::CARDINALITY],
+    /// Per-instance lazy cache for library tables in `no_std` builds (where
+    /// `std::sync::OnceLock` is unavailable).
+    #[cfg(not(feature = "std"))]
+    library_cache: [OnceCell<Box<[f32]>>; QuantTable::CARDINALITY],
     /// Raw quantization table data for JPEG reconstruction.
     /// Only stored when table 0 uses Raw encoding and jpeg feature is enabled.
     #[cfg(feature = "jpeg")]
@@ -379,6 +395,7 @@ pub struct DequantMatrices {
 /// Cached computed library tables per QuantTable type.
 /// Each entry contains the computed f32 weights for all 3 channels.
 /// Computed lazily on first access.
+#[cfg(feature = "std")]
 static LIBRARY_TABLES: [OnceLock<Box<[f32]>>; QuantTable::CARDINALITY] = [
     OnceLock::new(),
     OnceLock::new(),
@@ -908,11 +925,23 @@ impl DequantMatrices {
 
     /// Get cached computed library table for a QuantTable type index.
     /// Computes the table lazily on first access.
-    fn get_library_table(idx: usize) -> &'static [f32] {
-        LIBRARY_TABLES[idx].get_or_init(|| {
-            let encoding = Self::get_library_encoding(idx);
-            Self::compute_table(&encoding, idx).expect("library table computation should not fail")
-        })
+    fn get_library_table(&self, idx: usize) -> &[f32] {
+        #[cfg(feature = "std")]
+        {
+            LIBRARY_TABLES[idx].get_or_init(|| {
+                let encoding = Self::get_library_encoding(idx);
+                Self::compute_table(&encoding, idx)
+                    .expect("library table computation should not fail")
+            })
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            self.library_cache[idx].get_or_init(|| {
+                let encoding = Self::get_library_encoding(idx);
+                Self::compute_table(&encoding, idx)
+                    .expect("library table computation should not fail")
+            })
+        }
     }
 
     /// Compute a single quant table from an encoding.
@@ -1108,6 +1137,8 @@ impl DequantMatrices {
     pub(crate) fn default_library() -> Self {
         Self {
             tables: [const { None }; QuantTable::CARDINALITY],
+            #[cfg(not(feature = "std"))]
+            library_cache: [const { OnceCell::new() }; QuantTable::CARDINALITY],
             #[cfg(feature = "jpeg")]
             raw_qtable: None,
         }
@@ -1117,7 +1148,7 @@ impl DequantMatrices {
         let qt_idx = QuantTable::for_strategy(quant_kind) as usize;
         let table = self.tables[qt_idx]
             .as_deref()
-            .unwrap_or_else(|| Self::get_library_table(qt_idx));
+            .unwrap_or_else(|| self.get_library_table(qt_idx));
         let num = Self::REQUIRED_SIZE_X[qt_idx] * Self::REQUIRED_SIZE_Y[qt_idx] * BLOCK_SIZE;
         &table[c * num..]
     }
@@ -1171,6 +1202,8 @@ impl DequantMatrices {
 
         Ok(Self {
             tables,
+            #[cfg(not(feature = "std"))]
+            library_cache: [const { OnceCell::new() }; QuantTable::CARDINALITY],
             #[cfg(feature = "jpeg")]
             raw_qtable,
         })

@@ -11,10 +11,12 @@ use crate::{
     image::Rect,
     util::FloorLog2,
 };
+#[cfg(not(feature = "std"))]
+use alloc::{string::String, vec::Vec};
 
+use core::cmp::min;
 use jxl_macros::UnconditionalCoder;
 use num_derive::FromPrimitive;
-use std::cmp::min;
 
 use super::Animation;
 

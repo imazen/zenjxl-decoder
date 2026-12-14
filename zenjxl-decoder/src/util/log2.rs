@@ -35,13 +35,13 @@ impl FloorLog2 for usize {
 impl<T> CeilLog2 for T
 where
     T: FloorLog2,
-    T: std::ops::Add<Output = Self>,
-    T: std::ops::Sub<Output = Self>,
-    T: std::ops::BitAnd<Output = Self>,
-    T: std::cmp::PartialEq,
+    T: core::ops::Add<Output = Self>,
+    T: core::ops::Sub<Output = Self>,
+    T: core::ops::BitAnd<Output = Self>,
+    T: core::cmp::PartialEq,
     T: From<u8>,
     T: Copy,
-    T: std::fmt::Debug,
+    T: core::fmt::Debug,
 {
     fn ceil_log2(&self) -> Self {
         debug_assert_ne!(*self, 0.into());

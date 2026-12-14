@@ -47,7 +47,7 @@ pub(super) fn reinterpreting_dct_8<D: SimdDescriptor>(
     let v19 = v17 * mul;
     let v20 = v18 + v19;
     let v21 = v18 - v19;
-    let v22 = v20.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v21);
+    let v22 = v20.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v21);
     let v23 = v0 - v7;
     let v24 = v1 - v6;
     let v25 = v2 - v5;
@@ -72,8 +72,8 @@ pub(super) fn reinterpreting_dct_8<D: SimdDescriptor>(
     let v38 = v36 * mul;
     let v39 = v37 + v38;
     let v40 = v37 - v38;
-    let v41 = v39.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v40);
-    let v42 = v33.mul_add(D::F32Vec::splat(d, std::f32::consts::SQRT_2), v41);
+    let v41 = v39.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v40);
+    let v42 = v33.mul_add(D::F32Vec::splat(d, core::f32::consts::SQRT_2), v41);
     let v43 = v41 + v34;
     let v44 = v34 + v40;
     (

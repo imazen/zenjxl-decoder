@@ -3,7 +3,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{borrow::Cow, fmt};
+use alloc::borrow::Cow;
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, format, string::String, string::ToString, vec, vec::Vec};
+use core::fmt;
 use whereat::at;
 
 use crate::{
@@ -203,8 +206,8 @@ fn create_icc_rgb_matrix(
 ) -> Result<Matrix3x3<f32>, Error> {
     // TODO: think about if we need/want to change precision to f64 for some calculations here
     let result_f64 = primaries_to_xyz_d50(rx, ry, gx, gy, bx, by, wx, wy)?;
-    Ok(std::array::from_fn(|r_idx| {
-        std::array::from_fn(|c_idx| result_f64[r_idx][c_idx] as f32)
+    Ok(core::array::from_fn(|r_idx| {
+        core::array::from_fn(|c_idx| result_f64[r_idx][c_idx] as f32)
     }))
 }
 
@@ -769,8 +772,8 @@ impl JxlColorEncoding {
                 JxlColorEncoding::XYB { .. } => JxlWhitePoint::D65.to_xy_coords(),
             };
             let chad_matrix_f64 = adapt_to_xyz_d50(wx, wy)?;
-            let chad_matrix = std::array::from_fn(|r_idx| {
-                std::array::from_fn(|c_idx| chad_matrix_f64[r_idx][c_idx] as f32)
+            let chad_matrix = core::array::from_fn(|r_idx| {
+                core::array::from_fn(|c_idx| chad_matrix_f64[r_idx][c_idx] as f32)
             });
             collected_tags.push(create_icc_chad_tag(&mut tags_data, &chad_matrix)?);
             pad_to_4_byte_boundary(&mut tags_data);

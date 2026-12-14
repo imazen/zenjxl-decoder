@@ -10,6 +10,8 @@ use crate::{
     frame::{Frame, Section},
     headers::frame_header::FrameType,
 };
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 
 use super::CodestreamParser;
 
@@ -145,7 +147,10 @@ impl CodestreamParser {
                 )?;
                 processed_section = true;
             } else {
+                #[cfg(feature = "std")]
                 let section_timing = std::env::var("JXL_PHASE_TIMING").is_ok();
+                #[cfg(not(feature = "std"))]
+                let section_timing = false;
                 let t0 = crate::util::clock::Instant::now();
 
                 if let Some(lf_global) = self.lf_global_section.take() {
@@ -196,7 +201,7 @@ impl CodestreamParser {
                 if use_overlap {
                     #[cfg(feature = "threads")]
                     {
-                        let lf_sections: Vec<_> = std::mem::take(&mut self.lf_sections);
+                        let lf_sections: Vec<_> = core::mem::take(&mut self.lf_sections);
                         let count = lf_sections.len();
                         let sections: Vec<(usize, Vec<u8>, usize)> = lf_sections
                             .into_iter()
@@ -221,7 +226,7 @@ impl CodestreamParser {
                 } else if use_parallel_lf {
                     #[cfg(feature = "threads")]
                     {
-                        let lf_sections: Vec<_> = std::mem::take(&mut self.lf_sections);
+                        let lf_sections: Vec<_> = core::mem::take(&mut self.lf_sections);
                         let count = lf_sections.len();
                         let sections: Vec<(usize, Vec<u8>, usize)> = lf_sections
                             .into_iter()
@@ -263,9 +268,9 @@ impl CodestreamParser {
 
                 let lf_groups_dur = t0.elapsed().saturating_sub(lf_global_dur);
 
-                let mut decode_hf_dur = std::time::Duration::ZERO;
-                let mut pipeline_dur = std::time::Duration::ZERO;
-                let mut finalize_lf_dur = std::time::Duration::ZERO;
+                let mut decode_hf_dur = core::time::Duration::ZERO;
+                let mut pipeline_dur = core::time::Duration::ZERO;
+                let mut finalize_lf_dur = core::time::Duration::ZERO;
                 // If HF global was already decoded in the overlap path, skip decoding.
                 // Otherwise decode it now (sequential path or no overlap).
                 let hf_newly_done = if self.section_state.hf_global_done {
@@ -373,7 +378,7 @@ impl CodestreamParser {
                 };
 
                 if self.candidate_hf_sections.len() * 4 < self.hf_sections.len() {
-                    for g in self.candidate_hf_sections.drain() {
+                    for g in core::mem::take(&mut self.candidate_hf_sections) {
                         check_group(g)?;
                     }
                     // Processing sections in order is more efficient because it lets us flush
@@ -389,6 +394,7 @@ impl CodestreamParser {
                 }
                 let prep_dur = prep_start.elapsed();
 
+                #[cfg(feature = "std")]
                 if section_timing {
                     eprintln!(
                         "[JXL_SECTION_TIMING] lf_global: {:.2}ms | lf_groups: {:.2}ms | \
@@ -403,6 +409,17 @@ impl CodestreamParser {
                         t0.elapsed().as_secs_f64() * 1000.0,
                     );
                 }
+                #[cfg(not(feature = "std"))]
+                let _ = (
+                    section_timing,
+                    lf_global_dur,
+                    lf_groups_dur,
+                    decode_hf_dur,
+                    pipeline_dur,
+                    finalize_lf_dur,
+                    prep_dur,
+                    t0,
+                );
 
                 let visible_report = if self.process_without_output {
                     None

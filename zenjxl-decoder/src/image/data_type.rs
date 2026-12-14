@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::fmt::Debug;
+use core::fmt::Debug;
 
 mod private {
     pub trait Sealed {}
@@ -36,15 +36,15 @@ impl DataTypeTag {
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<i8>() == DataTypeTag::I8.size());
-    assert!(std::mem::size_of::<u8>() == DataTypeTag::U8.size());
-    assert!(std::mem::size_of::<i16>() == DataTypeTag::I16.size());
-    assert!(std::mem::size_of::<u16>() == DataTypeTag::U16.size());
-    assert!(std::mem::size_of::<crate::util::f16>() == DataTypeTag::F16.size());
-    assert!(std::mem::size_of::<i32>() == DataTypeTag::I32.size());
-    assert!(std::mem::size_of::<u32>() == DataTypeTag::U32.size());
-    assert!(std::mem::size_of::<f32>() == DataTypeTag::F32.size());
-    assert!(std::mem::size_of::<f64>() == DataTypeTag::F64.size());
+    assert!(core::mem::size_of::<i8>() == DataTypeTag::I8.size());
+    assert!(core::mem::size_of::<u8>() == DataTypeTag::U8.size());
+    assert!(core::mem::size_of::<i16>() == DataTypeTag::I16.size());
+    assert!(core::mem::size_of::<u16>() == DataTypeTag::U16.size());
+    assert!(core::mem::size_of::<crate::util::f16>() == DataTypeTag::F16.size());
+    assert!(core::mem::size_of::<i32>() == DataTypeTag::I32.size());
+    assert!(core::mem::size_of::<u32>() == DataTypeTag::U32.size());
+    assert!(core::mem::size_of::<f32>() == DataTypeTag::F32.size());
+    assert!(core::mem::size_of::<f64>() == DataTypeTag::F64.size());
 };
 
 /// Image data type trait. Implementors must be "bag-of-bits" types with no padding,

@@ -545,7 +545,8 @@ mod hdr_tests {
 /// trailing container metadata resumption, and contiguous/chunked/worker parity.
 #[cfg(test)]
 mod explicit_eof_streaming_tests {
-    use std::io::{BufReader, Cursor, IoSliceMut};
+    #[cfg(feature = "std")]
+    use std::io::{BufReader, Cursor};
 
     use crate::api::{
         ExtraChannel, JxlBitstreamInput, JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderInner,
@@ -569,15 +570,15 @@ mod explicit_eof_streaming_tests {
             }
         }
 
-        fn available_bytes(&mut self) -> std::io::Result<usize> {
+        fn available_bytes(&mut self) -> Result<usize> {
             Ok(self.unread.len())
         }
 
-        fn read(&mut self, bufs: &mut [IoSliceMut]) -> std::io::Result<usize> {
+        fn read(&mut self, bufs: &mut [&mut [u8]]) -> Result<usize> {
             JxlBitstreamInput::read(&mut self.unread, bufs)
         }
 
-        fn skip(&mut self, bytes: usize) -> std::io::Result<usize> {
+        fn skip(&mut self, bytes: usize) -> Result<usize> {
             JxlBitstreamInput::skip(&mut self.unread, bytes)
         }
     }
@@ -933,37 +934,43 @@ mod explicit_eof_streaming_tests {
         }
 
         // Default BufReader<Cursor<_>> caller matches identically.
-        let mut reader = BufReader::with_capacity(17, Cursor::new(c1.as_slice()));
-        let ProcessingResult::Complete { result: mut d } = JxlDecoder::<states::Initialized>::new(
-            JxlDecoderOptions::default().with_parallel(false),
-        )
-        .process(&mut reader)
-        .unwrap() else {
-            panic!("BufReader header incomplete");
-        };
-        let info = d.basic_info().clone();
-        let (fmt, ch, _) =
-            u8_pixel_format(&info, d.current_pixel_format().color_type.is_grayscale());
-        d.set_pixel_format(fmt);
-        let ProcessingResult::Complete { result: wf } = d.process(&mut reader).unwrap() else {
-            panic!();
-        };
-        let mut px = vec![0u8; info.size.0 * info.size.1 * ch];
-        let mut buf = JxlOutputBuffer::new(&mut px, info.size.1, info.size.0 * ch);
-        let ProcessingResult::Complete { result: after } = wf
-            .process(&mut reader, std::slice::from_mut(&mut buf))
-            .unwrap()
-        else {
-            panic!();
-        };
-        let ProcessingResult::Complete { result: mut done } = after.process(&mut reader).unwrap()
-        else {
-            panic!();
-        };
-        assert_eq!(px, expected1.data);
-        assert_eq!(done.take_exif(), expected1.exif);
-        assert_eq!(done.take_xmp(), expected1.xmp);
-        assert_eq!(done.take_gain_map(), expected1.gain_map);
+        #[cfg(feature = "std")]
+        {
+            let mut reader = BufReader::with_capacity(17, Cursor::new(c1.as_slice()));
+            let ProcessingResult::Complete { result: mut d } =
+                JxlDecoder::<states::Initialized>::new(
+                    JxlDecoderOptions::default().with_parallel(false),
+                )
+                .process(&mut reader)
+                .unwrap()
+            else {
+                panic!("BufReader header incomplete");
+            };
+            let info = d.basic_info().clone();
+            let (fmt, ch, _) =
+                u8_pixel_format(&info, d.current_pixel_format().color_type.is_grayscale());
+            d.set_pixel_format(fmt);
+            let ProcessingResult::Complete { result: wf } = d.process(&mut reader).unwrap() else {
+                panic!();
+            };
+            let mut px = vec![0u8; info.size.0 * info.size.1 * ch];
+            let mut buf = JxlOutputBuffer::new(&mut px, info.size.1, info.size.0 * ch);
+            let ProcessingResult::Complete { result: after } = wf
+                .process(&mut reader, std::slice::from_mut(&mut buf))
+                .unwrap()
+            else {
+                panic!();
+            };
+            let ProcessingResult::Complete { result: mut done } =
+                after.process(&mut reader).unwrap()
+            else {
+                panic!();
+            };
+            assert_eq!(px, expected1.data);
+            assert_eq!(done.take_exif(), expected1.exif);
+            assert_eq!(done.take_xmp(), expected1.xmp);
+            assert_eq!(done.take_gain_map(), expected1.gain_map);
+        }
 
         // Case 2: Split in-order & out-of-order jxlp + sized Exif + unsized XMP
         for reordered in [false, true] {
@@ -2007,10 +2014,10 @@ mod per_step_stop_tests {
         fn is_eof(&self) -> bool {
             self.eof
         }
-        fn available_bytes(&mut self) -> std::io::Result<usize> {
+        fn available_bytes(&mut self) -> crate::error::Result<usize> {
             Ok(self.bytes.len())
         }
-        fn read(&mut self, bufs: &mut [std::io::IoSliceMut]) -> std::io::Result<usize> {
+        fn read(&mut self, bufs: &mut [&mut [u8]]) -> crate::error::Result<usize> {
             let mut total = 0;
             for buf in bufs {
                 let n = buf.len().min(self.bytes.len());

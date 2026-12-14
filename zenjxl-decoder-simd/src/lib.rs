@@ -5,14 +5,68 @@
 
 #![allow(clippy::too_many_arguments)]
 #![forbid(unsafe_code)]
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 
-use std::{
+// `libm` is required for `no_std` builds; Cargo features are additive so it
+// remains a direct dependency even when `std` is enabled.
+#[cfg(feature = "std")]
+use libm as _;
+
+use core::{
     fmt::Debug,
     ops::{
         Add, AddAssign, BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Div,
         DivAssign, Mul, MulAssign, Neg, Sub, SubAssign,
     },
 };
+
+#[inline(always)]
+pub(crate) fn fma_f32(a: f32, b: f32, c: f32) -> f32 {
+    #[cfg(feature = "std")]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::fmaf(a, b, c)
+    }
+}
+
+#[inline(always)]
+pub(crate) fn floor_f32(x: f32) -> f32 {
+    #[cfg(feature = "std")]
+    {
+        x.floor()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::floorf(x)
+    }
+}
+
+#[inline(always)]
+pub(crate) fn sqrt_f32(x: f32) -> f32 {
+    #[cfg(feature = "std")]
+    {
+        x.sqrt()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::sqrtf(x)
+    }
+}
+
+#[inline(always)]
+pub(crate) fn round_ties_even_f32(x: f32) -> f32 {
+    #[cfg(feature = "std")]
+    {
+        x.round_ties_even()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::rintf(x)
+    }
+}
 
 #[cfg(target_arch = "x86_64")]
 mod x86_64;

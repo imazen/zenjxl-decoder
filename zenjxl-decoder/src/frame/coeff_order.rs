@@ -12,11 +12,14 @@ use crate::{
     headers::permutation::Permutation,
     util::{CeilLog2, tracing_wrappers::*},
 };
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
 
 use crate::transforms::transform_map::*;
 
-use std::borrow::Cow;
-use std::mem;
+use alloc::borrow::Cow;
+use core::mem;
+#[cfg(feature = "std")]
 use std::sync::OnceLock;
 
 pub const NUM_ORDERS: usize = 13;
@@ -42,6 +45,7 @@ pub const NUM_PERMUTATION_CONTEXTS: usize = 8;
 /// Cached natural coefficient orders per transform type.
 /// Each entry is computed lazily on first access, avoiding computation
 /// of orders for large transforms that are never used.
+#[cfg(feature = "std")]
 static NATURAL_COEFF_ORDERS: [OnceLock<Vec<u32>>; NUM_ORDERS] = [
     OnceLock::new(),
     OnceLock::new(),
@@ -60,8 +64,19 @@ static NATURAL_COEFF_ORDERS: [OnceLock<Vec<u32>>; NUM_ORDERS] = [
 
 /// Get cached natural coefficient order for a transform type index.
 /// Computes the order lazily on first access.
-fn get_natural_coeff_order(idx: usize) -> &'static Vec<u32> {
-    NATURAL_COEFF_ORDERS[idx].get_or_init(|| natural_coeff_order(TRANSFORM_TYPE_LUT[idx]))
+fn get_natural_coeff_order(idx: usize) -> Cow<'static, [u32]> {
+    #[cfg(feature = "std")]
+    {
+        Cow::Borrowed(
+            NATURAL_COEFF_ORDERS[idx]
+                .get_or_init(|| natural_coeff_order(TRANSFORM_TYPE_LUT[idx]))
+                .as_slice(),
+        )
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        Cow::Owned(natural_coeff_order(TRANSFORM_TYPE_LUT[idx]))
+    }
 }
 
 pub fn natural_coeff_order(transform: HfTransformType) -> Vec<u32> {
@@ -147,7 +162,7 @@ pub fn decode_coeff_orders(
                 &crate::util::MemoryTracker::default(),
             )?;
             let index = 3 * ord + c;
-            let mut order = Permutation(Cow::Borrowed(get_natural_coeff_order(ord)));
+            let mut order = Permutation(get_natural_coeff_order(ord));
             order.compose(&permutation);
             permutations[index] = Some(order);
         }
@@ -156,10 +171,15 @@ pub fn decode_coeff_orders(
     Ok(permutations)
 }
 
-pub fn coeff_order_for(orders: &[Option<Permutation>], shape: usize, channel: usize) -> &[u32] {
-    orders[shape * 3 + channel]
-        .as_deref()
-        .unwrap_or_else(|| get_natural_coeff_order(shape))
+pub fn coeff_order_for(
+    orders: &[Option<Permutation>],
+    shape: usize,
+    channel: usize,
+) -> Cow<'_, [u32]> {
+    match orders[shape * 3 + channel].as_deref() {
+        Some(slice) => Cow::Borrowed(slice),
+        None => get_natural_coeff_order(shape),
+    }
 }
 
 #[cfg(test)]

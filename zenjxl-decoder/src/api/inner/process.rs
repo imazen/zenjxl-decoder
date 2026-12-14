@@ -3,10 +3,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use std::{
-    io::IoSliceMut,
-    ops::{Deref, Range},
-};
+use alloc::{vec, vec::Vec};
+use core::ops::{Deref, Range};
 use whereat::at;
 
 use crate::error::Result;
@@ -27,7 +25,7 @@ pub(super) struct SmallBuffer {
 impl SmallBuffer {
     pub(super) fn refill(
         &mut self,
-        mut get_input: impl FnMut(&mut [IoSliceMut]) -> Result<usize, std::io::Error>,
+        mut get_input: impl FnMut(&mut [&mut [u8]]) -> Result<usize>,
         max: Option<usize>,
     ) -> Result<usize> {
         let mut total = 0;
@@ -53,8 +51,7 @@ impl SmallBuffer {
             } else {
                 self.buf.len()
             };
-            let num = get_input(&mut [IoSliceMut::new(&mut self.buf[self.range.end..stop])])
-                .map_err(|e| at!(crate::error::Error::from(e)))?;
+            let num = get_input(&mut [&mut self.buf[self.range.end..stop]])?;
             total += num;
             self.range.end += num;
             if num == 0 {
@@ -64,7 +61,7 @@ impl SmallBuffer {
         Ok(total)
     }
 
-    pub(super) fn take(&mut self, mut buffers: &mut [IoSliceMut]) -> usize {
+    pub(super) fn take(&mut self, mut buffers: &mut [&mut [u8]]) -> usize {
         let mut num = 0;
         while !self.range.is_empty() {
             let Some((buf, rest)) = buffers.split_first_mut() else {
@@ -183,7 +180,7 @@ struct CombinedStop<'a> {
 impl enough::Stop for CombinedStop<'_> {
     #[track_caller]
     #[inline]
-    fn check(&self) -> std::result::Result<(), enough::StopReason> {
+    fn check(&self) -> core::result::Result<(), enough::StopReason> {
         self.retained.check()?;
         self.step.check()
     }
@@ -357,7 +354,7 @@ impl JxlDecoderInner {
         if format.extra_channel_format.len() != info.extra_channels.len() {
             return Err(reject("one format entry per source extra channel"));
         }
-        if std::iter::once(&format.color_data_format)
+        if core::iter::once(&format.color_data_format)
             .chain(format.extra_channel_format.iter())
             .flatten()
             .any(|f| !matches!(f, JxlDataFormat::F32 { .. }))
@@ -520,8 +517,11 @@ mod small_buffer_tests {
         b.inject_bytes_front((0u8..27).collect()).unwrap();
         assert_eq!(b.consume(13), 13);
         let mut src: &[u8] = &[100, 101];
-        b.refill(|bufs| std::io::Read::read_vectored(&mut src, bufs), None)
-            .unwrap();
+        b.refill(
+            |bufs| crate::api::JxlBitstreamInput::read(&mut src, bufs),
+            None,
+        )
+        .unwrap();
         assert_eq!(&b[..14], &(13u8..27).collect::<Vec<_>>()[..]);
     }
 
@@ -529,8 +529,11 @@ mod small_buffer_tests {
     fn enlarge_enforces_memory_limit_and_clamps_within_budget() {
         let mut b = SmallBuffer::new(16);
         let mut src: &[u8] = &[0xAB; 8];
-        b.refill(|bufs| std::io::Read::read_vectored(&mut src, bufs), None)
-            .unwrap();
+        b.refill(
+            |bufs| crate::api::JxlBitstreamInput::read(&mut src, bufs),
+            None,
+        )
+        .unwrap();
         assert_eq!(b.len(), 8);
         assert!(!b.can_read_more());
 

@@ -9,7 +9,12 @@ use crate::color::tf::linear_to_pq_precise;
 use crate::color::tf::{
     hlg_to_scene, linear_to_pq_simd_vec, pq_to_linear_precise, pq_to_linear_simd_vec,
 };
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::util::FloatExt;
 use crate::util::fast_powf_simd;
+#[cfg(not(feature = "std"))]
+use alloc::{string::ToString, vec::Vec};
 use jxl_simd::{F32SimdVec, SimdDescriptor, SimdMask, U8SimdVec, simd_function};
 
 pub fn compute_md5(data: &[u8]) -> [u8; 16] {
@@ -727,7 +732,7 @@ pub(super) fn tone_map_pixel(
 
     // Convert to f32 for the final calculation
     let to_xyzd50: [[f32; 3]; 3] =
-        std::array::from_fn(|r| std::array::from_fn(|c| to_xyzd50_f64[r][c] as f32));
+        core::array::from_fn(|r| core::array::from_fn(|c| to_xyzd50_f64[r][c] as f32));
 
     // Apply matrix to get XYZ D50
     let xyz = [
@@ -769,37 +774,29 @@ pub(super) fn tone_map_pixel(
 /// Create mAB A2B0 tag for XYB color space.
 pub(super) fn create_icc_lut_atob_tag_for_xyb(tags: &mut Vec<u8>) -> Result<(), Error> {
     use crate::api::xyb_constants::*;
-    use byteorder::{BigEndian, WriteBytesExt};
 
     // Tag signature: 'mAB '
     tags.extend_from_slice(b"mAB ");
     // 4 reserved bytes set to 0
-    tags.write_u32::<BigEndian>(0)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&0u32.to_be_bytes());
     // Number of input channels
     tags.push(3);
     // Number of output channels
     tags.push(3);
     // 2 reserved bytes for padding
-    tags.write_u16::<BigEndian>(0)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&0u16.to_be_bytes());
 
     // Offsets (calculated based on structure size)
     // offset to first B curve: 32
-    tags.write_u32::<BigEndian>(32)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&32u32.to_be_bytes());
     // offset to matrix: 244
-    tags.write_u32::<BigEndian>(244)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&244u32.to_be_bytes());
     // offset to first M curve: 148
-    tags.write_u32::<BigEndian>(148)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&148u32.to_be_bytes());
     // offset to CLUT: 80
-    tags.write_u32::<BigEndian>(80)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&80u32.to_be_bytes());
     // offset to first A curve (reuse linear B curves): 32
-    tags.write_u32::<BigEndian>(32)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&32u32.to_be_bytes());
 
     // offset = 32: B curves (3 identity/linear curves)
     // Each curve is 12 bytes: 'para' (4) + reserved (4) + function type (2) + reserved (2)
@@ -817,8 +814,7 @@ pub(super) fn create_icc_lut_atob_tag_for_xyb(tags: &mut Vec<u8>) -> Result<(), 
     tags.push(2);
     // 3 bytes padding
     tags.push(0);
-    tags.write_u16::<BigEndian>(0)
-        .map_err(|_| Error::InvalidIccStream)?;
+    tags.extend_from_slice(&0u16.to_be_bytes());
 
     // 2x2x2x3 entries of 2 bytes each = 48 bytes
     let cube = unscaled_a2b_cube_full();
@@ -827,8 +823,7 @@ pub(super) fn create_icc_lut_atob_tag_for_xyb(tags: &mut Vec<u8>) -> Result<(), 
             for out_f in row_y {
                 for &val_f in out_f {
                     let val = (65535.0 * val_f).round().clamp(0.0, 65535.0) as u16;
-                    tags.write_u16::<BigEndian>(val)
-                        .map_err(|_| Error::InvalidIccStream)?;
+                    tags.extend_from_slice(&val.to_be_bytes());
                 }
             }
         }
@@ -963,7 +958,7 @@ pub(super) fn create_icc_lut_atob_tag_for_hdr(
     }
 
     // offset = 224: A curves (3 256-entry 16-bit 'curv' tables, 3 * 524 = 1572 bytes)
-    let mut a_table: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0);
+    let mut a_table: [f32; 256] = core::array::from_fn(|i| i as f32 / 255.0);
     match transfer_function {
         JxlTransferFunction::PQ => {
             pq_to_linear_precise(10000.0, &mut a_table);
@@ -1033,7 +1028,7 @@ simd_function!(
                     1.0
                 };
                 let m = PQ_A_CURVE_M * y_max;
-                let eotf_lut: [f32; HDR_LUT_DIM] = std::array::from_fn(|i| {
+                let eotf_lut: [f32; HDR_LUT_DIM] = core::array::from_fn(|i| {
                     let u = i as f32 / (HDR_LUT_DIM - 1) as f32;
                     let t = eval_hdr_m_curve(u, PQ_M_CURVE_TOE);
                     (y_max * t) / (1.0 + m * (1.0 - t))
@@ -1067,7 +1062,7 @@ simd_function!(
             }
             JxlTransferFunction::HLG => {
                 let hlg_gamma = 1.111f32.powf((80.0f32 / 300.0).log2());
-                let eotf_lut: [f32; HDR_LUT_DIM] = std::array::from_fn(|i| {
+                let eotf_lut: [f32; HDR_LUT_DIM] = core::array::from_fn(|i| {
                     let u = i as f32 / (HDR_LUT_DIM - 1) as f32;
                     let t = eval_hdr_m_curve(u, 0.0);
                     t.powf(1.0 / hlg_gamma)
@@ -1113,8 +1108,8 @@ fn append_hdr_clut<D: SimdDescriptor>(
     let inv_c = D::F32Vec::splat(d, if c_slope > 0.0 { 1.0 / c_slope } else { 0.0 });
     let scale_255 = D::F32Vec::splat(d, 255.0);
     // Repeated per row, so a vector of consecutive b can load from any start b.
-    let grid: [f32; ROWS * HDR_LUT_DIM] = std::array::from_fn(|i| eotf_lut[i % HDR_LUT_DIM]);
-    let row_offset: [f32; ROWS * HDR_LUT_DIM] = std::array::from_fn(|i| (i / HDR_LUT_DIM) as f32);
+    let grid: [f32; ROWS * HDR_LUT_DIM] = core::array::from_fn(|i| eotf_lut[i % HDR_LUT_DIM]);
+    let row_offset: [f32; ROWS * HDR_LUT_DIM] = core::array::from_fn(|i| (i / HDR_LUT_DIM) as f32);
     let splat_rg =
         |rg: usize| [rg / HDR_LUT_DIM, rg % HDR_LUT_DIM].map(|i| D::F32Vec::splat(d, grid[i]));
 
@@ -1122,7 +1117,7 @@ fn append_hdr_clut<D: SimdDescriptor>(
     let start = tags.len();
     tags.resize(start + 3 * POINTS.next_multiple_of(BATCH * len), 0);
     for (batch, out) in tags[start..].chunks_exact_mut(3 * BATCH * len).enumerate() {
-        let rgb: [[D::F32Vec; 3]; BATCH] = std::array::from_fn(|v| {
+        let rgb: [[D::F32Vec; 3]; BATCH] = core::array::from_fn(|v| {
             let point = (batch * BATCH + v) * len;
             let (rg, b) = (point / HDR_LUT_DIM, point % HDR_LUT_DIM);
             let [[r0, g0], [r1, g1]] = [rg, rg + 1].map(splat_rg);
@@ -1144,7 +1139,7 @@ fn append_hdr_clut<D: SimdDescriptor>(
         let mult = lum.map(&tone_map);
 
         // Gamut map (desaturate out-of-gamut > 1.0 channels with preserve_saturation = 0.3)
-        let rgb: [_; BATCH] = std::array::from_fn(|v| {
+        let rgb: [_; BATCH] = core::array::from_fn(|v| {
             let rgb = rgb[v].map(|c| c * mult[v]);
             let lum = lum[v] * mult[v];
             let max_clr = rgb[0].max(rgb[1]).max(rgb[2]);

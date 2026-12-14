@@ -3,8 +3,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, vec::Vec};
+use core::any::Any;
 use internal::{RenderPipelineShared, RunInOutStage, RunInPlaceStage};
-use std::any::Any;
 
 use crate::{
     api::JxlOutputBuffer,
@@ -48,7 +50,7 @@ pub enum StageSpecialCase {
 }
 
 /// Modifies channels in-place.
-pub trait RenderPipelineInPlaceStage: Any + std::fmt::Display + Send + Sync {
+pub trait RenderPipelineInPlaceStage: Any + core::fmt::Display + Send + Sync {
     type Type: ImageDataType;
 
     fn process_row_chunk(
@@ -96,7 +98,7 @@ pub trait RenderPipelineInPlaceStage: Any + std::fmt::Display + Send + Sync {
 ///    padding on either side.
 ///  - the output slice contains 1 << SHIFT.1 slices, each of length xsize << SHIFT.0, the
 ///    corresponding output pixels.
-pub trait RenderPipelineInOutStage: Any + std::fmt::Display + Send + Sync {
+pub trait RenderPipelineInOutStage: Any + core::fmt::Display + Send + Sync {
     type InputT: ImageDataType;
     type OutputT: ImageDataType;
 

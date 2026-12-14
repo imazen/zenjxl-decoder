@@ -4,7 +4,12 @@
 // license that can be found in the LICENSE file.
 
 use crate::api::JxlCodestreamLevel;
-use std::{
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::util::FloatExt;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+use core::{
     f32::consts::{FRAC_1_SQRT_2, PI, SQRT_2},
     iter::{self, zip},
     ops,
@@ -891,7 +896,7 @@ impl Splines {
 
         // Check memory budget for worst-case control point allocations
         memory_tracker
-            .check_alloc(max_control_points as u64 * std::mem::size_of::<Point>() as u64 * 2)?;
+            .check_alloc(max_control_points as u64 * core::mem::size_of::<Point>() as u64 * 2)?;
         let mut splines = Vec::new();
         let mut num_control_points = 0u32;
         for _ in 0..num_splines {

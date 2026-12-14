@@ -22,8 +22,8 @@ impl ConvertU8F32Stage {
     }
 }
 
-impl std::fmt::Display for ConvertU8F32Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvertU8F32Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "convert U8 data to F32 in channel {}", self.channel)
     }
 }
@@ -44,7 +44,7 @@ impl RenderPipelineInOutStage for ConvertU8F32Stage {
         xsize: usize,
         input_rows: &Channels<u8>,
         output_rows: &mut ChannelsMut<f32>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = &input_rows[0];
         for i in 0..xsize {
@@ -67,8 +67,8 @@ impl ConvertModularXYBToF32Stage {
     }
 }
 
-impl std::fmt::Display for ConvertModularXYBToF32Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvertModularXYBToF32Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "convert modular xyb data to F32 in channels {}..{} with scales {:?}",
@@ -95,7 +95,7 @@ impl RenderPipelineInOutStage for ConvertModularXYBToF32Stage {
         xsize: usize,
         input_rows: &Channels<i32>,
         output_rows: &mut ChannelsMut<f32>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let [scale_x, scale_y, scale_b] = self.scale;
         assert_eq!(
@@ -129,8 +129,8 @@ impl ConvertModularToF32Stage {
     }
 }
 
-impl std::fmt::Display for ConvertModularToF32Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvertModularToF32Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "convert modular data to F32 in channel {} with bit depth {:?}",
@@ -295,7 +295,7 @@ impl RenderPipelineInOutStage for ConvertModularToF32Stage {
         xsize: usize,
         input_rows: &Channels<i32>,
         output_rows: &mut ChannelsMut<f32>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = &input_rows[0];
         if self.bit_depth.floating_point_sample() {
@@ -336,8 +336,8 @@ impl ConvertF32ToU8Stage {
     }
 }
 
-impl std::fmt::Display for ConvertF32ToU8Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvertF32ToU8Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "convert F32 to U8 in channel {} with bit depth {}",
@@ -412,7 +412,7 @@ impl RenderPipelineInOutStage for ConvertF32ToU8Stage {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<u8>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = input_rows[0][0];
         let output = &mut output_rows[0][0];
@@ -452,8 +452,8 @@ impl ConvertI32ToU8Stage {
     }
 }
 
-impl std::fmt::Display for ConvertI32ToU8Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvertI32ToU8Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "convert I32 to U8 in channel {} with multiplier {}",
@@ -503,7 +503,7 @@ impl RenderPipelineInOutStage for ConvertI32ToU8Stage {
         xsize: usize,
         input_rows: &Channels<i32>,
         output_rows: &mut ChannelsMut<u8>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = input_rows[0][0];
         let output = &mut output_rows[0][0];
@@ -523,8 +523,8 @@ impl ConvertF32ToU16Stage {
     }
 }
 
-impl std::fmt::Display for ConvertF32ToU16Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvertF32ToU16Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "convert F32 to U16 in channel {} with bit depth {}",
@@ -573,7 +573,7 @@ impl RenderPipelineInOutStage for ConvertF32ToU16Stage {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<u16>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = input_rows[0][0];
         let output = &mut output_rows[0][0];
@@ -607,8 +607,8 @@ impl ConvertF32ToF16Stage {
     }
 }
 
-impl std::fmt::Display for ConvertF32ToF16Stage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for ConvertF32ToF16Stage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "convert F32 to F16 in channel {}", self.channel)
     }
 }
@@ -629,7 +629,7 @@ impl RenderPipelineInOutStage for ConvertF32ToF16Stage {
         xsize: usize,
         input_rows: &Channels<f32>,
         output_rows: &mut ChannelsMut<crate::util::f16>,
-        _state: Option<&mut (dyn std::any::Any + Send)>,
+        _state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let input = &input_rows[0];
         if let Some((min_value, max_value)) = self.clamp_range {

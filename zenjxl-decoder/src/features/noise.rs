@@ -4,6 +4,9 @@
 // license that can be found in the LICENSE file.
 
 use crate::{bit_reader::BitReader, error::Result};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use jxl_simd::F32SimdVec as _;
 #[derive(Debug, PartialEq, Default, Clone, Copy)]
 pub struct Noise {
     pub lut: [f32; 8],

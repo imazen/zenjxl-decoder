@@ -11,7 +11,9 @@
 //! - Helper functions for creating aligned vectors with fallible allocation
 
 use aligned_vec::{AVec, ConstAlign};
-use std::collections::TryReserveError;
+use alloc::collections::TryReserveError;
+#[cfg(not(feature = "std"))]
+use alloc::{string::String, vec::Vec};
 
 /// Alignment for SIMD operations (64 bytes for AVX-512 compatibility).
 #[allow(dead_code)] // SIMD alignment infrastructure
@@ -30,7 +32,7 @@ pub fn aligned_vec_with_capacity<T>(capacity: usize) -> Result<AlignedVec<T>, Tr
     let mut vec = AVec::new(SIMD_ALIGN);
     // Note: AVec's try_reserve returns a different error type, so we allocate
     // conservatively by checking if the allocation would be too large
-    let size_bytes = capacity.checked_mul(std::mem::size_of::<T>());
+    let size_bytes = capacity.checked_mul(core::mem::size_of::<T>());
     if size_bytes.is_none() || size_bytes.unwrap() > isize::MAX as usize {
         // This would fail allocation - return a synthetic TryReserveError
         // by trying to allocate on a regular Vec which will fail the same way

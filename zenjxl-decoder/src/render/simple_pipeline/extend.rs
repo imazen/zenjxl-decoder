@@ -8,6 +8,8 @@ use crate::{
     render::stages::ExtendToImageDimensionsStage,
     util::{round_up_size_to_cache_line, tracing_wrappers::*},
 };
+#[cfg(not(feature = "std"))]
+use alloc::vec;
 
 impl ExtendToImageDimensionsStage {
     #[instrument(skip_all)]

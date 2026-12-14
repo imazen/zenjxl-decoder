@@ -6,7 +6,7 @@
 use crate::{bit_reader::BitReader, error::Error, headers::encodings::*};
 use jxl_macros::UnconditionalCoder;
 
-use std::fmt::Debug;
+use core::fmt::Debug;
 
 #[derive(UnconditionalCoder, Clone, Copy, PartialEq, Eq)]
 #[validate]
@@ -25,7 +25,7 @@ pub struct BitDepth {
 }
 
 impl Debug for BitDepth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if self.floating_point_sample {
             match (self.bits_per_sample, self.exponent_bits_per_sample) {
                 (32, 8) => {
