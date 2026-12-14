@@ -44,8 +44,9 @@ now share one interface through [`how-far`](https://docs.rs/how-far) (`Pulse`,
 - **Root ergonomics & `Debug`:** re-exported `Error`, `ErrorClass`, `JxlDecoderLimits`, `JxlDecoderOptions`, `JxlImage`, `JxlImageInfo`, and `Result` at crate root alongside `decode_with` / `read_header_with`; implemented `Debug` for `JxlBasicInfo`, `ToneMapping`, `JxlImageInfo`, `JxlDecoderOptions`, and `JxlImage` (compact `data_len` summary).
 - **Native streaming & parallel batching:** explicit EOF trailer handling, bounded fallible `SmallBuffer` growth, `StreamingMode::ParallelBatches` for multithreaded incremental streams without preview flushes, and real completed `(group, pass)` `how-far` progress reporting.
 - **Modular architecture & conformance:** decomposed monolithic decoder/color/render modules (`< 2,000` lines per production file), added comprehensive self-contained JXL feature conformance vectors, and kept 40/40 `libjxl/conformance` passing.
+- **Debloat & `wasm32` footprint:** dropped 5 normal dependencies (`aligned-vec`, `equator`, `equator-macro`, `array-init`, direct `paste`), removed dead/test-only production code (-819 lines, gating `BufferStorage::Fragmented` on `threads`), and trimmed modular bitset fallback monomorphization and cold row-0 duplication — shrinking the linked `opt-level = "z"` LTO `wasm32` binary by **564 KiB (-24.6% raw, -11.3% gzip)**.
 
-### Queued breaking changes
+### QUEUED BREAKING CHANGES
 <!-- Breaking changes that will ship together in the next 0.x minor release.
      Add items here as you discover them. Do NOT ship these piecemeal. -->
 - Consider upstream jxl-rs `d7ecec1`'s `set_pixel_format(..) -> Result`,
