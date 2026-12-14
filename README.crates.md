@@ -11,7 +11,7 @@
   </picture>
 </a>
 
-A pure-Rust **JPEG XL decoder** (ISO/IEC 18181), built for decoding untrusted bytes in a server. `#![forbid(unsafe_code)]` by default, with multi-architecture SIMD (SSE4.2/AVX2/AVX-512/NEON/WASM128) dispatched at runtime through the safe [`archmage`](https://crates.io/crates/archmage) layer.
+A pure-Rust **JPEG XL decoder** (ISO/IEC 18181), built for decoding untrusted bytes in a server or embedded/`no_std` environment. `#![forbid(unsafe_code)]` unconditionally, with multi-architecture SIMD (SSE4.2/AVX2/AVX-512/NEON/WASM128) dispatched at runtime through the safe [`archmage`](https://crates.io/crates/archmage) layer.
 
 `zenjxl-decoder` is a fork of the upstream [`libjxl/jxl-rs`](https://github.com/libjxl/jxl-rs) reference decoder, which in turn tracks the C++ [`libjxl`](https://github.com/libjxl/libjxl) implementation. Upstream remains the source of truth for codec behaviour. This fork extends that foundation with enforced resource limits, cooperative cancellation, parallel decode, fallible allocation, and bug fixes contributed back upstream. Maintained by [Lilith River](https://github.com/lilith) at [Imazen](https://github.com/imazen).
 
@@ -21,7 +21,7 @@ The Rust lib name is `zenjxl_decoder`, so you `use zenjxl_decoder::...` in code.
 
 ```toml
 [dependencies]
-zenjxl-decoder = "0.4.0"
+zenjxl-decoder = "0.5.0"
 ```
 
 ```rust
@@ -48,7 +48,7 @@ Need only the dimensions? [`read_header(&data)`](https://docs.rs/zenjxl-decoder/
 
 The default enforces Level 5. CMYK streams with a Black channel and streams
 that declare 32-bit Modular buffers require Level 10. Select it explicitly with
-`options.limits.max_codestream_level = JxlCodestreamLevel::Level10`
+`JxlDecoderLimits::default().with_max_codestream_level(JxlCodestreamLevel::Level10)`
 (or CLI `--allow-level10`); caller memory and pixel limits still apply.
 
 `decode()` already enforces the default limits (≈256 MP, 4 GB memory on 64-bit / 2 GB on 32-bit, plus capped channel / tree / spline / patch counts). Allocations derived from header fields are checked *before* they happen, so a malicious file is rejected with an `Err`, not OOM'd or panicked.
@@ -92,11 +92,11 @@ without the Level 5 duration floor.
 
 `JxlDecoderLimits` is also `#[non_exhaustive]`: start from `default()`, `restrictive()`, or `unlimited()` (caller resource caps disabled, Level 10 format bounds retained — **trusted input only**) and override individual fields with the `with_*` setters. Limit failures return errors, including `Error::LimitExceeded { resource, actual, limit }`. Examples of `resource` names include `pixels`, `memory_bytes`, `icc_size`, `icc_amplification`, `extra_channels`, `reference_frames`, `modular transforms`, `frame rate`.
 
-### Cancellation
+### Cancellation & progress
 
-The `stop` field is an `Arc<dyn `[`enough::Stop`](https://docs.rs/enough)`>`. It defaults to `Arc::new(enough::Unstoppable)` — the no-op handle, checked periodically at no cost — which never cancels. The simplest way to *actually* cancel or time out is the ready-made [`Stopper`](https://crates.io/crates/almost-enough) shown above (`cargo add almost-enough`; both crates are at `0.4`). Explicit cancellation surfaces `Error::Cancelled`, while deadlines (`StopReason::TimedOut`) and future `StopReason` variants surface `Error::Stopped { reason }`; both map to `ErrorClass::Cancelled` via `Error::kind()` and expose their reason via `Error::stop_reason()`. Checks run inside the parallel closures too, so cancellation is noticed mid-batch.
+Cancellation and progress share one [`how-far`](https://docs.rs/how-far) [`Pulse`](https://docs.rs/how-far/latest/how_far/trait.Pulse.html) handle on `JxlDecoderOptions`. By default it is inert (`SharedPulse::default()` — no cancellation or progress reporting overhead). Pass any `enough::Stop + 'static` (including `Arc<dyn Stop>`) via `JxlDecoderOptions::with_stop`, any `how_far::Pulse + 'static` via `with_pulse` (combining both in either order preserves progress and both stops), or borrow a per-call `&dyn Pulse` (or `&StopOnly::borrowed(&stop)` for bare `&dyn Stop`) on `process_with_pulse` / `flush_pixels_with_pulse` / `skip_frame_with_pulse`. The simplest way to cancel or time out is [`Stopper`](https://crates.io/crates/almost-enough) (`cargo add almost-enough`). Explicit cancellation surfaces `Error::Cancelled`, while deadlines (`StopReason::TimedOut`) and future `StopReason` variants surface `Error::Stopped { reason }`; both map to `ErrorClass::Cancelled` via `Error::kind()` and expose their reason via `Error::stop_reason()`. Checks run inside the parallel closures too, so cancellation is noticed mid-batch.
 
-Prefer not to add a dependency? `Stop` and `StopReason` are re-exported from `zenjxl_decoder::api`, so you can implement the trait over an `AtomicBool` with no direct `enough` / `almost-enough` dependency:
+Prefer not to add a dependency? `Stop`, `StopReason`, `Pulse`, `SharedPulse`, `StopOnly`, `WithStop`, and `NoPulse` are re-exported from `zenjxl_decoder::api`, so you can implement `Stop` over an `AtomicBool` with no direct `enough` / `almost-enough` dependency:
 
 ```rust
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -148,7 +148,7 @@ The `threads` feature (on by default in the bundled `zenjxl-decoder-cli`) parall
 
 ```toml
 [dependencies]
-zenjxl-decoder = { version = "0.4.0", features = ["threads"] }
+zenjxl-decoder = { version = "0.5.0", features = ["threads"] }
 ```
 
 To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with_parallel(false)`.
@@ -158,17 +158,19 @@ To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with
 - [`decode_with(bytes, options)`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/fn.decode_with.html) — full control over limits, cancellation, parallel mode, CMS, and premultiplied alpha.
 - [`read_header(bytes)`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/fn.read_header.html) / `read_header_with(bytes, limits)` — metadata only, no pixel decode.
 - `reconstruct_jpeg(bytes)` / `reconstruct_jpeg_with(..)` — losslessly reconstruct the original JPEG from a JXL that was transcoded from one (requires the `jpeg` feature). Returns `Ok(None)` when the file carries no reconstruction data.
-- The streaming [`JxlDecoder`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/struct.JxlDecoder.html) typestate API decodes frame-by-frame for animation, and seeks: `scanned_frames()` lists every visible frame with a `seek_target`, `start_new_frame(target)` jumps to it (feed the file from `target.decode_start_file_offset`), and `JxlDecoderOptions::scan_frames_only` builds the seek table from frame headers alone.
+- The streaming [`JxlDecoder`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/struct.JxlDecoder.html) typestate API decodes frame-by-frame for animation, and seeks: `scanned_frames()` lists every visible frame with a `seek_target`, `start_new_frame(target)?` jumps to it (feed the file from `target.decode_start_file_offset`), and `JxlDecoderOptions::with_scan_frames_only(true)` builds the seek table from frame headers alone. Low-level untyped state (`JxlDecoderInner`) and aligned image buffers live under `zenjxl_decoder::api::low_level`.
 
 ## Features
 
 | Feature | Default | Description |
 |---------|---------|-------------|
+| `std` | ✅ | Standard library integration (`BufReader` input, `std::io::Error`, `Mutex`); disable with `default-features = false` for `#![no_std]` + `alloc` |
 | `all-simd` | ✅ | All SIMD backends, dispatched at runtime via [`archmage`](https://crates.io/crates/archmage) |
-| `sse42` / `avx` / `avx512` / `neon` / `wasm128` | — | Individual SIMD targets |
-| `threads` | — | Rayon-based parallel group decode and render |
-| `cms` | — | [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC-profile color transforms (`api::Lcms`, bit-exact port of Little CMS 2.20); custom CMS backends and raw CMYK do not require this feature |
-| `jpeg` | — | Lossless JPEG reconstruction from JXL containers (pulls in `brotli`) |
+| `sse42` / `avx` / `avx512` / `neon` / `wasm128` | — | Individual SIMD targets (`no_std`-compatible) |
+| `threads` | — | Rayon-based parallel group decode and render (implies `std`) |
+| `cms` | — | [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC-profile color transforms (`api::Lcms`, bit-exact port of Little CMS 2.20); custom CMS backends and raw CMYK do not require this feature (implies `std`) |
+| `brob` | — | Brotli decompression of `brob`-wrapped `Exif` / `xml ` metadata boxes (implies `std`) |
+| `jpeg` | — | Lossless JPEG reconstruction from JXL containers (implies `brob`) |
 
 ## What's different from upstream
 
@@ -220,9 +222,9 @@ Against [codec-corpus](https://github.com/imazen/codec-corpus) (184 JXL files wi
 
 Default builds (`#![forbid(unsafe_code)]`) depend only on pure-Rust crates:
 
-- **Imazen / Zen foundations:** [`archmage`](https://crates.io/crates/archmage), [`magetypes`](https://crates.io/crates/magetypes), [`enough`](https://crates.io/crates/enough), [`whereat`](https://crates.io/crates/whereat), plus workspace crates `zenjxl-decoder-simd` and `zenjxl-decoder-macros`.
-- **Core utilities:** `aligned-vec`, `array-init`, `atomic_refcell`, `bytemuck`, `byteorder`, `num-derive`, `num-traits`, `pastey`, `smallvec`, `thiserror`.
-- **Optional (feature-gated, off by default):** [`lcms`](https://crates.io/crates/lcms) (`cms`, pure-Rust Imazen port of Little CMS 2.20), `brotli` (`jpeg`), `rayon` (`threads`), `tracing` (`tracing`).
+- **Imazen / Zen foundations:** [`archmage`](https://crates.io/crates/archmage), [`magetypes`](https://crates.io/crates/magetypes), [`enough`](https://crates.io/crates/enough), [`how-far`](https://crates.io/crates/how-far), [`whereat`](https://crates.io/crates/whereat), plus workspace crates `zenjxl-decoder-simd` and `zenjxl-decoder-macros`.
+- **Core utilities:** `aligned-vec`, `array-init`, `atomic_refcell`, `bytemuck`, `libm`, `num-derive`, `num-traits`, `pastey`, `smallvec`, `thiserror`.
+- **Optional (feature-gated, off by default):** [`lcms`](https://crates.io/crates/lcms) (`cms`, pure-Rust Imazen port of Little CMS 2.20), `brotli` (`brob` / `jpeg`), `rayon` (`threads`), `tracing` (`tracing`).
 
 ## License & Support
 **Imazen-Supported:** Tier 2 — Active Development · **API (Semver):** Evolving
