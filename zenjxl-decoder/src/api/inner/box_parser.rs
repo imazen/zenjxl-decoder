@@ -7,6 +7,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 use whereat::at;
 
 use crate::container::frame_index::FrameIndexBox;
+use crate::container::framing::BoxHeader;
 use crate::container::gain_map::GainMapBundle;
 use crate::error::{Error, Result};
 
@@ -672,40 +673,22 @@ impl BoxParser {
                         self.state = ParseState::Exhausted;
                         return Ok(0);
                     }
-                    let min_len = match &self.box_buffer[..] {
-                        [0, 0, 0, 1, ..] => 16,
-                        _ => 8,
-                    };
-                    if self.box_buffer.len() < min_len {
-                        return Err(at!(Error::OutOfBounds(min_len - self.box_buffer.len())));
-                    }
-                    let ty: [_; 4] = self.box_buffer[4..8].try_into().unwrap();
+                    let header = BoxHeader::parse(&self.box_buffer)?;
+                    let min_len = header.header_len;
+                    let ty = header.kind;
                     let extra_len = if &ty == b"jxlp" { 4 } else { 0 };
                     if self.box_buffer.len() < min_len + extra_len {
                         return Err(at!(Error::OutOfBounds(
                             min_len + extra_len - self.box_buffer.len(),
                         )));
                     }
-                    let box_len = match &self.box_buffer[..] {
-                        [0, 0, 0, 1, ..] => {
-                            u64::from_be_bytes(self.box_buffer[8..16].try_into().unwrap())
-                        }
-                        _ => u32::from_be_bytes(self.box_buffer[0..4].try_into().unwrap()) as u64,
-                    };
                     // ISOBMFF: a box size of 0 means "extends to the end of the
                     // file" -- for any box type, as libjxl handles it (decode.cc);
                     // every consumer below treats u64::MAX as "until EOF". A box
                     // whose size equals its header size is a legal empty box
                     // (libjxl only rejects `box_size < header_size`); the fork used
                     // to reject both with InvalidBox. (jxl-rs #828)
-                    let content_len = if box_len == 0 {
-                        u64::MAX
-                    } else {
-                        if box_len < (min_len + extra_len) as u64 {
-                            return Err(at!(Error::InvalidBox));
-                        }
-                        box_len - min_len as u64 - extra_len as u64
-                    };
+                    let content_len = header.payload_len(extra_len)?.unwrap_or(u64::MAX);
                     // ISO/IEC 18181-2: `ftyp` is the second box, exactly once
                     // (libjxl: "the second box must be the ftyp box").
                     if self.ooo_jxlp.ftyp_seen == (&ty == b"ftyp") {
