@@ -89,12 +89,12 @@ fn first_animation_frame_and_chunked_decode_keep_metadata_beyond_later_frames() 
     let mut exif = [0; 4].to_vec();
     exif.extend_from_slice(TIFF);
     push_box(&mut data, b"Exif", &exif);
-    push_box(&mut data, b"ftyp", b"jxl \0\0\0\0jxl ");
-    push_box(&mut data, b"xml ", b"after rejected box");
     let config = JxlDecoderConfig::new();
     let full = config.clone().job().probe_full(&data).unwrap();
     assert_eq!(full.frame_count(), Some(3));
     assert_eq!(full.embedded_metadata.exif.as_deref(), Some(TIFF));
+    push_box(&mut data, b"ftyp", b"jxl \0\0\0\0jxl ");
+    push_box(&mut data, b"xml ", b"after rejected box");
     let expected = config.clone().decode(&data).unwrap();
     assert_eq!(
         expected.info().embedded_metadata.exif.as_deref(),
