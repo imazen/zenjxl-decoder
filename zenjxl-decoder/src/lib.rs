@@ -80,6 +80,8 @@ use libm as _;
 whereat::define_at_crate_info!(path = "zenjxl-decoder/");
 
 pub mod api;
+#[cfg(feature = "zencodec")]
+pub mod codec;
 #[cfg(feature = "metadata-rewrite")]
 pub mod metadata;
 pub use api::{

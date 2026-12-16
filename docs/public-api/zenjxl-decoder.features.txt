@@ -1,5 +1,5 @@
 # zenjxl-decoder public API — additions from non-default features
-# features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,sse42,std,threads,tracing,wasm128
+# features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,sse42,std,threads,tracing,wasm128,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -9,20 +9,22 @@
 
 ## summary
 #
-#   pub modules                                 1
-#   pub types (struct/enum/trait/alias)         1
+#   pub modules                                 2
+#   pub types (struct/enum/trait/alias)         4
 #   free functions                              6
-#   inherent methods                            5
+#   inherent methods                            9
 #   enum variants                               2
-#   trait roster entries (type × trait)         4
+#   trait roster entries (type × trait)         9
 #   auto-trait-complete types                   1
+#   auto-trait exceptions                       3
 #
 # per-module pub lines:
-#   (root)                            4
+#   (root)                            5
 #   api                              10
+#   codec                             7
 #   metadata                          1
 
-## items (13 lines)
+## items (21 lines)
 
 pub fn api::low_level::JxlDecoderInner::jpeg_reconstruction_error(&self) -> core::option::Option<&Error>
 pub fn api::low_level::JxlDecoderInner::take_jpeg_reconstruction(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
@@ -32,16 +34,30 @@ pub api::Error::InvalidJbrd(alloc::string::String)
 pub fn api::JxlDecoder<S>::take_jpeg_reconstruction(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub struct api::Lcms
 pub fn api::Lcms::new() -> Self
+pub mod codec
+pub struct codec::JxlDecode<'a>
+pub struct codec::JxlDecodeJob
+pub struct codec::JxlDecoderConfig
+pub fn codec::JxlDecoderConfig::new() -> Self
+pub fn codec::JxlDecoderConfig::with_cms(self, impl api::JxlCms + core::marker::Sync + 'static) -> Self
+pub fn codec::JxlDecoderConfig::with_max_still_codestream_level(self, api::JxlCodestreamLevel) -> Self
+pub fn codec::JxlDecoderConfig::without_cms(self) -> Self
 pub mod metadata
 pub fn metadata::rewrite<'a>(&zencodec::metadata_rewrite::RewriteRequest<'a>) -> core::result::Result<zencodec::metadata_rewrite::Plan<'a>, zencodec::metadata_rewrite::Error>
 pub Error::InvalidJbrd(alloc::string::String)
 pub fn reconstruct_jpeg(&[u8]) -> Result<core::option::Option<alloc::vec::Vec<u8>>> [also: api]
 pub fn reconstruct_jpeg_with(&[u8], api::JxlDecoderOptions) -> Result<core::option::Option<alloc::vec::Vec<u8>>> [also: api]
 
-## trait impls (1 types)
+## trait impls (4 types)
 
 api::Lcms: Clone, Debug, Default, api::JxlCms
+codec::JxlDecode<'_>: zencodec::traits::decoder::Decode
+codec::JxlDecodeJob: zencodec::traits::decoding::DecodeJob<'a>
+codec::JxlDecoderConfig: Clone, Default, zencodec::traits::decoding::DecoderConfig
 
 ## auto traits
 
 1 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+codec::JxlDecode<'a>: !RefUnwindSafe !Sync !UnwindSafe
+codec::JxlDecodeJob: !RefUnwindSafe !UnwindSafe
+codec::JxlDecoderConfig: !RefUnwindSafe !UnwindSafe

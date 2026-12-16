@@ -2385,6 +2385,8 @@ dependencies = [
  "zenjxl-decoder-macros",
  "zenjxl-decoder-simd",
  "zenmeta",
+ "zenpixels",
+ "zenpixels-convert",
  "zenutils-fuzz",
 ]
 
