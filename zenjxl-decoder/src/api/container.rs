@@ -135,11 +135,17 @@ pub fn scan_frames(
     mut input: &[u8],
     options: JxlDecoderOptions,
 ) -> Result<JxlDecoder<WithImageInfo>> {
-    let mut image =
-        complete(JxlDecoder::new(options.with_scan_frames_only(true)).process(&mut input)?)?;
+    scan_frames_from(&mut input, options)
+}
+
+pub(crate) fn scan_frames_from(
+    input: &mut &[u8],
+    options: JxlDecoderOptions,
+) -> Result<JxlDecoder<WithImageInfo>> {
+    let mut image = complete(JxlDecoder::new(options.with_scan_frames_only(true)).process(input)?)?;
     while image.has_more_frames() {
-        let frame = complete(image.process(&mut input)?)?;
-        image = complete(frame.skip_frame(&mut input)?)?;
+        let frame = complete(image.process(input)?)?;
+        image = complete(frame.skip_frame(input)?)?;
     }
     Ok(image)
 }
