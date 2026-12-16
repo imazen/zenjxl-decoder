@@ -63,3 +63,39 @@ fn refuses_corrupt_framing_and_requires_explicit_reconstruction_removal() {
         Err(Error::Malformed(_))
     ));
 }
+
+#[test]
+fn reports_stable_carrier_labels_and_exact_input_ranges() {
+    use zencodec::metadata_rewrite::Entry;
+
+    let mut input = container();
+    let image_end = input.len();
+    push_box(&mut input, b"xml ", b"raw");
+    let packet_end = input.len();
+    push_box(&mut input, b"brob", b"privopaque");
+    let plan = rewrite(&RewriteRequest::new(&input)).unwrap();
+    assert_eq!(
+        plan.report(),
+        &[
+            Entry::new(0..12, "JXL signature", Action::Keep),
+            Entry::new(12..32, "JXL file type", Action::Keep),
+            Entry::new(32..41, "JXL level", Action::Keep),
+            Entry::new(
+                41..image_end,
+                "JXL codestream (color/HDR opaque)",
+                Action::OpaqueImageData
+            ),
+            Entry::new(image_end..packet_end, "XMP", Action::Remove),
+            Entry::new(
+                packet_end..input.len(),
+                "compressed private JXL box",
+                Action::Remove
+            ),
+        ],
+    );
+    push_box(&mut input, b"brob", b"xml duplicate");
+    assert!(matches!(
+        rewrite(&RewriteRequest::new(&input)),
+        Err(Error::Malformed("duplicate JXL XMP"))
+    ));
+}

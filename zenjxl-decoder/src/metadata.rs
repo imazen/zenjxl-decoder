@@ -27,16 +27,23 @@ use crate::{
 pub fn rewrite<'a>(request: &RewriteRequest<'a>) -> Result<Plan<'a>, Error> {
     let context = Context::new(request)?;
     let input = context.input();
-    let boxes = JxlBoxes::new(input).map_err(|_| Error::Malformed("JPEG XL signature"))?;
-    if matches!(request.policy().fields().icc, IccRetention::Drop) || request.normalize_icc() {
-        return Err(Error::Unsupported("JPEG XL ICC is part of the codestream"));
+    let boxes = JxlBoxes::new(input).map_err(|_| Error::Malformed("JXL signature"))?;
+    if matches!(request.policy().fields().icc, IccRetention::Drop) {
+        return Err(Error::Unsupported(
+            "JXL codestream color cannot be stripped without rewriting it",
+        ));
+    }
+    if request.normalize_icc() {
+        return Err(Error::Unsupported(
+            "JXL codestream ICC normalization needs a codestream rewrite",
+        ));
     }
     let mut plan = PlanBuilder::new();
     if input.starts_with(&CODESTREAM_SIGNATURE) {
         plan.record(
             &context,
             0..input.len(),
-            "JPEG XL codestream",
+            "JXL codestream (color/HDR opaque)",
             Action::OpaqueImageData,
             Some(Cow::Borrowed(input)),
         )?;
@@ -53,7 +60,7 @@ pub fn rewrite<'a>(request: &RewriteRequest<'a>) -> Result<Plan<'a>, Error> {
                 ImageBoxes::Whole | ImageBoxes::Parts { ended: true, .. }
             )
         {
-            return Err(Error::Malformed("incomplete JPEG XL container"));
+            return Err(Error::Malformed("incomplete JXL container"));
         }
     }
     plan.finish()
@@ -90,42 +97,45 @@ impl RewriteState {
         let kind = item.kind();
         let data = item.payload();
         if item.range().start == 0 {
-            return plan.keep(context, item.range(), "JPEG XL signature");
+            return plan.keep(context, item.range(), "JXL signature");
         }
         if !self.file_type && &kind != b"ftyp" {
-            return Err(Error::Malformed("JPEG XL file type must follow signature"));
+            return Err(Error::Malformed("JXL ftyp must follow signature"));
         }
         let (label, action) = match &kind {
-            b"JXL " => return Err(Error::Malformed("duplicate JPEG XL signature")),
+            b"JXL " => return Err(Error::Malformed("duplicate JXL signature")),
             b"ftyp" => {
-                mark_once(&mut self.file_type)?;
-                let brands = data.get(8..).ok_or(Error::Malformed("JPEG XL file type"))?;
+                mark_once(&mut self.file_type, "JXL file type")?;
+                let brands = data.get(8..).ok_or(Error::Malformed("JXL file type"))?;
                 let (brands, tail) = brands.as_chunks::<4>();
                 if !data.starts_with(b"jxl ") || !tail.is_empty() || !brands.contains(b"jxl ") {
-                    return Err(Error::Malformed("JPEG XL file type"));
+                    return Err(Error::Malformed("JXL file type"));
                 }
-                return plan.keep(context, item.range(), "JPEG XL file type");
+                return plan.keep(context, item.range(), "JXL file type");
             }
             b"jxll" => {
-                mark_once(&mut self.level)?;
+                mark_once(&mut self.level, "JXL level")?;
                 if !matches!(self.image, ImageBoxes::Absent) || !matches!(data, [5 | 10]) {
-                    return Err(Error::Malformed("JPEG XL level"));
+                    return Err(Error::Malformed("JXL level"));
                 }
-                return plan.keep(context, item.range(), "JPEG XL level");
+                return plan.keep(context, item.range(), "JXL level");
             }
             b"jxlc" => {
                 if !matches!(self.image, ImageBoxes::Absent) || data.is_empty() {
-                    return Err(Error::Malformed("JPEG XL codestream box"));
+                    return Err(Error::Malformed("duplicate/empty JXL codestream"));
                 }
                 self.image = ImageBoxes::Whole;
-                ("JPEG XL codestream", Action::OpaqueImageData)
+                ("JXL codestream (color/HDR opaque)", Action::OpaqueImageData)
             }
             b"jxlp" => {
                 self.record_partial(data)?;
-                ("JPEG XL codestream part", Action::OpaqueImageData)
+                (
+                    "JXL partial codestream (color/HDR opaque)",
+                    Action::OpaqueImageData,
+                )
             }
             b"jhgm" => {
-                mark_once(&mut self.gain_map)?;
+                mark_once(&mut self.gain_map, "duplicate JXL gain map")?;
                 let bundle = GainMapParts::parse(data)
                     .map_err(|_| Error::Malformed("JPEG XL gain-map bundle"))?;
                 context.check_metadata_budget(bundle.metadata.len())?;
@@ -146,10 +156,13 @@ impl RewriteState {
                         "JPEG XL gain map must be a bare codestream",
                     ));
                 }
-                ("JPEG XL gain map", Action::OpaqueImageData)
+                (
+                    "JXL gain map (alternate ICC opaque)",
+                    Action::OpaqueImageData,
+                )
             }
             b"hCdR" if matches!(data.len(), 4 | 24 | 28) => {
-                return plan.keep(context, item.range(), "JPEG XL HDR description");
+                return plan.keep(context, item.range(), "JXL HDR content description");
             }
             _ => return self.record_packet(context, plan, item),
         };
@@ -176,7 +189,7 @@ impl RewriteState {
         };
         let index = u32::from_be_bytes(*index);
         if tail.is_empty() || index & 0x7fff_ffff != expected {
-            return Err(Error::Malformed("JPEG XL codestream part order"));
+            return Err(Error::Malformed("JXL partial codestream order"));
         }
         self.image = ImageBoxes::Parts {
             next_index: expected + 1,
@@ -197,14 +210,14 @@ impl RewriteState {
             let (inner, data) = item
                 .payload()
                 .split_first_chunk::<4>()
-                .ok_or(Error::Malformed("JPEG XL compressed box type"))?;
+                .ok_or(Error::Malformed("JXL brob header"))?;
             (*inner, data)
         } else {
             (kind, item.payload())
         };
         let (label, output) = match &kind {
             b"Exif" => {
-                mark_once(&mut self.exif)?;
+                mark_once(&mut self.exif, "duplicate JXL EXIF")?;
                 let expanded;
                 let data = if compressed {
                     expanded = context.decompress(Compression::Brotli, data)?;
@@ -212,10 +225,17 @@ impl RewriteState {
                 } else {
                     data
                 };
-                ("Exif", Some(rewrite_exif(context, data)?))
+                (
+                    if compressed {
+                        "compressed EXIF"
+                    } else {
+                        "EXIF"
+                    },
+                    Some(rewrite_exif(context, data)?),
+                )
             }
             b"xml " => {
-                mark_once(&mut self.xmp)?;
+                mark_once(&mut self.xmp, "duplicate JXL XMP")?;
                 let packet = if !compressed {
                     context.xmp(data)?
                 } else if context.edit_xmp() {
@@ -224,29 +244,30 @@ impl RewriteState {
                     None
                 };
                 (
-                    "XMP",
+                    if compressed { "compressed XMP" } else { "XMP" },
                     packet.map(|bytes| new_box(kind, &[], &bytes)).transpose()?,
                 )
             }
             b"jbrd" => {
                 if !context.remove_reconstruction() {
                     return Err(Error::Unsupported(
-                        "JPEG reconstruction removal requires opt-in",
+                        "scrubbing requires explicit removal of JPEG reconstruction data",
                     ));
                 }
                 return plan.record(
                     context,
                     item.range(),
-                    "JPEG reconstruction",
+                    "JPEG reconstruction data",
                     Action::RemoveJpegReconstruction,
                     None,
                 );
             }
-            b"jhgm" => return Err(Error::Unsupported("compressed JPEG XL gain map")),
+            b"jhgm" => return Err(Error::Unsupported("compressed JXL gain-map bundle")),
             b"brob" | b"JXL " | b"ftyp" | b"jxll" | b"jxlc" | b"jxlp" => {
-                return Err(Error::Malformed("invalid JPEG XL compressed box type"));
+                return Err(Error::Malformed("invalid compressed JXL box kind"));
             }
-            _ => ("private JPEG XL box", None),
+            _ if compressed => ("compressed private JXL box", None),
+            _ => ("private/unknown JXL box", None),
         };
         match output {
             Some(bytes) => plan.record(
@@ -261,9 +282,9 @@ impl RewriteState {
     }
 }
 
-fn mark_once(seen: &mut bool) -> Result<(), Error> {
+fn mark_once(seen: &mut bool, detail: &'static str) -> Result<(), Error> {
     if core::mem::replace(seen, true) {
-        return Err(Error::Malformed("duplicate JPEG XL box"));
+        return Err(Error::Malformed(detail));
     }
     Ok(())
 }
@@ -272,10 +293,10 @@ fn rewrite_exif(context: &Context<'_>, bytes: &[u8]) -> Result<Vec<u8>, Error> {
     context.check_metadata_budget(bytes.len())?;
     let (offset, rest) = bytes
         .split_first_chunk::<4>()
-        .ok_or(Error::Malformed("Exif offset"))?;
+        .ok_or(Error::Malformed("JXL EXIF TIFF offset"))?;
     let tiff = rest
         .get(u32::from_be_bytes(*offset) as usize..)
-        .ok_or(Error::Malformed("Exif offset outside JPEG XL box"))?;
+        .ok_or(Error::Malformed("JXL EXIF TIFF offset"))?;
     let exif = context.exif(tiff)?;
     new_box(
         *b"Exif",
