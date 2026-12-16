@@ -678,7 +678,7 @@ mod test {
 
     fn decode(
         bytes: &[u8],
-        verify: impl Fn(&Frame, usize) -> Result<()> + 'static,
+        verify: impl Fn(&Frame, usize) -> Result<()> + Send + 'static,
     ) -> Result<usize> {
         crate::api::tests::decode(bytes, usize::MAX, false, false, Some(Box::new(verify)))
             .map(|x| x.0)
