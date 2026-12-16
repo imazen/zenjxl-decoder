@@ -201,7 +201,7 @@ impl DecodeRowSink for PaddedLoan {
 fn direct_sink_uses_one_padded_loan_and_preserves_padding() {
     let rgb8 = include_bytes!("testdata/plain-cursor/gradient_rgb8.jxl");
     let gray16 = include_bytes!("testdata/plain-cursor/gradient_gray16.jxl");
-    for (data, padding) in [(&rgb8[..], 16), (&gray16[..], 16), (&gray16[..], 17)] {
+    for (data, padding) in [(&rgb8[..], 17), (&gray16[..], 16), (&gray16[..], 17)] {
         let config =
             JxlDecoderConfig::new().with_max_still_codestream_level(JxlCodestreamLevel::Level10);
         let expected = config.clone().decode(data).unwrap();
@@ -216,18 +216,28 @@ fn direct_sink_uses_one_padded_loan_and_preserves_padding() {
         };
         let mut offset = 0;
         loop {
-            let progress = decoder
-                .step(
-                    Input::new(offset as u64, &data[offset..]).with_total_len(data.len() as u64),
-                    &mut sink,
-                    None,
-                )
-                .unwrap();
+            let result = decoder.step(
+                Input::new(offset as u64, &data[offset..]).with_total_len(data.len() as u64),
+                &mut sink,
+                None,
+            );
+            if let Err(zencodec::decode::StepError::Sink(error)) = &result {
+                assert_eq!((data, padding), (&gray16[..], 17));
+                assert!(error.to_string().contains("sample alignment"));
+                assert_eq!((sink.begins, sink.loans, sink.finishes), (1, 1, 0));
+                assert!(sink.bytes.iter().all(|&value| value == 0xa5));
+                break;
+            }
+            let progress = result.unwrap();
             offset += progress.consumed;
             if progress.event.is_done() {
                 break;
             }
             assert!(!matches!(progress.event, Event::Need));
+        }
+        if data == gray16 && padding == 17 {
+            assert_eq!(sink.finishes, 0);
+            continue;
         }
         assert_eq!((sink.begins, sink.loans, sink.finishes), (1, 1, 1));
         let packed = expected.pixels().as_contiguous_bytes().unwrap();
