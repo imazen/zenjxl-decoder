@@ -21,6 +21,7 @@ mod input;
 #[cfg(feature = "cms")]
 mod lcms_wrapper;
 mod options;
+mod resources;
 mod signature;
 mod xyb_constants;
 
@@ -41,6 +42,7 @@ pub use input::*;
 #[cfg(feature = "cms")]
 pub use lcms_wrapper::*;
 pub use options::*;
+pub use resources::{JxlDecodeEstimate, JxlOutputReservation};
 pub use signature::*;
 
 // Error types

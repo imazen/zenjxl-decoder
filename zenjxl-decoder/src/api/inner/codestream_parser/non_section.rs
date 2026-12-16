@@ -46,6 +46,7 @@ pub(super) fn apply_decoder_options(
     state: &mut DecoderState,
     decode_options: &JxlDecoderOptions,
     embedded_color_profile: &Option<JxlColorProfile>,
+    memory_tracker: &MemoryTracker,
 ) {
     state.render_spotcolors = decode_options.render_spot_colors;
     state.coalescing = decode_options.coalescing;
@@ -58,7 +59,7 @@ pub(super) fn apply_decoder_options(
     state.limits = decode_options
         .limits
         .for_stream(state.file_header.image_metadata.animation.is_some());
-    state.memory_tracker = MemoryTracker::from_limit(decode_options.limits.max_memory_bytes);
+    state.memory_tracker = memory_tracker.clone();
     state.parallel = decode_options.parallel;
     state.scan_only = decode_options.scan_frames_only;
 }
@@ -454,6 +455,7 @@ impl CodestreamParser {
                 &mut decoder_state,
                 decode_options,
                 &self.embedded_color_profile,
+                &self.memory_tracker,
             );
             self.decoder_state = Some(decoder_state);
             // Reset bit offset to 0 since we've consumed everything up to a byte boundary
@@ -867,7 +869,7 @@ mod conformance_limit_tests {
             next_zero_duration_pixels(u64::MAX, 1, 0, JxlCodestreamLevel::Level10).unwrap(),
             0
         );
-        let mut parser = CodestreamParser::new();
+        let mut parser = CodestreamParser::new(MemoryTracker::unlimited());
         parser.zero_duration_pixels = total;
         parser.parsed_frame_headers = 257;
         let (header, _, _) =

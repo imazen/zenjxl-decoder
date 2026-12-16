@@ -46,17 +46,19 @@ impl AtomicCounter {
         }
     }
 
-    fn fetch_add(&self, val: u64) -> u64 {
+    fn try_add(&self, val: u64, limit: u64) -> core::result::Result<(), u64> {
+        let admit = |current: u64| current.checked_add(val).filter(|&total| total <= limit);
         #[cfg(target_has_atomic = "64")]
         {
-            self.inner.fetch_add(val, Ordering::Relaxed)
+            self.inner
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, admit)
+                .map(|_| ())
         }
         #[cfg(not(target_has_atomic = "64"))]
         {
             let mut guard = self.inner.lock();
-            let prev = *guard;
-            *guard = prev.wrapping_add(val);
-            prev
+            *guard = admit(*guard).ok_or(*guard)?;
+            Ok(())
         }
     }
 
@@ -138,23 +140,16 @@ impl MemoryTracker {
             return Ok(());
         };
 
-        // Use fetch_add and check after - this is slightly optimistic but avoids
-        // the complexity of a CAS loop. In the worst case we slightly exceed the
-        // limit temporarily.
-        let prev = inner.allocated.fetch_add(bytes);
-        let new_total = prev.saturating_add(bytes);
-
-        if new_total > inner.limit {
-            // Rollback the allocation
-            inner.allocated.fetch_sub(bytes);
-            return Err(at!(Error::LimitExceeded {
-                resource: "memory_bytes",
-                actual: new_total,
-                limit: inner.limit,
-            }));
-        }
-
-        Ok(())
+        inner
+            .allocated
+            .try_add(bytes, inner.limit)
+            .map_err(|current| {
+                at!(Error::LimitExceeded {
+                    resource: "memory_bytes",
+                    actual: current.saturating_add(bytes),
+                    limit: inner.limit,
+                })
+            })
     }
 
     /// Releases `bytes` back to the budget.
@@ -171,7 +166,7 @@ impl MemoryTracker {
             return false;
         };
         let current = inner.allocated.load();
-        current.saturating_add(bytes) > inner.limit
+        bytes > inner.limit - current
     }
 
     /// Checks if allocating `bytes` would exceed the budget.
@@ -245,6 +240,18 @@ mod tests {
         let tracker = MemoryTracker::unlimited();
         assert!(!tracker.has_limit());
         assert!(tracker.try_allocate(u64::MAX).is_ok());
+    }
+
+    #[test]
+    fn failed_reservation_cannot_wrap_the_counter() {
+        let tracker = MemoryTracker::with_limit(u64::MAX);
+        tracker.try_allocate(u64::MAX).unwrap();
+        assert!(tracker.check_alloc(1).is_err());
+        assert!(tracker.try_allocate(1).is_err());
+        assert_eq!(tracker.allocated(), u64::MAX);
+        tracker.release(u64::MAX);
+        tracker.try_allocate(1).unwrap();
+        assert_eq!(tracker.allocated(), 1);
     }
 
     #[test]
