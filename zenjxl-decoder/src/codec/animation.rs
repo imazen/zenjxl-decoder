@@ -185,7 +185,7 @@ impl JxlAnimationFrameDecoder {
             pixels,
             &self.header.info,
             self.header.extra_orientation,
-            decoder.hcdr().is_some(),
+            Some(super::hdr::description(&self.header.info)),
             Some(output_pulse),
         )?;
         self.decoder = Some(decoder);

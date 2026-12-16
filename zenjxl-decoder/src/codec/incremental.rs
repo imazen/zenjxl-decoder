@@ -40,7 +40,7 @@ pub struct JxlIncrementalDecoder {
     length: Option<u64>,
     request: Option<InputRequest>,
     has_cms: bool,
-    details_taken: bool,
+    details: Option<DecodeDetails>,
     preview_pass: u16,
 }
 
@@ -74,7 +74,7 @@ impl JxlDecodeJob {
             next_offset: 0,
             length: None,
             request: None,
-            details_taken: false,
+            details: None,
             preview_pass: 0,
         }
     }
@@ -116,14 +116,20 @@ impl IncrementalDecode for JxlIncrementalDecoder {
     }
 
     fn take_details(&mut self) -> Option<DecodeDetails> {
-        if !matches!(self.state, State::Done) || mem::replace(&mut self.details_taken, true) {
-            return None;
+        if matches!(self.state, State::Done) {
+            self.details.take()
+        } else {
+            None
         }
-        self.info().cloned().map(DecodeDetails::new)
     }
 
     fn output_pixel_format(&self) -> Option<PixelFormat> {
-        self.header.as_ref().map(|header| header.format.clone())
+        if self.job.reconstructs_hdr() && !matches!(self.state, State::Finish | State::Done) {
+            return None;
+        }
+        self.output_info
+            .as_ref()
+            .map(|output| output.native_format.clone())
     }
 }
 
@@ -255,7 +261,8 @@ impl JxlIncrementalDecoder {
                         } => {
                             self.need(&chunk, offered, size_hint)?;
                             let header = self.header.as_ref().unwrap();
-                            let can_preview = offered > chunk.bytes.len()
+                            let can_preview = !self.job.reconstructs_hdr()
+                                && offered > chunk.bytes.len()
                                 && sink.accepts_provisional()
                                 && header.extra_orientation.is_identity()
                                 && matches!(
@@ -331,21 +338,44 @@ impl JxlIncrementalDecoder {
 
     fn deliver<S: crate::api::states::JxlState>(
         &mut self,
-        decoder: JxlDecoder<S>,
+        mut decoder: JxlDecoder<S>,
         storage: FrameStorage,
         sink: &mut dyn DecodeRowSink,
         pulse: &dyn Pulse,
     ) -> Result<Event, StepError<At<CodecError>>> {
         let header = self.header.as_mut().unwrap();
         self.job.add_metadata(&decoder, &mut header.info);
-        let pixels = finish_pixels(
+        let tracker = decoder.memory_tracker();
+        let (pixels, details, hdr_reservation) = super::hdr::finish_gain_map(
+            &self.job,
             storage.pixels,
-            &header.info,
+            header.info.clone(),
+            decoder.take_gain_map(),
+            tracker.clone(),
+            &self.preferred,
+        )
+        .map_err(StepError::Codec)?;
+        let hdr_bytes = hdr_reservation
+            .as_ref()
+            .filter(|_| !header.extra_orientation.is_identity())
+            .map(|_| output_bytes(pixels.width(), pixels.height(), pixels.format()))
+            .transpose()
+            .map_err(StepError::Codec)?;
+        let _orientation = hdr_bytes
+            .map(|bytes| JxlOutputReservation::new(tracker, bytes))
+            .transpose()
+            .map_err(step_error)?;
+        let pixels = finish_pixels(
+            pixels,
+            &details.info,
             header.extra_orientation,
-            decoder.hcdr().is_some(),
+            Some(super::hdr::description(&details.info)),
             Some(pulse),
         )
         .map_err(StepError::Codec)?;
+        header.info = details.info.clone();
+        self.output_info.as_mut().unwrap().native_format = pixels.format().clone();
+        self.details = Some(details);
         if self.preview_pass == 0 {
             begin(sink, &pixels)?;
         }
