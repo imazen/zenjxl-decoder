@@ -199,7 +199,7 @@ impl DecodeRowSink for PaddedLoan {
 
 #[test]
 fn direct_sink_uses_one_padded_loan_and_preserves_padding() {
-    let rgb8 = include_bytes!("testdata/rle-gradient/rgb8.jxl");
+    let rgb8 = include_bytes!("testdata/plain-cursor/zero_rgb8.jxl");
     let gray16 = include_bytes!("testdata/plain-cursor/gradient_gray16.jxl");
     for (data, padding) in [(&rgb8[..], 17), (&gray16[..], 16), (&gray16[..], 17)] {
         let config =
