@@ -422,13 +422,16 @@ pub fn read_header(data: &[u8]) -> Result<JxlImageInfo> {
 
 /// Read image metadata with custom security limits.
 pub fn read_header_with(data: &[u8], limits: JxlDecoderLimits) -> Result<JxlImageInfo> {
-    let mut input: &[u8] = data;
-    let options = JxlDecoderOptions {
-        limits,
-        ..JxlDecoderOptions::default()
-    };
-    let decoder = JxlDecoder::<states::Initialized>::new(options);
-    let decoder = match decoder.process(&mut input)? {
+    read_header_with_options(data, JxlDecoderOptions::default().with_limits(limits))
+}
+
+/// Read the image header using the configured orientation, limits and pulse.
+///
+/// Returns the source profile and image metadata without reading frame
+/// headers or allocating pixel buffers.
+pub fn read_header_with_options(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImageInfo> {
+    let mut input = data;
+    let decoder = match JxlDecoder::<states::Initialized>::new(options).process(&mut input)? {
         ProcessingResult::Complete { result } => result,
         ProcessingResult::NeedsMoreInput { .. } => {
             return Err(at!(Error::OutOfBounds(0)));
