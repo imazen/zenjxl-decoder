@@ -303,6 +303,14 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
     type StreamDec = Unsupported<Self::Error>;
     type AnimationFrameDec = Unsupported<Self::Error>;
 
+    fn wrap_sink_error(error: zencodec::decode::SinkError) -> Self::Error {
+        at!(CodecError::from_parts(
+            CODEC,
+            ErrorCategory::Io(zencodec::errors::CodecIoKind::opaque()),
+            error,
+        ))
+    }
+
     fn with_pulse(mut self, pulse: SharedPulse) -> Self {
         self.pulse = pulse;
         self
