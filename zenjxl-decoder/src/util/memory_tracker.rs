@@ -50,9 +50,19 @@ impl AtomicCounter {
         let admit = |current: u64| current.checked_add(val).filter(|&total| total <= limit);
         #[cfg(target_has_atomic = "64")]
         {
-            self.inner
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, admit)
-                .map(|_| ())
+            let mut current = self.inner.load(Ordering::Relaxed);
+            loop {
+                let next = admit(current).ok_or(current)?;
+                match self.inner.compare_exchange_weak(
+                    current,
+                    next,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return Ok(()),
+                    Err(actual) => current = actual,
+                }
+            }
         }
         #[cfg(not(target_has_atomic = "64"))]
         {
