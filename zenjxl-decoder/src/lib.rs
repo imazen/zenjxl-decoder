@@ -82,7 +82,7 @@ whereat::define_at_crate_info!(path = "zenjxl-decoder/");
 pub mod api;
 pub use api::{
     Error, ErrorClass, JxlDecoderLimits, JxlDecoderOptions, JxlImage, JxlImageInfo, Result, decode,
-    decode_with, read_header, read_header_with,
+    decode_with, read_header, read_header_with, read_header_with_options,
 };
 #[cfg(feature = "jpeg")]
 pub use api::{reconstruct_jpeg, reconstruct_jpeg_with};

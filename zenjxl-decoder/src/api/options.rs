@@ -6,7 +6,13 @@
 use crate::api::JxlCms;
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
-use core::fmt;
+use core::{fmt, num::NonZeroU64};
+
+#[derive(Debug, Clone, Copy)]
+enum BoundedLevel10 {
+    Still,
+    Animation(NonZeroU64),
+}
 
 /// Streaming delivery policy for incremental decoding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -243,6 +249,7 @@ pub struct JxlDecoderLimits {
     /// Level 10, the specification's maximum. Set Level 10 to decode files
     /// that need it.
     pub(crate) max_codestream_level: JxlCodestreamLevel,
+    bounded_level10: Option<BoundedLevel10>,
 }
 
 impl Default for JxlDecoderLimits {
@@ -266,6 +273,7 @@ impl Default for JxlDecoderLimits {
             max_memory_bytes: Some(max_memory),
             max_frame_headers: None,
             max_codestream_level: JxlCodestreamLevel::Level5,
+            bounded_level10: None,
         }
     }
 }
@@ -285,6 +293,7 @@ impl JxlDecoderLimits {
             max_memory_bytes: None,
             max_frame_headers: None,
             max_codestream_level: JxlCodestreamLevel::Level10,
+            bounded_level10: None,
         }
     }
 
@@ -304,6 +313,7 @@ impl JxlDecoderLimits {
             max_memory_bytes: Some(1 << 30),  // 1 GB total memory
             max_frame_headers: None,
             max_codestream_level: JxlCodestreamLevel::Level5,
+            bounded_level10: None,
         }
     }
 
@@ -375,7 +385,31 @@ impl JxlDecoderLimits {
     /// [`max_codestream_level`](Self::max_codestream_level)).
     #[must_use]
     pub fn with_max_codestream_level(mut self, level: JxlCodestreamLevel) -> Self {
+        self.set_max_codestream_level(level);
+        self
+    }
+
+    /// Select the level for still images. Animations use Level 5.
+    ///
+    /// Level 10 stills retain Level 5 canvas and preview dimensions, pixel
+    /// counts, extra-channel counts and ICC size. Tighter limits still apply.
+    #[must_use]
+    pub fn with_still_codestream_level(mut self, level: JxlCodestreamLevel) -> Self {
         self.max_codestream_level = level;
+        self.bounded_level10 = Some(BoundedLevel10::Still);
+        self
+    }
+
+    /// Allow Level 10 animations with a finite frame-header work budget.
+    ///
+    /// Canvas, preview, pixel, extra-channel and ICC bounds match
+    /// [`Self::with_still_codestream_level`]. Stills use Level 5. The tighter
+    /// of this work budget and [`Self::max_frame_headers`] applies to every
+    /// stream opened with these limits, including seek and rewind replays.
+    #[must_use]
+    pub fn with_level10_animation(mut self, max_frame_headers: NonZeroU64) -> Self {
+        self.max_codestream_level = JxlCodestreamLevel::Level10;
+        self.bounded_level10 = Some(BoundedLevel10::Animation(max_frame_headers));
         self
     }
 
@@ -479,15 +513,52 @@ impl JxlDecoderLimits {
         self
     }
 
-    /// Highest JPEG XL conformance level accepted.
+    /// Highest configured JPEG XL conformance level.
+    ///
+    /// A still- or animation-specific policy may resolve to Level 5.
     pub fn max_codestream_level(&self) -> JxlCodestreamLevel {
         self.max_codestream_level
     }
 
-    /// Set the highest JPEG XL conformance level accepted.
+    /// Set the highest JPEG XL conformance level for all streams.
     pub fn set_max_codestream_level(&mut self, level: JxlCodestreamLevel) -> &mut Self {
         self.max_codestream_level = level;
+        self.bounded_level10 = None;
         self
+    }
+
+    pub(crate) fn for_stream(&self, animated: bool) -> Self {
+        let mut limits = self.clone();
+        let Some(mode) = self.bounded_level10 else {
+            return limits;
+        };
+        let level5 = JxlCodestreamLevel::Level5;
+        let allow_level10 = match mode {
+            BoundedLevel10::Still => !animated,
+            BoundedLevel10::Animation(headers) => {
+                let headers = headers.get();
+                limits.max_frame_headers =
+                    Some(self.max_frame_headers.unwrap_or(headers).min(headers));
+                animated
+            }
+        };
+        if !allow_level10 {
+            limits.max_codestream_level = level5;
+        }
+        if limits.has_bounded_level10() {
+            let pixels = level5.max_area() as usize;
+            let channels = level5.max_extra_channels();
+            let icc = level5.max_icc_output_size();
+            limits.max_pixels = Some(self.max_pixels.unwrap_or(pixels).min(pixels));
+            limits.max_extra_channels =
+                Some(self.max_extra_channels.unwrap_or(channels).min(channels));
+            limits.max_icc_size = Some(self.max_icc_size.unwrap_or(icc).min(icc));
+        }
+        limits
+    }
+
+    pub(crate) fn has_bounded_level10(&self) -> bool {
+        self.bounded_level10.is_some() && self.max_codestream_level == JxlCodestreamLevel::Level10
     }
 }
 
