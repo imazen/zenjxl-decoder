@@ -29,6 +29,7 @@ type StepResult = Result<Progress, StepError<At<CodecError>>>;
 ///
 /// Final rows become available after the first composited frame is complete.
 /// A final container frame also drains trailing metadata before delivering rows.
+/// Sinks that accept provisional rows can receive previews in a stable integer format.
 pub struct JxlIncrementalDecoder {
     job: JxlDecodeJob,
     state: State,
@@ -40,6 +41,7 @@ pub struct JxlIncrementalDecoder {
     request: Option<InputRequest>,
     has_cms: bool,
     details_taken: bool,
+    preview_pass: u16,
 }
 
 struct FrameStorage {
@@ -49,6 +51,7 @@ struct FrameStorage {
 
 enum State {
     Header(JxlDecoder<Initialized>),
+    Color(JxlDecoder<WithImageInfo>),
     Frame(JxlDecoder<WithImageInfo>),
     Pixels(JxlDecoder<WithFrameInfo>, FrameStorage),
     Trailing(JxlDecoder<WithImageInfo>, FrameStorage),
@@ -72,6 +75,7 @@ impl JxlDecodeJob {
             length: None,
             request: None,
             details_taken: false,
+            preview_pass: 0,
         }
     }
 }
@@ -136,7 +140,7 @@ impl JxlIncrementalDecoder {
         self.length = input.total_len.or(self.length);
         self.job
             .limits
-            .check_input_size(self.length.unwrap_or(input.end()))
+            .check_input_size(self.length.unwrap_or(0).max(input.end()))
             .map_err(limit_error)
             .map_err(StepError::Codec)?;
         let mut chunk = Chunk {
@@ -175,7 +179,7 @@ impl JxlIncrementalDecoder {
                             .with_orientation_applied(applied),
                         );
                         self.header = Some(header);
-                        self.state = State::Frame(decoder);
+                        self.state = State::Color(decoder);
                         break Event::Metadata(MetadataUpdate::HeaderReady);
                     }
                     ProcessingResult::NeedsMoreInput {
@@ -187,6 +191,10 @@ impl JxlIncrementalDecoder {
                         break Event::Need;
                     }
                 },
+                State::Color(decoder) => {
+                    self.state = State::Frame(decoder);
+                    break Event::Metadata(MetadataUpdate::ColorReady);
+                }
                 State::Frame(decoder) => {
                     let header = self.header.as_ref().unwrap();
                     let (width, height) = header.native_size;
@@ -228,14 +236,7 @@ impl JxlIncrementalDecoder {
                     }
                 }
                 State::Pixels(frame, mut storage) => {
-                    let stride = storage.pixels.row_bytes();
-                    let height = storage.pixels.height() as usize;
-                    let data = storage
-                        .pixels
-                        .try_cow_contiguous_transmute_mut::<u8>()
-                        .map_err(buffer_error)
-                        .map_err(StepError::Codec)?;
-                    let output = JxlOutputBuffer::new(data, height, stride);
+                    let output = storage.output()?;
                     match frame
                         .process_with_pulse(&mut chunk, &mut [output], pulse)
                         .map_err(step_error)?
@@ -249,12 +250,34 @@ impl JxlIncrementalDecoder {
                             break self.deliver(result, storage, sink, &output_pulse)?;
                         }
                         ProcessingResult::NeedsMoreInput {
-                            fallback,
+                            fallback: mut frame,
                             size_hint,
                         } => {
-                            self.state = State::Pixels(fallback, storage);
                             self.need(&chunk, offered, size_hint)?;
-                            break Event::Need;
+                            let header = self.header.as_ref().unwrap();
+                            let can_preview = offered > chunk.bytes.len()
+                                && sink.accepts_provisional()
+                                && header.extra_orientation.is_identity()
+                                && matches!(
+                                    header.format.layout().sample(),
+                                    zenpixels::SampleType::U8 | zenpixels::SampleType::U16
+                                );
+                            let event = if can_preview
+                                && frame
+                                    .flush_pixels_with_pulse(&mut [storage.output()?], pulse)
+                                    .map_err(step_error)?
+                            {
+                                if self.preview_pass == 0 {
+                                    begin(sink, &storage.pixels)?;
+                                }
+                                let meta = BatchMeta::new(0, false).with_pass(self.preview_pass);
+                                self.preview_pass = self.preview_pass.saturating_add(1);
+                                push(sink, meta, &storage.pixels)?
+                            } else {
+                                Event::Need
+                            };
+                            self.state = State::Pixels(frame, storage);
+                            break event;
                         }
                     }
                 }
@@ -299,7 +322,9 @@ impl JxlIncrementalDecoder {
             return Err(step_error(at!(Error::OutOfBounds(hint))));
         }
         let offset = self.next_offset + (offered - chunk.bytes.len()) as u64;
-        let min_len = chunk.bytes.len().saturating_add(hint.max(1));
+        // The native hint can include the entire remaining frame. Admit the next
+        // arriving bytes and retain any tail that the parser could not consume.
+        let min_len = chunk.bytes.len().saturating_add(1);
         self.request = Some(InputRequest::at_least(offset, min_len));
         Ok(())
     }
@@ -321,18 +346,45 @@ impl JxlIncrementalDecoder {
             Some(pulse),
         )
         .map_err(StepError::Codec)?;
-        sink.begin(pixels.width(), pixels.height(), pixels.format().clone())
-            .map_err(StepError::Sink)?;
-        let meta = BatchMeta::final_rows(0);
-        sink.push_rows(meta, pixels.as_view())
-            .map_err(StepError::Sink)?;
+        if self.preview_pass == 0 {
+            begin(sink, &pixels)?;
+        }
+        let event = push(sink, BatchMeta::final_rows(0), &pixels)?;
         pulse.check().map_err(StepError::Cancelled)?;
         self.state = State::Finish;
-        Ok(Event::Rows {
-            meta,
-            rows: pixels.height(),
-        })
+        Ok(event)
     }
+}
+
+impl FrameStorage {
+    fn output(&mut self) -> Result<JxlOutputBuffer<'_>, StepError<At<CodecError>>> {
+        let stride = self.pixels.row_bytes();
+        let height = self.pixels.height() as usize;
+        let bytes = self
+            .pixels
+            .try_cow_contiguous_transmute_mut::<u8>()
+            .map_err(buffer_error)
+            .map_err(StepError::Codec)?;
+        Ok(JxlOutputBuffer::new(bytes, height, stride))
+    }
+}
+
+fn begin(sink: &mut dyn DecodeRowSink, pixels: &PixelBuf) -> Result<(), StepError<At<CodecError>>> {
+    sink.begin(pixels.width(), pixels.height(), pixels.format().clone())
+        .map_err(StepError::Sink)
+}
+
+fn push(
+    sink: &mut dyn DecodeRowSink,
+    meta: BatchMeta,
+    pixels: &PixelBuf,
+) -> Result<Event, StepError<At<CodecError>>> {
+    sink.push_rows(meta, pixels.as_view())
+        .map_err(StepError::Sink)?;
+    Ok(Event::Rows {
+        meta,
+        rows: pixels.height(),
+    })
 }
 
 fn step_error(error: At<Error>) -> StepError<At<CodecError>> {
