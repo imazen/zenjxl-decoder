@@ -296,6 +296,16 @@ impl JxlDecoder<Initialized> {
         Self::wrap_inner(Box::new(JxlDecoderInner::new(options)))
     }
 
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn with_memory_tracker(
+        options: JxlDecoderOptions,
+        tracker: crate::util::MemoryTracker,
+    ) -> Self {
+        Self::wrap_inner(Box::new(JxlDecoderInner::with_memory_tracker(
+            options, tracker,
+        )))
+    }
+
     pub fn process(
         mut self,
         input: &mut impl JxlBitstreamInput,

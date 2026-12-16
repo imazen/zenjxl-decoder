@@ -86,7 +86,8 @@ cms = ["std", "dep:lcms"]
 brob = ["std", "dep:brotli"]
 jpeg = ["brob"]
 metadata-rewrite = ["dep:zencodec", "dep:zenmeta", "zenmeta/rewrite", "zenmeta/gainmap"]
-zencodec = ["dep:zencodec", "dep:zenpixels", "dep:zenpixels-convert"]
+zencodec = ["dep:zencodec", "dep:zenpixels", "dep:zenpixels-convert", "dep:zenmeta", "zenmeta/gainmap"]
+reconstruct-hdr = ["zencodec", "zenpixels-convert/gainmap"]
 # Dev-only: re-exports the pub(crate) transform kernels so benches/kernel_tiers.rs
 # can instantiate them against each SIMD descriptor. Never enable in a published
 # build — it is not public API.

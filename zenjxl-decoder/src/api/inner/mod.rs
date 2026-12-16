@@ -43,6 +43,13 @@ impl JxlDecoderInner {
     /// Creates a new decoder with the given options and, optionally, CMS.
     pub fn new(options: JxlDecoderOptions) -> Self {
         let tracker = crate::util::MemoryTracker::from_limit(options.limits.max_memory_bytes);
+        Self::with_memory_tracker(options, tracker)
+    }
+
+    pub(crate) fn with_memory_tracker(
+        options: JxlDecoderOptions,
+        tracker: crate::util::MemoryTracker,
+    ) -> Self {
         JxlDecoderInner {
             options,
             box_parser: BoxParser::new(),

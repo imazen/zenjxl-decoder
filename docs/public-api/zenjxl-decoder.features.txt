@@ -1,5 +1,5 @@
 # zenjxl-decoder public API — additions from non-default features
-# features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,sse42,std,threads,tracing,wasm128,zencodec
+# features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,reconstruct-hdr,sse42,std,threads,tracing,wasm128,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -14,7 +14,7 @@
 #   free functions                              6
 #   inherent methods                           11
 #   enum variants                               2
-#   trait roster entries (type × trait)        11
+#   trait roster entries (type × trait)        12
 #   auto-trait-complete types                   1
 #   auto-trait exceptions                       5
 #
@@ -57,7 +57,7 @@ pub fn reconstruct_jpeg_with(&[u8], api::JxlDecoderOptions) -> Result<core::opti
 api::Lcms: Clone, Debug, Default, api::JxlCms
 codec::JxlAnimationFrameDecoder: zencodec::traits::decoder::AnimationFrameDecoder
 codec::JxlDecode<'_>: zencodec::traits::decoder::Decode
-codec::JxlDecodeJob: zencodec::traits::decoding::DecodeJob<'a>
+codec::JxlDecodeJob: Clone, zencodec::traits::decoding::DecodeJob<'a>
 codec::JxlDecoderConfig: Clone, Default, zencodec::traits::decoding::DecoderConfig
 codec::JxlIncrementalDecoder: zencodec::traits::incremental::IncrementalDecode
 

@@ -6,6 +6,7 @@
 //! Native `zencodec` request and execution adapters.
 
 mod animation;
+mod hdr;
 mod incremental;
 mod pixels;
 
@@ -14,6 +15,7 @@ pub use incremental::JxlIncrementalDecoder;
 
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
 use core::num::NonZeroU64;
+use enough::Stop;
 use whereat::{At, at};
 use zencodec::{
     CodecError, ErrorCategory, ImageFormat, ImageInfo, OrientationHint, ResourceLimits,
@@ -24,6 +26,7 @@ use zencodec::{
     },
     errors::{ImageError, InternalKind, RequestError, ResourceError, UnsupportedImageKind},
     estimate::{ComputeEnvironment, ImageCharacteristics, ResourceEstimate, ThreadingInformation},
+    gainmap::{GainMapPresence, GainMapRender},
     resources::{LimitExceeded, LimitKind},
 };
 use zenpixels::{BufferError, Orientation, PixelBuf, PixelFormat, SampleType};
@@ -137,6 +140,8 @@ impl DecoderConfig for JxlDecoderConfig {
             .with_stop(true)
             .with_incremental(true)
             .with_animation(true)
+            .with_gain_map(true)
+            .with_reconstructs_hdr(cfg!(feature = "reconstruct-hdr"))
             .with_enforces_max_pixels(true)
             .with_enforces_max_memory(true);
         &CAPS
@@ -165,11 +170,14 @@ impl DecoderConfig for JxlDecoderConfig {
             policy: DecodePolicy::none(),
             orientation: OrientationHint::Preserve,
             start_frame: 0,
+            gain_map_render: GainMapRender::BaseOnly,
+            extract_gain_map: false,
         }
     }
 }
 
 /// Decode options that apply to a single JPEG XL job.
+#[derive(Clone)]
 pub struct JxlDecodeJob {
     config: JxlDecoderConfig,
     limits: ResourceLimits,
@@ -177,9 +185,16 @@ pub struct JxlDecodeJob {
     policy: DecodePolicy,
     orientation: OrientationHint,
     start_frame: u32,
+    gain_map_render: GainMapRender,
+    extract_gain_map: bool,
 }
 
 impl JxlDecodeJob {
+    fn reconstructs_hdr(&self) -> bool {
+        cfg!(feature = "reconstruct-hdr")
+            && matches!(self.gain_map_render, GainMapRender::ReconstructHdr { .. })
+    }
+
     fn options(&self, probe: bool, animation: bool) -> JxlDecoderOptions {
         let defaults = JxlDecoderLimits::default();
         let mut limits = if animation {
@@ -209,10 +224,11 @@ impl JxlDecodeJob {
                 limits.max_memory_bytes().unwrap_or(memory).min(memory),
             ));
         }
-        let native_orientation = matches!(
-            self.orientation,
-            OrientationHint::Correct | OrientationHint::CorrectAndTransform(_)
-        );
+        let native_orientation = (!self.reconstructs_hdr() || animation)
+            && matches!(
+                self.orientation,
+                OrientationHint::Correct | OrientationHint::CorrectAndTransform(_)
+            );
         let mut options = JxlDecoderOptions::default()
             .with_adjust_orientation(native_orientation)
             .with_reject_progressive(self.policy.allow_progressive == Some(false))
@@ -258,9 +274,14 @@ impl JxlDecodeJob {
         let format = pixels::select_format(decoder, preferred, has_cms).map_err(native_error)?;
         let mut info = self.image_info(decoder);
         let native_size = (info.width, info.height);
-        let extra_orientation = match self.orientation {
-            OrientationHint::ExactTransform(o) | OrientationHint::CorrectAndTransform(o) => o,
-            _ => Orientation::Identity,
+        let stored = decoder.basic_info().orientation == decoder.basic_info().intrinsic_orientation;
+        let extra_orientation = if stored && self.reconstructs_hdr() {
+            applied_orientation(self.orientation, decoder.basic_info())
+        } else {
+            match self.orientation {
+                OrientationHint::ExactTransform(o) | OrientationHint::CorrectAndTransform(o) => o,
+                _ => Orientation::Identity,
+            }
         };
         if self.orientation.bakes() {
             (info.width, info.height) =
@@ -325,6 +346,51 @@ impl JxlDecodeJob {
         {
             info.embedded_metadata.xmp = Some(Arc::from(xmp));
         }
+        if let Some(description) = decoder.hcdr().and_then(hdr::parse_description) {
+            info.source_color.content_light_level = description.content_light_level;
+            info.source_color.mastering_display = description.mastering;
+        }
+    }
+
+    fn read_raw_metadata(&self, data: &[u8], info: &mut ImageInfo) -> CodecResult<()> {
+        let mut stream = false;
+        for item in crate::api::JxlBoxes::new(data).map_err(native_error)? {
+            self.pulse
+                .check()
+                .map_err(|reason| at!(CodecError::new(CODEC, reason.into())))?;
+            let Ok(item) = item else {
+                break;
+            };
+            let body = item.payload();
+            match &item.kind() {
+                b"jxlc" | b"jxlp" => stream = true,
+                b"Exif" if stream && body.len() <= 16 << 20 && self.policy.resolve_exif(true) => {
+                    if let Some((offset, bytes)) = body.split_first_chunk::<4>()
+                        && let Some(tiff) = bytes.get(u32::from_be_bytes(*offset) as usize..)
+                    {
+                        info.embedded_metadata.exif = Some(Arc::from(tiff));
+                    }
+                }
+                b"xml " if stream && body.len() <= 16 << 20 && self.policy.resolve_xmp(true) => {
+                    info.embedded_metadata.xmp = Some(Arc::from(body));
+                }
+                b"hCdR" => {
+                    if let Some(description) = hdr::parse_description(body) {
+                        info.source_color.content_light_level = description.content_light_level;
+                        info.source_color.mastering_display = description.mastering;
+                    }
+                }
+                b"jhgm" => {
+                    if let Ok(parts) = crate::container::gain_map::GainMapParts::parse(body)
+                        && let Ok(gain) = hdr::describe_gain_map(parts.metadata, parts.codestream)
+                    {
+                        info.gain_map = GainMapPresence::Available(Box::new(gain));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -360,6 +426,21 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
         self
     }
 
+    fn with_extract_gain_map(mut self, extract: bool) -> Self {
+        self.extract_gain_map = extract;
+        self.gain_map_render = if extract {
+            GainMapRender::Components
+        } else {
+            GainMapRender::BaseOnly
+        };
+        self
+    }
+
+    fn with_gain_map_render(mut self, render: GainMapRender) -> Self {
+        self.gain_map_render = render;
+        self
+    }
+
     fn try_set_policy(&mut self, policy: DecodePolicy) -> Result<(), UnsupportedOperation> {
         let mut admitted = DecodePolicy::none();
         admitted.allow_icc = policy.allow_icc;
@@ -376,7 +457,9 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
     }
 
     fn probe(&self, data: &[u8]) -> CodecResult<ImageInfo> {
-        Ok(self.prepare(data, &[], true)?.header.info)
+        let mut prepared = self.prepare(data, &[], true)?;
+        self.read_raw_metadata(data, &mut prepared.header.info)?;
+        Ok(prepared.header.info)
     }
 
     fn output_info(&self, data: &[u8]) -> CodecResult<OutputInfo> {
@@ -451,6 +534,9 @@ impl Decode for JxlDecode<'_> {
     type Error = At<CodecError>;
 
     fn prepare_output(&mut self) -> CodecResult<Option<PixelFormat>> {
+        if self.job.reconstructs_hdr() {
+            return Ok(None);
+        }
         let prepared = match &self.prepared {
             Some(prepared) => prepared,
             None => self
@@ -477,6 +563,7 @@ impl Decode for JxlDecode<'_> {
                 },
         } = p;
         let bytes = output_bytes(width, height, &format)?;
+        let tracker = decoder.memory_tracker();
         let reservation = decoder.reserve_output_bytes(bytes).map_err(native_error)?;
         let extra_reservation = (!extra_orientation.is_identity())
             .then(|| decoder.reserve_output_bytes(bytes).map_err(native_error))
@@ -484,31 +571,56 @@ impl Decode for JxlDecode<'_> {
         let mut input = &self.data[offset..];
         let frame = complete(decoder.process(&mut input))?;
         let mut pixels = PixelBuf::new(width, height, format).map_err(buffer_error)?;
-        let decoder = render(frame, &mut input, &mut pixels)?;
-        let mut hdr_present = decoder.hcdr().is_some();
-        if !decoder.has_more_frames() && decoder.is_container() {
+        let mut decoder = render(frame, &mut input, &mut pixels)?;
+        let bundle = if !decoder.has_more_frames() && decoder.is_container() {
             match decoder.process(&mut input).map_err(native_error)? {
-                ProcessingResult::Complete { result } => {
+                ProcessingResult::Complete { mut result } => {
                     self.job.add_metadata(&result, &mut info);
-                    hdr_present = result.hcdr().is_some();
+                    result.take_gain_map()
                 }
-                ProcessingResult::NeedsMoreInput { fallback, .. } => {
+                ProcessingResult::NeedsMoreInput { mut fallback, .. } => {
                     self.job.add_metadata(&fallback, &mut info);
-                    hdr_present = fallback.hcdr().is_some();
+                    fallback.take_gain_map()
                 }
             }
         } else {
             self.job.add_metadata(&decoder, &mut info);
-        }
+            if decoder.has_more_frames() {
+                self.job.read_raw_metadata(&self.data, &mut info)?;
+            }
+            decoder.take_gain_map()
+        };
+        let (pixels, details, hdr_reservation) = hdr::finish_gain_map(
+            &self.job,
+            pixels,
+            info,
+            bundle,
+            tracker.clone(),
+            &self.preferred,
+        )?;
+        let hdr_bytes = hdr_reservation
+            .as_ref()
+            .filter(|_| !extra_orientation.is_identity())
+            .map(|_| output_bytes(pixels.width(), pixels.height(), pixels.format()))
+            .transpose()?;
+        let hdr_orientation = hdr_bytes
+            .map(|bytes| crate::api::JxlOutputReservation::new(tracker, bytes))
+            .transpose()
+            .map_err(native_error)?;
         let pixels = finish_pixels(
             pixels,
-            &info,
+            &details.info,
             extra_orientation,
-            hdr_present,
+            Some(hdr::description(&details.info)),
             Some(&self.job.pulse),
         )?;
-        drop((reservation, extra_reservation));
-        Ok(DecodeOutput::new(pixels, info))
+        drop((
+            reservation,
+            extra_reservation,
+            hdr_reservation,
+            hdr_orientation,
+        ));
+        Ok(DecodeOutput::from_parts(pixels, details))
     }
 }
 
@@ -516,11 +628,13 @@ fn finish_pixels(
     mut pixels: PixelBuf,
     info: &ImageInfo,
     extra_orientation: Orientation,
-    hdr_present: bool,
+    description: Option<zenpixels::HdrMetadata>,
     pulse: Option<&dyn crate::api::Pulse>,
 ) -> CodecResult<PixelBuf> {
     if pixels.format().layout().sample() == SampleType::F32
-        && !hdr_present
+        && !description
+            .as_ref()
+            .is_some_and(|hdr| hdr.mastering.is_some() || hdr.content_light_level.is_some())
         && info.source_color.cicp.is_some_and(|c| {
             c.color_primaries == 1 && matches!(c.transfer_characteristics, 1 | 8 | 13)
         })
@@ -552,6 +666,9 @@ fn finish_pixels(
         })?;
     }
     pixels.set_orientation(info.orientation);
+    if let Some(description) = description {
+        pixels.set_hdr(description);
+    }
     Ok(pixels)
 }
 
