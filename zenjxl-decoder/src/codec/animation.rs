@@ -159,7 +159,7 @@ impl JxlAnimationFrameDecoder {
             .scanned_frames()
             .last()
             .map_or(0, |info| info.duration_ticks);
-        let duration = self.advance_clock(ticks)?;
+        let (duration, total_ticks) = self.advance_clock(ticks)?;
 
         let mut pixels =
             PixelBuf::new(width, height, self.header.format.clone()).map_err(buffer_error)?;
@@ -192,6 +192,7 @@ impl JxlAnimationFrameDecoder {
         self.offset = self.data.len() - input.len();
         let frame_index = self.frame_index;
         self.frame_index = count;
+        self.total_ticks = total_ticks;
         Ok(Some(OwnedAnimationFrame::with_duration(
             pixels,
             duration,
@@ -199,9 +200,9 @@ impl JxlAnimationFrameDecoder {
         )))
     }
 
-    fn advance_clock(&mut self, ticks: u32) -> CodecResult<FrameDuration> {
+    fn advance_clock(&self, ticks: u32) -> CodecResult<(FrameDuration, u64)> {
         let Some(base) = self.clock else {
-            return Ok(FrameDuration::from_millis(0));
+            return Ok((FrameDuration::from_millis(0), 0));
         };
         let total = self
             .total_ticks
@@ -213,14 +214,15 @@ impl JxlAnimationFrameDecoder {
             .limits
             .check_animation_ms(u64::try_from(milliseconds).unwrap_or(u64::MAX))
             .map_err(limit_error)?;
-        self.total_ticks = total;
-        ticks_to_duration(u64::from(ticks), base).map_err(|error| {
-            at!(CodecError::from_parts(
-                CODEC,
-                ImageError::Malformed.into(),
-                Box::new(error)
-            ))
-        })
+        ticks_to_duration(u64::from(ticks), base)
+            .map_err(|error| {
+                at!(CodecError::from_parts(
+                    CODEC,
+                    ImageError::Malformed.into(),
+                    Box::new(error)
+                ))
+            })
+            .map(|duration| (duration, total))
     }
 }
 
