@@ -12,7 +12,7 @@ use zencodec::inventory::{
     Disposition, Inventory, InventoryError, MetadataKind, Part, PartKind, PartTag,
 };
 
-use crate::api::{CODESTREAM_SIGNATURE, JxlBox, JxlBoxes, scan_frames};
+use crate::api::{BoxAudit, CODESTREAM_SIGNATURE, JxlBoxes, JxlDecoderInner, NoPulse};
 
 use super::{
     CODEC, CodecError, CodecResult, Error, ImageFormat, InternalKind, JxlDecodeJob, LimitKind,
@@ -28,20 +28,25 @@ pub(super) fn inventory(job: &JxlDecodeJob, data: &[u8]) -> CodecResult<Inventor
         ((bytes / (2 * size_of::<Part>() as u64)).min(1 << 20)) as u32
     });
     let mut inventory = Inventory::new(ImageFormat::Jxl, data.len() as u64).with_max_parts(limit);
-    let scan = match scan_frames(data, job.options(true, false)) {
-        Ok(decoder) => decoder.codestream_length(),
-        Err(error) => match error.error() {
+    let mut input = data;
+    let mut decoder = JxlDecoderInner::new(job.options(true, false).with_scan_frames_only(true));
+    // The same native phases read header and frame lengths, then drain metadata.
+    if let Err(error) = decoder.scan_trailer(&mut input, &NoPulse)
+        && matches!(
+            error.error(),
             Error::Cancelled
-            | Error::Stopped { .. }
-            | Error::OutOfMemory(_)
-            | Error::ImageOutOfMemory(..)
-            | Error::LimitExceeded {
-                resource: "memory_bytes" | "frame_headers",
-                ..
-            } => return Err(native_error(error)),
-            _ => None,
-        },
-    };
+                | Error::Stopped { .. }
+                | Error::OutOfMemory(_)
+                | Error::ImageOutOfMemory(..)
+                | Error::LimitExceeded {
+                    resource: "memory_bytes" | "frame_headers",
+                    ..
+                }
+        )
+    {
+        return Err(native_error(error));
+    }
+    let scan = decoder.codestream_length();
     if data.starts_with(&CODESTREAM_SIGNATURE) {
         let total = data.len() as u64;
         let used = scan.unwrap_or(total).clamp(2, total);
@@ -71,7 +76,15 @@ pub(super) fn inventory(job: &JxlDecodeJob, data: &[u8]) -> CodecResult<Inventor
             Disposition::Trailing,
         )?;
     } else if let Ok(boxes) = JxlBoxes::new(data) {
-        scan_boxes(job, &mut inventory, boxes, scan, limit, data.len() as u64)?;
+        scan_boxes(
+            job,
+            &mut inventory,
+            boxes,
+            scan,
+            decoder.box_audit(),
+            limit,
+            data.len() as u64,
+        )?;
     } else {
         push(
             &mut inventory,
@@ -90,11 +103,11 @@ fn scan_boxes(
     inventory: &mut Inventory,
     boxes: JxlBoxes<'_>,
     stream_size: Option<u64>,
+    audit: BoxAudit,
     limit: u32,
     file_size: u64,
 ) -> CodecResult<()> {
     let mut segments = Vec::new();
-    let mut winners = [None; 2];
     let mut valid_end = 0;
     for item in boxes.clone() {
         poll(job)?;
@@ -119,9 +132,6 @@ fn scan_boxes(
                 .map_err(|_| inventory_error(InventoryError::Allocation))?;
             segments.push((index, item.range().start, bytes as u64));
         }
-        if let Some(kind) = packet(item) {
-            winners[kind] = Some(item.range().start);
-        }
     }
     segments.sort_unstable_by_key(|&(index, position, _)| (index, position));
     let mut remaining = stream_size.unwrap_or(0);
@@ -139,6 +149,22 @@ fn scan_boxes(
         };
         let range = item.range();
         let kind = item.kind();
+        let physical = range.start as u64..range.end as u64;
+        if let Some(rejected) = audit.rejected.filter(|&offset| offset <= physical.start) {
+            let disposition = if rejected == physical.start {
+                Disposition::Malformed
+            } else {
+                Disposition::Skipped
+            };
+            push(
+                inventory,
+                PartKind::Box,
+                PartTag::FourCc(kind),
+                physical,
+                disposition,
+            )?;
+            continue;
+        }
         if let Ok(pos) = segments.binary_search_by_key(&range.start, |&(_, position, _)| position) {
             let (_, _, used) = segments[pos];
             let prefix = if &kind == b"jxlp" { 4 } else { 0 };
@@ -149,7 +175,11 @@ fn scan_boxes(
                     PartKind::Box,
                     PartTag::FourCc(kind),
                     range.start as u64..range.end as u64,
-                    Disposition::Malformed,
+                    if audit.rejected.is_some() {
+                        Disposition::Skipped
+                    } else {
+                        Disposition::Malformed
+                    },
                 )?;
             } else {
                 let body = payload as u64..range.end as u64;
@@ -187,39 +217,56 @@ fn scan_boxes(
                 }
             }
         } else {
-            let disposition = match &kind {
+            let tag = match &kind {
+                b"brob" => item.payload().first_chunk::<4>().copied().unwrap_or(kind),
+                _ => kind,
+            };
+            let position = Some(physical.start);
+            let metadata = stream_size.is_some() || audit.rejected.is_none();
+            let disposition = match &tag {
                 b"JXL " | b"ftyp" | b"jxll" | b"jxli" => Disposition::Structure,
                 b"jxlp" => Disposition::Malformed,
-                b"hCdR" if super::hdr::parse_description(item.payload()).is_some() => {
+                b"hCdR" if metadata && audit.hdr == position => {
                     Disposition::Metadata(MetadataKind::HdrStatic)
                 }
-                b"jhgm" if super::GainMapRender::BaseOnly != job.gain_map_render => {
+                b"jhgm"
+                    if metadata
+                        && audit.gain == position
+                        && (job.extract_gain_map
+                            || job.gain_map_render != super::GainMapRender::BaseOnly) =>
+                {
                     Disposition::Metadata(MetadataKind::GainMap)
                 }
-                b"jhgm" | b"jbrd" => Disposition::Skipped,
+                b"Exif" if metadata && audit.exif == position && job.policy.resolve_exif(true) => {
+                    Disposition::Metadata(MetadataKind::Exif)
+                }
+                b"xml " if metadata && audit.xmp == position && job.policy.resolve_xmp(true) => {
+                    Disposition::Metadata(MetadataKind::Xmp)
+                }
+                b"Exif" | b"xml " if kind != *b"brob" || cfg!(feature = "brob") => {
+                    if metadata {
+                        Disposition::Dropped
+                    } else {
+                        Disposition::Skipped
+                    }
+                }
+                b"hCdR" | b"jhgm" | b"jbrd" | b"brob" => Disposition::Skipped,
                 b"free" | b"skip" => Disposition::Padding,
-                b"Exif" | b"xml " | b"brob" => match packet(item) {
-                    Some(0) if winners[0] == Some(range.start) && job.policy.resolve_exif(true) => {
-                        Disposition::Metadata(MetadataKind::Exif)
-                    }
-                    Some(1) if winners[1] == Some(range.start) && job.policy.resolve_xmp(true) => {
-                        Disposition::Metadata(MetadataKind::Xmp)
-                    }
-                    Some(_) => Disposition::Dropped,
-                    None => Disposition::Skipped,
-                },
+                _ if kind == *b"brob" => Disposition::Skipped,
                 _ => Disposition::Unknown,
             };
             push(
                 inventory,
                 PartKind::Box,
-                PartTag::FourCc(kind),
-                range.start as u64..range.end as u64,
+                PartTag::FourCc(tag),
+                physical,
                 disposition,
             )?;
         }
     }
-    let disposition = if stream_size.is_some() {
+    let disposition = if audit.rejected.is_some_and(|rejected| rejected < valid_end) {
+        Disposition::Skipped
+    } else if stream_size.is_some() {
         Disposition::Trailing
     } else {
         Disposition::Malformed
@@ -231,23 +278,6 @@ fn scan_boxes(
         valid_end..file_size,
         disposition,
     )
-}
-
-fn packet(item: JxlBox<'_>) -> Option<usize> {
-    let payload = item.payload();
-    if payload.len() > 16 << 20 {
-        return None;
-    }
-    match &item.kind() {
-        b"Exif" if payload.len() >= 4 => Some(0),
-        b"xml " => Some(1),
-        b"brob" if cfg!(feature = "brob") => match payload.get(..4) {
-            Some(b"Exif") => Some(0),
-            Some(b"xml ") => Some(1),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 fn poll(job: &JxlDecodeJob) -> CodecResult<()> {
