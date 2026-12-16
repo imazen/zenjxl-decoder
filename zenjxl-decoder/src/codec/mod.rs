@@ -8,6 +8,8 @@
 mod animation;
 mod hdr;
 mod incremental;
+#[cfg(feature = "inventory")]
+mod inventory;
 mod pixels;
 
 pub use animation::JxlAnimationFrameDecoder;
@@ -142,6 +144,7 @@ impl DecoderConfig for JxlDecoderConfig {
             .with_animation(true)
             .with_gain_map(true)
             .with_reconstructs_hdr(cfg!(feature = "reconstruct-hdr"))
+            .with_inventory(cfg!(feature = "inventory"))
             .with_enforces_max_pixels(true)
             .with_enforces_max_memory(true);
         &CAPS
@@ -460,6 +463,11 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
         let mut prepared = self.prepare(data, &[], true)?;
         self.read_raw_metadata(data, &mut prepared.header.info)?;
         Ok(prepared.header.info)
+    }
+
+    #[cfg(feature = "inventory")]
+    fn inventory(&self, data: &[u8]) -> CodecResult<zencodec::inventory::Inventory> {
+        inventory::inventory(self, data)
     }
 
     fn output_info(&self, data: &[u8]) -> CodecResult<OutputInfo> {
