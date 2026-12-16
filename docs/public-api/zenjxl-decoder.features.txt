@@ -1,5 +1,5 @@
 # zenjxl-decoder public API — additions from non-default features
-# features: all-simd,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,std,threads,tracing,wasm128
+# features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,sse42,std,threads,tracing,wasm128
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -9,18 +9,20 @@
 
 ## summary
 #
+#   pub modules                                 1
 #   pub types (struct/enum/trait/alias)         1
-#   free functions                              5
+#   free functions                              6
 #   inherent methods                            5
 #   enum variants                               2
 #   trait roster entries (type × trait)         4
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
-#   (root)                            3
+#   (root)                            4
 #   api                              10
+#   metadata                          1
 
-## items (11 lines)
+## items (13 lines)
 
 pub fn api::low_level::JxlDecoderInner::jpeg_reconstruction_error(&self) -> core::option::Option<&Error>
 pub fn api::low_level::JxlDecoderInner::take_jpeg_reconstruction(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
@@ -30,6 +32,8 @@ pub api::Error::InvalidJbrd(alloc::string::String)
 pub fn api::JxlDecoder<S>::take_jpeg_reconstruction(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
 pub struct api::Lcms
 pub fn api::Lcms::new() -> Self
+pub mod metadata
+pub fn metadata::rewrite<'a>(&zencodec::metadata_rewrite::RewriteRequest<'a>) -> core::result::Result<zencodec::metadata_rewrite::Plan<'a>, zencodec::metadata_rewrite::Error>
 pub Error::InvalidJbrd(alloc::string::String)
 pub fn reconstruct_jpeg(&[u8]) -> Result<core::option::Option<alloc::vec::Vec<u8>>> [also: api]
 pub fn reconstruct_jpeg_with(&[u8], api::JxlDecoderOptions) -> Result<core::option::Option<alloc::vec::Vec<u8>>> [also: api]
