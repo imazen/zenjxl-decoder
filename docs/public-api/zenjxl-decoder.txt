@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 1050 lines (supported surface) | zenjxl-decoder.features.txt 15 added (features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,sse42,std,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 117 lines (129 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 1050 lines (supported surface) | zenjxl-decoder.features.txt 29 added (features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,sse42,std,threads,tracing,wasm128,zencodec) | zenjxl-decoder.internal.txt 117 lines (129 hidden + 0 excluded-feature)
 
 ## summary
 #
