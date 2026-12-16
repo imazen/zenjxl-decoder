@@ -320,6 +320,15 @@ impl JxlDecoder<Initialized> {
 }
 
 impl JxlDecoder<WithImageInfo> {
+    /// Reserve storage for an output buffer allocated by the caller.
+    ///
+    /// Reserve its full byte length, including any row padding, before
+    /// allocating it. Subsequent frame work shares the remaining budget.
+    /// Drop the returned guard to release the charge.
+    pub fn reserve_output_bytes(&self, bytes: u64) -> Result<super::JxlOutputReservation> {
+        super::JxlOutputReservation::new(self.memory_tracker(), bytes)
+    }
+
     /// Obtains the image's basic information.
     pub fn basic_info(&self) -> &JxlBasicInfo {
         self.inner.basic_info().unwrap()

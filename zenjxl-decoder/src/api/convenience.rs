@@ -24,7 +24,8 @@
 
 use super::{
     GainMapBundle, JxlBasicInfo, JxlColorProfile, JxlColorType, JxlDataFormat, JxlDecoder,
-    JxlDecoderLimits, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, ProcessingResult, states,
+    JxlDecoderLimits, JxlDecoderOptions, JxlOutputBuffer, JxlOutputReservation, JxlPixelFormat,
+    ProcessingResult, states,
 };
 use crate::error::{Error, Result};
 use crate::headers::extra_channels::ExtraChannel;
@@ -275,8 +276,15 @@ fn decode_with_inner(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage
     };
 
     // Copy to tightly packed Vec<u8>
-    let total_bytes = row_bytes * height;
-    let mut pixels = Vec::with_capacity(total_bytes);
+    drop(extra_outputs);
+    let total_bytes = row_bytes
+        .checked_mul(height)
+        .ok_or_else(|| at!(Error::ImageSizeTooLarge(width, height)))?;
+    let _packed_output = JxlOutputReservation::new(tracker, total_bytes as u64)?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(total_bytes)
+        .map_err(|error| at!(Error::OutOfMemory(error)))?;
     for y in 0..height {
         pixels.extend_from_slice(output.row(y));
     }

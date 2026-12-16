@@ -6,27 +6,27 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 1028 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,std,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 114 lines (126 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 1037 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,std,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 116 lines (128 hidden + 0 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        66
+#   pub types (struct/enum/trait/alias)        68
 #   pub consts/statics                          5
 #   free functions                             11
-#   inherent methods                          338
+#   inherent methods                          343
 #   struct fields                             156
 #   enum variants                             379
 #   re-exports                                  8
-#   trait roster entries (type × trait)       194
-#   auto-trait-complete types                  43
+#   trait roster entries (type × trait)       200
+#   auto-trait-complete types                  45
 #   auto-trait exceptions                      10
 #
 # per-module pub lines:
 #   (root)                          194
-#   api                             773
+#   api                             780
 
-## items (954 lines)
+## items (961 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -508,6 +508,11 @@ pub api::JxlBasicInfo::preview_size: core::option::Option<(usize, usize)>
 pub api::JxlBasicInfo::size: (usize, usize)
 pub api::JxlBasicInfo::tone_mapping: api::ToneMapping
 pub api::JxlBasicInfo::uses_original_profile: bool
+pub struct api::JxlDecodeEstimate
+pub fn api::JxlDecodeEstimate::for_image(u32, u32, u8) -> core::option::Option<Self>
+pub fn api::JxlDecodeEstimate::output_bytes(self) -> u64
+pub fn api::JxlDecodeEstimate::peak_memory_bytes(self) -> u64
+pub fn api::JxlDecodeEstimate::single_core_ms(self) -> u64
 pub struct api::JxlDecoder<State: api::states::JxlState>
 pub fn api::JxlDecoder<api::states::Initialized>::new(api::JxlDecoderOptions) -> Self
 pub fn api::JxlDecoder<api::states::Initialized>::process(self, &mut impl api::JxlBitstreamInput) -> Result<api::ProcessingResult<api::JxlDecoder<api::states::WithImageInfo>, Self>>
@@ -535,6 +540,7 @@ pub fn api::JxlDecoder<api::states::WithImageInfo>::has_more_frames(&self) -> bo
 pub fn api::JxlDecoder<api::states::WithImageInfo>::output_color_profile(&self) -> &api::JxlColorProfile
 pub fn api::JxlDecoder<api::states::WithImageInfo>::process(self, &mut impl api::JxlBitstreamInput) -> Result<api::ProcessingResult<api::JxlDecoder<api::states::WithFrameInfo>, Self>>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::process_with_pulse(self, &mut impl api::JxlBitstreamInput, &dyn how_far::pulse::Pulse) -> Result<api::ProcessingResult<api::JxlDecoder<api::states::WithFrameInfo>, Self>>
+pub fn api::JxlDecoder<api::states::WithImageInfo>::reserve_output_bytes(&self, u64) -> Result<api::JxlOutputReservation>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::set_output_color_profile(&mut self, api::JxlColorProfile) -> Result<()>
 pub fn api::JxlDecoder<api::states::WithImageInfo>::set_pixel_format(&mut self, api::JxlPixelFormat)
 pub fn api::JxlDecoder<api::states::WithImageInfo>::start_new_frame(&mut self, api::VisibleFrameSeekTarget) -> Result<()>
@@ -668,6 +674,7 @@ pub fn api::JxlOutputBuffer<'a>::new(&'a mut [u8], usize, usize) -> Self
 pub fn api::JxlOutputBuffer<'a>::new_with_stride(&'a mut [u8], usize, usize, usize) -> Self
 pub fn api::JxlOutputBuffer<'a>::rect(&mut self, api::Rect) -> api::JxlOutputBuffer<'_>
 pub fn api::JxlOutputBuffer<'a>::write_bytes(&mut self, usize, usize, &[u8])
+pub struct api::JxlOutputReservation
 pub struct api::JxlPixelFormat
 pub api::JxlPixelFormat::color_data_format: core::option::Option<api::JxlDataFormat>
 pub api::JxlPixelFormat::color_type: api::JxlColorType
@@ -983,7 +990,7 @@ pub fn read_header_with(&[u8], api::JxlDecoderLimits) -> Result<JxlImageInfo> [a
 pub fn read_header_with_options(&[u8], api::JxlDecoderOptions) -> Result<JxlImageInfo> [also: api]
 pub type Result<T, E> = core::result::Result<T, E> [also: api]
 
-## trait impls (63 types)
+## trait impls (65 types)
 
 &[u8]: api::JxlBitstreamInput
 Error: Debug, Display, Error, From<alloc::collections::TryReserveError>, From<core::io::error::Error>, From<enough::reason::StopReason>
@@ -1004,6 +1011,7 @@ api::JxlColorEncoding: Clone, Debug, Display, PartialEq
 api::JxlColorProfile: Clone, Debug, Display, PartialEq
 api::JxlColorType: Clone, Copy, Debug, Eq, PartialEq
 api::JxlDataFormat: Clone, Copy, Debug, Eq, PartialEq
+api::JxlDecodeEstimate: Clone, Copy, Debug, Eq, PartialEq
 api::JxlDecoderLimits: Clone, Debug, Default
 api::JxlDecoderOptions: Debug, Default
 api::JxlExtraChannel: Clone, Debug, Eq, PartialEq
@@ -1013,6 +1021,7 @@ api::JxlLayerBlend: Clone, Debug, Eq, PartialEq
 api::JxlLayerBlendMode: Clone, Copy, Debug, Eq, PartialEq
 api::JxlLayerInfo: Clone, Debug, Eq, PartialEq
 api::JxlOutputBuffer<'_>: Debug
+api::JxlOutputReservation: Debug
 api::JxlPixelFormat: Clone, Debug, Eq, PartialEq
 api::JxlPrimaries: Clone, Debug, Display, PartialEq
 api::JxlSignatureType: Debug, PartialEq
@@ -1051,7 +1060,7 @@ u8: api::low_level::ImageDataType
 
 ## auto traits
 
-43 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+45 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 Error: !RefUnwindSafe !UnwindSafe
 api::JxlDecoder<State>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 api::JxlDecoderOptions: !RefUnwindSafe !Sync !UnwindSafe
