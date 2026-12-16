@@ -41,6 +41,8 @@ pub use data_types::*;
 pub use decoder::*;
 pub use enough::{Stop, StopReason, Unstoppable};
 pub use how_far::{NoPulse, Pulse, SharedPulse, StopOnly, WithStop};
+#[cfg(feature = "inventory")]
+pub(crate) use inner::BoxAudit;
 pub(crate) use inner::JxlDecoderInner;
 pub use input::*;
 #[cfg(feature = "cms")]

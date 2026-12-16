@@ -23,6 +23,8 @@ mod box_parser;
 mod codestream_parser;
 mod process;
 
+#[cfg(feature = "inventory")]
+pub(crate) use box_parser::BoxAudit;
 pub(crate) use codestream_parser::SeekPoint;
 
 /// Low-level, less-type-safe API.
@@ -385,6 +387,11 @@ impl JxlDecoderInner {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "inventory")]
+    pub(crate) fn box_audit(&self) -> BoxAudit {
+        self.box_parser.audit
     }
 
     pub fn has_more_frames(&self) -> bool {
