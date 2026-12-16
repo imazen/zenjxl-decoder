@@ -6,27 +6,27 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 1037 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,std,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 116 lines (128 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 1050 lines (supported surface) | zenjxl-decoder.features.txt 13 added (features: all-simd,avx,avx512,brob,cms,jpeg,neon,profiling,rayon,sse42,std,threads,tracing,wasm128) | zenjxl-decoder.internal.txt 117 lines (129 hidden + 0 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        68
+#   pub types (struct/enum/trait/alias)        70
 #   pub consts/statics                          5
-#   free functions                             11
-#   inherent methods                          343
+#   free functions                             12
+#   inherent methods                          350
 #   struct fields                             156
 #   enum variants                             379
 #   re-exports                                  8
-#   trait roster entries (type × trait)       200
-#   auto-trait-complete types                  45
+#   trait roster entries (type × trait)       207
+#   auto-trait-complete types                  47
 #   auto-trait exceptions                      10
 #
 # per-module pub lines:
 #   (root)                          194
-#   api                             780
+#   api                             790
 
-## items (961 lines)
+## items (971 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -508,6 +508,15 @@ pub api::JxlBasicInfo::preview_size: core::option::Option<(usize, usize)>
 pub api::JxlBasicInfo::size: (usize, usize)
 pub api::JxlBasicInfo::tone_mapping: api::ToneMapping
 pub api::JxlBasicInfo::uses_original_profile: bool
+pub struct api::JxlBox<'a>
+pub fn api::JxlBox<'a>::bytes(self) -> &'a [u8]
+pub fn api::JxlBox<'a>::extends_to_end(self) -> bool
+pub fn api::JxlBox<'a>::kind(self) -> [u8; 4]
+pub fn api::JxlBox<'a>::payload(self) -> &'a [u8]
+pub fn api::JxlBox<'a>::range(self) -> core::ops::range::Range<usize>
+pub struct api::JxlBoxes<'a>
+pub fn api::JxlBoxes<'a>::new(&'a [u8]) -> Result<Self>
+pub fn api::JxlBoxes<'a>::offset(&self) -> usize
 pub struct api::JxlDecodeEstimate
 pub fn api::JxlDecodeEstimate::for_image(u32, u32, u8) -> core::option::Option<Self>
 pub fn api::JxlDecodeEstimate::output_bytes(self) -> u64
@@ -733,6 +742,7 @@ pub trait api::JxlCmsTransformer
 pub fn api::JxlCmsTransformer::do_transform(&mut self, &[f32], &mut [f32]) -> Result<()>
 pub fn api::JxlCmsTransformer::do_transform_inplace(&mut self, &mut [f32]) -> Result<()>
 pub fn api::check_signature(&[u8]) -> api::ProcessingResult<core::option::Option<api::JxlSignatureType>, ()>
+pub fn api::scan_frames(&[u8], api::JxlDecoderOptions) -> Result<api::JxlDecoder<api::states::WithImageInfo>>
 #[non_exhaustive] pub enum Error [also: api]
 pub Error::AlphabetTooLargeHuff(usize)
 pub Error::AnsChecksumMismatch
@@ -990,7 +1000,7 @@ pub fn read_header_with(&[u8], api::JxlDecoderLimits) -> Result<JxlImageInfo> [a
 pub fn read_header_with_options(&[u8], api::JxlDecoderOptions) -> Result<JxlImageInfo> [also: api]
 pub type Result<T, E> = core::result::Result<T, E> [also: api]
 
-## trait impls (65 types)
+## trait impls (68 types)
 
 &[u8]: api::JxlBitstreamInput
 Error: Debug, Display, Error, From<alloc::collections::TryReserveError>, From<core::io::error::Error>, From<enough::reason::StopReason>
@@ -1006,6 +1016,9 @@ api::GainMapBundle: Clone, Debug, Eq, PartialEq
 api::JxlAnimation: Clone, Debug, Eq, PartialEq
 api::JxlBasicInfo: Clone, Debug
 api::JxlBitDepth: Clone, Debug, Eq, PartialEq
+api::JxlBox<'a>: Clone, Copy, Debug
+api::JxlBoxes<'_>: FusedIterator
+api::JxlBoxes<'a>: Clone, Debug, Iterator
 api::JxlCodestreamLevel: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 api::JxlColorEncoding: Clone, Debug, Display, PartialEq
 api::JxlColorProfile: Clone, Debug, Display, PartialEq
@@ -1060,7 +1073,7 @@ u8: api::low_level::ImageDataType
 
 ## auto traits
 
-45 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+47 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 Error: !RefUnwindSafe !UnwindSafe
 api::JxlDecoder<State>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 api::JxlDecoderOptions: !RefUnwindSafe !Sync !UnwindSafe

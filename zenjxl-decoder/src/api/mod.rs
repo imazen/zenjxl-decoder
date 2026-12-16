@@ -8,6 +8,7 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 mod color;
+mod container;
 mod convenience;
 mod data_types;
 #[cfg(not(test))]
@@ -27,6 +28,7 @@ mod xyb_constants;
 
 pub use crate::image::JxlOutputBuffer;
 pub use color::*;
+pub use container::{JxlBox, JxlBoxes, scan_frames};
 pub use convenience::{
     JxlImage, JxlImageInfo, decode, decode_with, read_header, read_header_with,
     read_header_with_options,

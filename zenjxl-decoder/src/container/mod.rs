@@ -12,6 +12,7 @@
 #[allow(dead_code)]
 pub mod box_header;
 pub mod frame_index;
+pub(crate) mod framing;
 pub mod gain_map;
 #[cfg(test)]
 #[allow(dead_code)]
