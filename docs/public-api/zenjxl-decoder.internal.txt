@@ -15,7 +15,7 @@
 #   free functions                             43
 #   inherent methods                           17
 #   enum variants                              27
-#   trait roster entries (type × trait)        22
+#   trait roster entries (type × trait)        23
 #   auto-trait-complete types                   1
 #
 # per-module pub lines:
@@ -123,12 +123,13 @@ pub __bench_kernels::transform_map::HfTransformType::DCT8X32 = 9
 pub __bench_kernels::transform_map::HfTransformType::DCT8X4 = 13
 pub __bench_kernels::transform_map::HfTransformType::IDENTITY = 1
 
-## trait impls (18 types)
+## trait impls (19 types)
 
 ErrorClass: TrivialClone
 __bench_kernels::transform_map::HfTransformType: Clone, Copy, Debug, PartialEq, TrivialClone
 api::Endianness: TrivialClone
 api::ExtraChannel: TrivialClone
+api::JxlBox<'a>: TrivialClone
 api::JxlCodestreamLevel: TrivialClone
 api::JxlColorType: TrivialClone
 api::JxlDataFormat: TrivialClone
