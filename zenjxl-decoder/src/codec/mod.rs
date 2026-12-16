@@ -5,7 +5,10 @@
 
 //! Native `zencodec` request and execution adapters.
 
+mod incremental;
 mod pixels;
+
+pub use incremental::JxlIncrementalDecoder;
 
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
 use whereat::{At, at};
@@ -121,6 +124,7 @@ impl DecoderConfig for JxlDecoderConfig {
             .with_exif(true)
             .with_xmp(true)
             .with_stop(true)
+            .with_incremental(true)
             .with_enforces_max_pixels(true)
             .with_enforces_max_memory(true);
         &CAPS
@@ -215,9 +219,22 @@ impl JxlDecodeJob {
         let has_cms = options.has_cms();
         let mut input = data;
         let mut decoder = complete(JxlDecoder::new(options).process(&mut input))?;
-        let format =
-            pixels::select_format(&mut decoder, preferred, has_cms).map_err(native_error)?;
-        let mut info = self.image_info(&decoder);
+        let header = self.configure_header(&mut decoder, preferred, has_cms)?;
+        Ok(Prepared {
+            decoder,
+            offset: data.len() - input.len(),
+            header,
+        })
+    }
+
+    fn configure_header(
+        &self,
+        decoder: &mut JxlDecoder<WithImageInfo>,
+        preferred: &[PixelFormat],
+        has_cms: bool,
+    ) -> CodecResult<OutputHeader> {
+        let format = pixels::select_format(decoder, preferred, has_cms).map_err(native_error)?;
+        let mut info = self.image_info(decoder);
         let native_size = (info.width, info.height);
         let extra_orientation = match self.orientation {
             OrientationHint::ExactTransform(o) | OrientationHint::CorrectAndTransform(o) => o,
@@ -236,9 +253,7 @@ impl JxlDecodeJob {
                 .check_dimensions(w as u32, h as u32)
                 .map_err(limit_error)?;
         }
-        Ok(Prepared {
-            decoder,
-            offset: data.len() - input.len(),
+        Ok(OutputHeader {
             info,
             format,
             native_size,
@@ -334,14 +349,14 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
     }
 
     fn probe(&self, data: &[u8]) -> CodecResult<ImageInfo> {
-        Ok(self.prepare(data, &[], true)?.info)
+        Ok(self.prepare(data, &[], true)?.header.info)
     }
 
     fn output_info(&self, data: &[u8]) -> CodecResult<OutputInfo> {
         let p = self.prepare(data, &[], true)?;
         let applied = applied_orientation(self.orientation, p.decoder.basic_info());
         Ok(
-            OutputInfo::full_decode(p.info.width, p.info.height, p.format)
+            OutputInfo::full_decode(p.header.info.width, p.header.info.height, p.header.format)
                 .with_orientation_applied(applied),
         )
     }
@@ -366,6 +381,15 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
         Err(unsupported(UnsupportedOperation::RowLevelDecode))
     }
 
+    fn dyn_incremental_decoder(
+        self,
+        preferred: &[PixelFormat],
+    ) -> Result<Box<zencodec::decode::DynIncrementalDecoder>, zencodec::decode::BoxedError> {
+        Ok(zencodec::decode::erase_incremental(
+            self.incremental_decoder(preferred),
+        ))
+    }
+
     fn animation_frame_decoder(
         self,
         _: Cow<'a, [u8]>,
@@ -378,6 +402,10 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
 struct Prepared {
     decoder: JxlDecoder<WithImageInfo>,
     offset: usize,
+    header: OutputHeader,
+}
+
+struct OutputHeader {
     info: ImageInfo,
     format: PixelFormat,
     native_size: (u32, u32),
@@ -402,7 +430,7 @@ impl Decode for JxlDecode<'_> {
                 .prepared
                 .insert(self.job.prepare(&self.data, &self.preferred, false)?),
         };
-        Ok(Some(prepared.format.clone()))
+        Ok(Some(prepared.header.format.clone()))
     }
 
     fn decode(mut self) -> CodecResult<DecodeOutput> {
@@ -413,10 +441,13 @@ impl Decode for JxlDecode<'_> {
         let Prepared {
             decoder,
             offset,
-            mut info,
-            format,
-            native_size: (width, height),
-            extra_orientation,
+            header:
+                OutputHeader {
+                    mut info,
+                    format,
+                    native_size: (width, height),
+                    extra_orientation,
+                },
         } = p;
         let bytes = output_bytes(width, height, &format)?;
         let reservation = decoder.reserve_output_bytes(bytes).map_err(native_error)?;
@@ -442,42 +473,59 @@ impl Decode for JxlDecode<'_> {
         } else {
             self.job.add_metadata(&decoder, &mut info);
         }
-        if pixels.format().layout().sample() == SampleType::F32
-            && !hdr_present
-            && info.source_color.cicp.is_some_and(|c| {
-                c.color_primaries == 1 && matches!(c.transfer_characteristics, 1 | 8 | 13)
-            })
-        {
-            for sample in pixels
-                .try_cow_contiguous_transmute_mut::<f32>()
-                .map_err(buffer_error)?
-            {
-                *sample = sample.clamp(0.0, 1.0);
-            }
-        }
-        if !extra_orientation.is_identity() {
-            pixels = zenpixels_convert::orient::apply_orientation_with_pulse(
-                &pixels.as_view(),
-                extra_orientation,
-                Some(&self.job.pulse),
-            )
-            .map_err(|e| {
-                e.map_error(|error| {
-                    let category = match error {
-                        zenpixels_convert::ConvertError::AllocationFailed => {
-                            ResourceError::OutOfMemory.into()
-                        }
-                        zenpixels_convert::ConvertError::Cancelled(reason) => reason.into(),
-                        _ => ErrorCategory::Internal(InternalKind::Dependency),
-                    };
-                    CodecError::from_parts(CODEC, category, Box::new(error))
-                })
-            })?;
-        }
-        pixels.set_orientation(info.orientation);
+        let pixels = finish_pixels(
+            pixels,
+            &info,
+            extra_orientation,
+            hdr_present,
+            Some(&self.job.pulse),
+        )?;
         drop((reservation, extra_reservation));
         Ok(DecodeOutput::new(pixels, info))
     }
+}
+
+fn finish_pixels(
+    mut pixels: PixelBuf,
+    info: &ImageInfo,
+    extra_orientation: Orientation,
+    hdr_present: bool,
+    pulse: Option<&dyn crate::api::Pulse>,
+) -> CodecResult<PixelBuf> {
+    if pixels.format().layout().sample() == SampleType::F32
+        && !hdr_present
+        && info.source_color.cicp.is_some_and(|c| {
+            c.color_primaries == 1 && matches!(c.transfer_characteristics, 1 | 8 | 13)
+        })
+    {
+        for sample in pixels
+            .try_cow_contiguous_transmute_mut::<f32>()
+            .map_err(buffer_error)?
+        {
+            *sample = sample.clamp(0.0, 1.0);
+        }
+    }
+    if !extra_orientation.is_identity() {
+        pixels = zenpixels_convert::orient::apply_orientation_with_pulse(
+            &pixels.as_view(),
+            extra_orientation,
+            pulse,
+        )
+        .map_err(|e| {
+            e.map_error(|error| {
+                let category = match error {
+                    zenpixels_convert::ConvertError::AllocationFailed => {
+                        ResourceError::OutOfMemory.into()
+                    }
+                    zenpixels_convert::ConvertError::Cancelled(reason) => reason.into(),
+                    _ => ErrorCategory::Internal(InternalKind::Dependency),
+                };
+                CodecError::from_parts(CODEC, category, Box::new(error))
+            })
+        })?;
+    }
+    pixels.set_orientation(info.orientation);
+    Ok(pixels)
 }
 
 fn output_bytes(width: u32, height: u32, format: &PixelFormat) -> CodecResult<u64> {

@@ -552,7 +552,7 @@ impl Frame {
                 cms,
                 input_profile,
                 output_profile,
-            )? as Box<dyn core::any::Any>
+            )? as Box<dyn core::any::Any + Send>
         } else {
             Self::build_render_pipeline::<LowMemoryRenderPipeline>(
                 &self.decoder_state,
@@ -563,7 +563,7 @@ impl Frame {
                 cms,
                 input_profile,
                 output_profile,
-            )? as Box<dyn core::any::Any>
+            )? as Box<dyn core::any::Any + Send>
         };
         #[cfg(not(test))]
         let render_pipeline = Self::build_render_pipeline::<LowMemoryRenderPipeline>(
