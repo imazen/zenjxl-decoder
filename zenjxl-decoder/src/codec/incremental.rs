@@ -5,6 +5,7 @@
 
 use alloc::vec::Vec;
 use core::mem;
+use enough::Stop;
 
 use whereat::{At, at};
 use zencodec::decode::{

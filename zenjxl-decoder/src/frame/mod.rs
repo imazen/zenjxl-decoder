@@ -273,7 +273,7 @@ pub struct Frame {
     #[cfg(test)]
     use_simple_pipeline: bool,
     #[cfg(test)]
-    render_pipeline: Option<Box<dyn core::any::Any>>,
+    render_pipeline: Option<Box<dyn core::any::Any + Send>>,
     #[cfg(not(test))]
     render_pipeline: Option<Box<crate::render::LowMemoryRenderPipeline>>,
     reference_frame_data: Option<Vec<Image<f32>>>,

@@ -98,7 +98,7 @@ pub fn decode(
     chunk_size: usize,
     use_simple_pipeline: bool,
     do_flush: bool,
-    callback: Option<Box<dyn FnMut(&Frame, usize) -> Result<()>>>,
+    callback: Option<Box<FrameCallback>>,
 ) -> Result<(usize, Vec<Vec<Image<f32>>>)> {
     decode_with_layer_capture(
         input,
@@ -116,7 +116,7 @@ pub(crate) fn decode_with_layer_capture(
     chunk_size: usize,
     use_simple_pipeline: bool,
     do_flush: bool,
-    callback: Option<Box<dyn FnMut(&Frame, usize) -> Result<()>>>,
+    callback: Option<Box<FrameCallback>>,
     capture_raw_layers: bool,
 ) -> Result<(usize, Vec<Vec<Image<f32>>>)> {
     let mut options = JxlDecoderOptions::default();
@@ -3671,9 +3671,10 @@ fn frame_header_budget_survives_rewind_and_seek_but_reset_starts_an_operation() 
 #[test]
 fn frame_header_budget_counts_low_frequency_frames() {
     use crate::headers::frame_header::FrameType;
-    use std::{cell::RefCell, rc::Rc};
+    use crate::util::sync::Lock;
+    use alloc::sync::Arc;
     let data = crate::util::test::fixture_bytes("conformance_test_images/progressive.jxl");
-    let counts = Rc::new(RefCell::new((0_u64, 0_u64)));
+    let counts = Arc::new(Lock::new((0_u64, 0_u64)));
     let capture = counts.clone();
     let (_, visible) = decode(
         &data,
@@ -3681,14 +3682,14 @@ fn frame_header_budget_counts_low_frequency_frames() {
         false,
         false,
         Some(Box::new(move |frame, _| {
-            let mut counts = capture.borrow_mut();
+            let mut counts = capture.lock();
             counts.0 += 1;
             counts.1 += u64::from(frame.header().frame_type == FrameType::LFFrame);
             Ok(())
         })),
     )
     .unwrap();
-    let (all, lf) = *counts.borrow();
+    let (all, lf) = *counts.lock();
     assert!(
         lf > 0 && all > visible.len() as u64,
         "fixture needs hidden LF work"
@@ -3795,7 +3796,8 @@ fn coalescing_explicit_default_preserves_pixels() {
 #[test]
 fn coalescing_source_layers_keep_local_extents() {
     use crate::headers::frame_header::FrameType;
-    use std::{cell::RefCell, rc::Rc};
+    use crate::util::sync::Lock;
+    use alloc::sync::Arc;
 
     // Independently read with libjxl 0.11.1, coalescing disabled and
     // orientation retained. Source headers describe local raster size and
@@ -3812,7 +3814,7 @@ fn coalescing_source_layers_keep_local_extents() {
     ))
     .unwrap();
     for chunk in [16_384, usize::MAX] {
-        let layers = Rc::new(RefCell::new(Vec::new()));
+        let layers = Arc::new(Lock::new(Vec::new()));
         let capture = layers.clone();
         let (_, visible) = decode(
             &data,
@@ -3823,15 +3825,13 @@ fn coalescing_source_layers_keep_local_extents() {
                 let header = frame.header();
                 if header.frame_type == FrameType::RegularFrame {
                     let (width, height) = header.size_upsampled();
-                    capture
-                        .borrow_mut()
-                        .push((header.x0, header.y0, width, height));
+                    capture.lock().push((header.x0, header.y0, width, height));
                 }
                 Ok(())
             })),
         )
         .unwrap();
-        assert_eq!(*layers.borrow(), expected);
+        assert_eq!(*layers.lock(), expected);
         assert_eq!(visible.len(), 1, "raw headers are not raw output support");
     }
 }

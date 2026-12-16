@@ -3,7 +3,8 @@
 
 //! Native local-plane probe and qualified public raw-layer output.
 
-use std::{cell::RefCell, io::Write, rc::Rc};
+use crate::util::sync::Lock;
+use std::{io::Write, sync::Arc};
 
 use crate::{
     api::decoder::tests::{decode, decode_with_layer_capture},
@@ -193,7 +194,7 @@ fn raw_layer_output_uses_the_public_decoder_without_compositing() {
         "conformance_test_images/cmyk_layers.jxl",
     ] {
         let bytes = crate::util::test::fixture_bytes(name);
-        let captured = Rc::new(RefCell::new(Vec::new()));
+        let captured = Arc::new(Lock::new(Vec::new()));
         let target = captured.clone();
         decode_with_layer_capture(
             &bytes,
@@ -202,14 +203,14 @@ fn raw_layer_output_uses_the_public_decoder_without_compositing() {
             false,
             Some(Box::new(move |frame, _| {
                 if let Some(layer) = layer(frame) {
-                    target.borrow_mut().push(layer);
+                    target.lock().push(layer);
                 }
                 Ok(())
             })),
             true,
         )
         .unwrap();
-        let expected = Rc::try_unwrap(captured).unwrap().into_inner();
+        let expected = Arc::try_unwrap(captured).unwrap().into_inner();
         for simple in [false, true] {
             for chunk in [usize::MAX, 16_384] {
                 let actual = native_layers(&bytes, chunk, simple);
@@ -530,7 +531,7 @@ fn raw_layer_probe_keeps_reference_pixels_and_all_local_samples() {
         let mut expected = None;
         for simple in [false, true] {
             for chunk in [usize::MAX, 16_384] {
-                let captured = Rc::new(RefCell::new(Vec::new()));
+                let captured = Arc::new(Lock::new(Vec::new()));
                 let target = captured.clone();
                 let (_, output) = decode_with_layer_capture(
                     &bytes,
@@ -539,7 +540,7 @@ fn raw_layer_probe_keeps_reference_pixels_and_all_local_samples() {
                     false,
                     Some(Box::new(move |frame, _| {
                         if let Some(layer) = layer(frame) {
-                            target.borrow_mut().push(layer);
+                            target.lock().push(layer);
                         }
                         Ok(())
                     })),
@@ -553,7 +554,7 @@ fn raw_layer_probe_keeps_reference_pixels_and_all_local_samples() {
                         exact_samples(&bits(actual), &bits(reference));
                     }
                 }
-                let captured = Rc::try_unwrap(captured).unwrap().into_inner();
+                let captured = Arc::try_unwrap(captured).unwrap().into_inner();
                 assert!(!captured.is_empty());
                 if let Some(expected) = &expected {
                     let expected: &Vec<Layer> = expected;
@@ -672,16 +673,16 @@ fn raw_layer_feature_diagnostics_keep_actual_frame_flags() {
         ("crop2x_small.jxl", 2),
     ] {
         let bytes = crate::util::test::fixture_bytes(name);
-        let facts = Rc::new(RefCell::new(Vec::new()));
+        let facts = Arc::new(Lock::new(Vec::new()));
         let target = facts.clone();
         decode(&bytes, usize::MAX, false, false, Some(Box::new(move |frame, _| {
             let h = frame.header();
             if h.frame_type == FrameType::RegularFrame {
-                target.borrow_mut().push(serde_json::json!({"origin":[h.x0,h.y0],"size":h.size_upsampled(),"encoding":format!("{:?}",h.encoding),"noise":h.has_noise(),"splines":h.has_splines(),"epf_iters":h.restoration_filter.epf_iters}));
+                target.lock().push(serde_json::json!({"origin":[h.x0,h.y0],"size":h.size_upsampled(),"encoding":format!("{:?}",h.encoding),"noise":h.has_noise(),"splines":h.has_splines(),"epf_iters":h.restoration_filter.epf_iters}));
             }
             Ok(())
         }))).unwrap();
-        let facts = Rc::try_unwrap(facts).unwrap().into_inner();
+        let facts = Arc::try_unwrap(facts).unwrap().into_inner();
         assert_eq!(facts.len(), count);
         if let Some(root) = std::env::var_os("JXL_RAW_LAYER_FEATURES") {
             let path = std::path::Path::new(&root).join(name.replace('/', "_") + ".json");

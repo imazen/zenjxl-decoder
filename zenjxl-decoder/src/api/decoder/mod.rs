@@ -41,7 +41,7 @@ pub struct JxlDecoder<State: JxlState> {
 }
 
 #[cfg(test)]
-pub type FrameCallback = dyn FnMut(&Frame, usize) -> Result<()>;
+pub type FrameCallback = dyn FnMut(&Frame, usize) -> Result<()> + Send;
 
 /// One visible frame discovered while decoding or scanning an image
 /// (upstream jxl-rs #678 design).
