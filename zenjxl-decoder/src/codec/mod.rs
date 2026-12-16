@@ -193,16 +193,12 @@ impl JxlDecodeJob {
             .with_parallel(self.limits.threading.is_parallel())
             .with_pulse(self.pulse.clone())
             .with_limits(limits);
-        match &self.config.cms {
-            Cms::Custom(cms) => {
-                options.set_cms(Some(Box::new(cms.clone())));
-            }
+        options.set_cms(match &self.config.cms {
+            Cms::Custom(cms) => Some(Box::new(cms.clone())),
             #[cfg(feature = "cms")]
-            Cms::Default => {
-                options.set_cms(Some(Box::new(crate::api::Lcms)));
-            }
-            _ => {}
-        }
+            Cms::Default => Some(Box::new(crate::api::Lcms)),
+            _ => None,
+        });
         options
     }
 
@@ -264,9 +260,7 @@ impl JxlDecodeJob {
             )
             .with_bit_depth(native.bit_depth.bits_per_sample() as u8)
             .with_channel_count(profile.channels() as u8);
-        if let Some(cicp) = pixels::source_cicp(profile) {
-            info = info.with_cicp(cicp);
-        }
+        info.source_color.cicp = pixels::source_cicp(profile);
         if self.policy.resolve_icc(true)
             && let Some(icc) = profile.try_as_icc()
         {
@@ -402,13 +396,13 @@ impl Decode for JxlDecode<'_> {
     type Error = At<CodecError>;
 
     fn prepare_output(&mut self) -> CodecResult<Option<PixelFormat>> {
-        if self.prepared.is_none() {
-            self.prepared = Some(self.job.prepare(&self.data, &self.preferred, false)?);
-        }
-        Ok(self
-            .prepared
-            .as_ref()
-            .map(|prepared| prepared.format.clone()))
+        let prepared = match &self.prepared {
+            Some(prepared) => prepared,
+            None => self
+                .prepared
+                .insert(self.job.prepare(&self.data, &self.preferred, false)?),
+        };
+        Ok(Some(prepared.format.clone()))
     }
 
     fn decode(mut self) -> CodecResult<DecodeOutput> {
@@ -444,7 +438,7 @@ impl Decode for JxlDecode<'_> {
                     self.job.add_metadata(&fallback, &mut info);
                     hdr_present = fallback.hcdr().is_some();
                 }
-            };
+            }
         } else {
             self.job.add_metadata(&decoder, &mut info);
         }
