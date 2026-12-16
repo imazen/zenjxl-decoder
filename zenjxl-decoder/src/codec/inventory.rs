@@ -5,6 +5,7 @@
 
 use alloc::vec::Vec;
 use core::ops::Range;
+use enough::Stop;
 
 use whereat::at;
 use zencodec::inventory::{
