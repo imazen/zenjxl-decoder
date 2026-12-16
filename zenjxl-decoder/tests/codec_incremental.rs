@@ -199,7 +199,7 @@ impl DecodeRowSink for PaddedLoan {
 
 #[test]
 fn direct_sink_uses_one_padded_loan_and_preserves_padding() {
-    let rgb8 = include_bytes!("testdata/plain-cursor/gradient_rgb8.jxl");
+    let rgb8 = include_bytes!("testdata/rle-gradient/rgb8.jxl");
     let gray16 = include_bytes!("testdata/plain-cursor/gradient_gray16.jxl");
     for (data, padding) in [(&rgb8[..], 17), (&gray16[..], 16), (&gray16[..], 17)] {
         let config =
@@ -222,7 +222,10 @@ fn direct_sink_uses_one_padded_loan_and_preserves_padding() {
                 None,
             );
             if let Err(zencodec::decode::StepError::Sink(error)) = &result {
-                assert_eq!((data, padding), (&gray16[..], 17));
+                assert!(
+                    data == gray16 && padding == 17,
+                    "unexpected sink refusal: {error}"
+                );
                 assert!(error.to_string().contains("sample alignment"));
                 assert_eq!((sink.begins, sink.loans, sink.finishes), (1, 1, 0));
                 assert!(sink.bytes.iter().all(|&value| value == 0xa5));
