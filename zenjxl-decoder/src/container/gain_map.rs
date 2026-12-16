@@ -44,21 +44,16 @@ pub struct GainMapBundle {
     pub gain_map_codestream: Vec<u8>,
 }
 
-impl GainMapBundle {
-    /// Parse a gain map bundle from the raw payload of a `jhgm` box.
-    ///
-    /// Wire format:
-    /// ```text
-    /// jhgm_version:            u8       // must be 0x00
-    /// gain_map_metadata_size:  u16 BE   // size of ISO 21496-1 metadata
-    /// gain_map_metadata:       [u8; N]  // ISO 21496-1 binary metadata
-    /// color_encoding_size:     u8       // 0 = absent; else byte count
-    /// color_encoding:          [u8; M]  // JXL ColorEncoding (optional)
-    /// alt_icc_size:            u32 BE   // size of JPEG XL compressed ICC
-    /// alt_icc:                 [u8; K]  // compressed ICC (optional)
-    /// gain_map:                [u8; *]  // remaining bytes = bare JXL codestream
-    /// ```
-    pub fn parse(data: &[u8]) -> Result<Self> {
+/// Borrowed box fields before interpreting the alternate profile or parameters.
+pub(crate) struct GainMapParts<'a> {
+    pub metadata: &'a [u8],
+    pub color_encoding: Option<&'a [u8]>,
+    pub alt_icc_compressed: Option<&'a [u8]>,
+    pub codestream: &'a [u8],
+}
+
+impl<'a> GainMapParts<'a> {
+    pub(crate) fn parse(data: &'a [u8]) -> Result<Self> {
         let mut pos = 0;
 
         // --- version ---
@@ -88,7 +83,7 @@ impl GainMapBundle {
                 data.len() - pos
             ))));
         }
-        let metadata = data[pos..pos + metadata_size].to_vec();
+        let metadata = &data[pos..pos + metadata_size];
         pos += metadata_size;
 
         // --- color_encoding_size (u8) ---
@@ -109,7 +104,7 @@ impl GainMapBundle {
                     data.len() - pos
                 ))));
             }
-            let ce = data[pos..pos + color_encoding_size].to_vec();
+            let ce = &data[pos..pos + color_encoding_size];
             pos += color_encoding_size;
             Some(ce)
         };
@@ -133,16 +128,41 @@ impl GainMapBundle {
                     data.len() - pos
                 ))));
             }
-            let icc = data[pos..pos + alt_icc_size].to_vec();
+            let icc = &data[pos..pos + alt_icc_size];
             pos += alt_icc_size;
             Some(icc)
         };
 
+        Ok(Self {
+            metadata,
+            color_encoding,
+            alt_icc_compressed,
+            codestream: &data[pos..],
+        })
+    }
+}
+
+impl GainMapBundle {
+    /// Parse a gain map bundle from the raw payload of a `jhgm` box.
+    ///
+    /// Wire format:
+    /// ```text
+    /// jhgm_version:            u8       // must be 0x00
+    /// gain_map_metadata_size:  u16 BE   // size of ISO 21496-1 metadata
+    /// gain_map_metadata:       [u8; N]  // ISO 21496-1 binary metadata
+    /// color_encoding_size:     u8       // 0 = absent; else byte count
+    /// color_encoding:          [u8; M]  // JXL ColorEncoding (optional)
+    /// alt_icc_size:            u32 BE   // size of JPEG XL compressed ICC
+    /// alt_icc:                 [u8; K]  // compressed ICC (optional)
+    /// gain_map:                [u8; *]  // remaining bytes = bare JXL codestream
+    /// ```
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let parts = GainMapParts::parse(data)?;
         // Both fields are complete here. A truncated profile is an invalid
         // bundle, not a request to read beyond this box into the next box.
         validate_color_profile(
-            color_encoding.as_deref().unwrap_or_default(),
-            alt_icc_compressed.as_deref().unwrap_or_default(),
+            parts.color_encoding.unwrap_or_default(),
+            parts.alt_icc_compressed.unwrap_or_default(),
         )
         .map_err(|e| {
             if matches!(e.error(), Error::OutOfBounds(_)) {
@@ -154,14 +174,11 @@ impl GainMapBundle {
             }
         })?;
 
-        // --- gain_map codestream (remainder) ---
-        let gain_map_codestream = data[pos..].to_vec();
-
-        Ok(GainMapBundle {
-            metadata,
-            color_encoding,
-            alt_icc_compressed,
-            gain_map_codestream,
+        Ok(Self {
+            metadata: parts.metadata.to_vec(),
+            color_encoding: parts.color_encoding.map(<[u8]>::to_vec),
+            alt_icc_compressed: parts.alt_icc_compressed.map(<[u8]>::to_vec),
+            gain_map_codestream: parts.codestream.to_vec(),
         })
     }
 
