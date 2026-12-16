@@ -63,7 +63,7 @@ enum State {
 impl JxlDecodeJob {
     /// Start an incremental JPEG XL decode using the supplied output preferences.
     pub fn incremental_decoder(self, preferred: &[PixelFormat]) -> JxlIncrementalDecoder {
-        let options = self.options(false);
+        let options = self.options(false, false);
         JxlIncrementalDecoder {
             has_cms: options.has_cms(),
             state: State::Header(JxlDecoder::new(options)),

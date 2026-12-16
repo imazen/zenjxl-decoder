@@ -5,12 +5,15 @@
 
 //! Native `zencodec` request and execution adapters.
 
+mod animation;
 mod incremental;
 mod pixels;
 
+pub use animation::JxlAnimationFrameDecoder;
 pub use incremental::JxlIncrementalDecoder;
 
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
+use core::num::NonZeroU64;
 use whereat::{At, at};
 use zencodec::{
     CodecError, ErrorCategory, ImageFormat, ImageInfo, OrientationHint, ResourceLimits,
@@ -64,6 +67,7 @@ enum Cms {
 #[derive(Clone, Default)]
 pub struct JxlDecoderConfig {
     still_level: JxlCodestreamLevel,
+    animation_headers: Option<NonZeroU64>,
     cms: Cms,
 }
 
@@ -77,6 +81,13 @@ impl JxlDecoderConfig {
     #[must_use]
     pub fn with_max_still_codestream_level(mut self, level: JxlCodestreamLevel) -> Self {
         self.still_level = level;
+        self
+    }
+
+    /// Allow Level 10 in the animation decoder with a finite frame-header budget.
+    #[must_use]
+    pub fn with_level10_animation(mut self, max_frame_headers: NonZeroU64) -> Self {
+        self.animation_headers = Some(max_frame_headers);
         self
     }
 
@@ -125,6 +136,7 @@ impl DecoderConfig for JxlDecoderConfig {
             .with_xmp(true)
             .with_stop(true)
             .with_incremental(true)
+            .with_animation(true)
             .with_enforces_max_pixels(true)
             .with_enforces_max_memory(true);
         &CAPS
@@ -152,6 +164,7 @@ impl DecoderConfig for JxlDecoderConfig {
             pulse: SharedPulse::default(),
             policy: DecodePolicy::none(),
             orientation: OrientationHint::Preserve,
+            start_frame: 0,
         }
     }
 }
@@ -163,12 +176,21 @@ pub struct JxlDecodeJob {
     pulse: SharedPulse,
     policy: DecodePolicy,
     orientation: OrientationHint,
+    start_frame: u32,
 }
 
 impl JxlDecodeJob {
-    fn options(&self, probe: bool) -> JxlDecoderOptions {
-        let mut limits =
-            JxlDecoderLimits::default().with_still_codestream_level(self.config.still_level);
+    fn options(&self, probe: bool, animation: bool) -> JxlDecoderOptions {
+        let defaults = JxlDecoderLimits::default();
+        let mut limits = if animation {
+            if let Some(headers) = self.config.animation_headers {
+                defaults.with_level10_animation(headers)
+            } else {
+                defaults
+            }
+        } else {
+            defaults.with_still_codestream_level(self.config.still_level)
+        };
         if probe {
             limits
                 .set_max_icc_size(Some(16 << 20))
@@ -215,7 +237,7 @@ impl JxlDecodeJob {
         self.limits
             .check_input_size(data.len() as u64)
             .map_err(limit_error)?;
-        let options = self.options(probe);
+        let options = self.options(probe, false);
         let has_cms = options.has_cms();
         let mut input = data;
         let mut decoder = complete(JxlDecoder::new(options).process(&mut input))?;
@@ -310,7 +332,7 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
     type Error = At<CodecError>;
     type Dec = JxlDecode<'a>;
     type StreamDec = Unsupported<Self::Error>;
-    type AnimationFrameDec = Unsupported<Self::Error>;
+    type AnimationFrameDec = JxlAnimationFrameDecoder;
 
     fn wrap_sink_error(error: zencodec::decode::SinkError) -> Self::Error {
         at!(CodecError::from_parts(
@@ -330,6 +352,11 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
     }
     fn with_orientation(mut self, orientation: OrientationHint) -> Self {
         self.orientation = orientation;
+        self
+    }
+
+    fn with_start_frame_index(mut self, index: u32) -> Self {
+        self.start_frame = index;
         self
     }
 
@@ -392,10 +419,10 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
 
     fn animation_frame_decoder(
         self,
-        _: Cow<'a, [u8]>,
-        _: &[PixelFormat],
+        data: Cow<'a, [u8]>,
+        preferred: &[PixelFormat],
     ) -> CodecResult<Self::AnimationFrameDec> {
-        Err(unsupported(UnsupportedOperation::AnimationDecode))
+        JxlAnimationFrameDecoder::new(self, data, preferred)
     }
 }
 
