@@ -1,5 +1,5 @@
 # zenjxl-decoder public API — additions from non-default features
-# features: all-simd,avx,avx512,brob,cms,jpeg,metadata-rewrite,neon,profiling,rayon,reconstruct-hdr,sse42,std,threads,tracing,wasm128,zencodec
+# features: all-simd,avx,avx512,brob,cms,inventory,jpeg,metadata-rewrite,neon,profiling,rayon,reconstruct-hdr,sse42,std,threads,tracing,wasm128,zencodec
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
