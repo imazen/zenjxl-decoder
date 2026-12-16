@@ -110,6 +110,9 @@ fn actual_sdr_base_and_gain_codestream_reconstruct_linear_hdr() {
         .unwrap();
     assert_eq!((hdr.width(), hdr.height()), (104, 36));
     assert_eq!(hdr.pixels().format().layout().sample(), SampleType::F32);
-    assert_eq!(hdr.pixels().format().color().transfer(), Transfer::Linear);
+    assert_eq!(
+        hdr.pixels().format().color().transfer(),
+        Some(Transfer::Linear)
+    );
     assert_eq!(hdr.pixels().hdr().mastering.unwrap().max_luminance, 812.0);
 }

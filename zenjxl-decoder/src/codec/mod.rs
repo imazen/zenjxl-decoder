@@ -15,6 +15,7 @@ pub use incremental::JxlIncrementalDecoder;
 
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
 use core::num::NonZeroU64;
+use enough::Stop;
 use whereat::{At, at};
 use zencodec::{
     CodecError, ErrorCategory, ImageFormat, ImageInfo, OrientationHint, ResourceLimits,
