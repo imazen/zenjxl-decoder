@@ -779,6 +779,8 @@ fn native_error(error: At<Error>) -> At<CodecError> {
                 "memory_bytes" => LimitKind::Memory,
                 "frame_headers" => LimitKind::Frames,
                 "pixels" => LimitKind::Pixels,
+                "width" => LimitKind::Width,
+                "height" => LimitKind::Height,
                 _ => {
                     return CodecError::from_parts(
                         CODEC,

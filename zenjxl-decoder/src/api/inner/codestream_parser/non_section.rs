@@ -264,10 +264,16 @@ impl CodestreamParser {
                 .map(|p| (p.xsize() as usize, p.ysize() as usize));
             for (width, height) in core::iter::once((xsize, ysize)).chain(preview_size) {
                 if limits.has_bounded_level10() {
-                    check_dimensions(
-                        [width, height],
-                        crate::api::JxlCodestreamLevel::Level5.max_dimension(),
-                    )?;
+                    let limit = crate::api::JxlCodestreamLevel::Level5.max_dimension();
+                    for (resource, actual) in [("width", width as u64), ("height", height as u64)] {
+                        if actual > limit {
+                            return Err(at!(Error::LimitExceeded {
+                                resource,
+                                actual,
+                                limit
+                            }));
+                        }
+                    }
                 }
                 check_size_limit(&limits, (width, height), data.extra_channel_info.len())?;
             }
@@ -905,26 +911,32 @@ mod conformance_limit_tests {
     #[test]
     fn large_level10_wire_header_needs_no_pixel_allocation() {
         let (width, height) = (1u64 << 20, 2048u64); // area 2^31, above the old fixed 2^30 cap
-        let bytes = crate::util::test::pack_bits(&[
-            (0x0aff, 16),
-            (0, 1), // signature, small=false
-            (3, 2),
-            (height - 1, 30),
-            (0, 3), // height, explicit aspect ratio
-            (3, 2),
-            (width - 1, 30), // width
-            (1, 1),
-            (1, 1), // default metadata and transform data
-        ]);
+        let header_bits = |width, height| {
+            crate::util::test::pack_bits(&[
+                (0x0aff, 16),
+                (0, 1), // signature, small=false
+                (3, 2),
+                (height - 1, 30),
+                (0, 3), // height, explicit aspect ratio
+                (3, 2),
+                (width - 1, 30), // width
+                (1, 1),
+                (1, 1), // default metadata and transform data
+            ])
+        };
+        let bytes = header_bits(width, height);
         let header = crate::api::read_header_with(&bytes, JxlDecoderLimits::unlimited()).unwrap();
         assert_eq!(header.info.size, (width as usize, height as usize));
         let bounded =
             JxlDecoderLimits::unlimited().with_still_codestream_level(JxlCodestreamLevel::Level10);
-        let error = crate::api::read_header_with(&bytes, bounded).unwrap_err();
-        assert!(matches!(
-            error.error(),
-            Error::ImageDimensionTooLarge(dimension) if *dimension == width
-        ));
+        for (bytes, axis) in [(&bytes, "width"), (&header_bits(height, width), "height")] {
+            let error = crate::api::read_header_with(bytes, bounded.clone()).unwrap_err();
+            assert!(matches!(
+                error.error(),
+                Error::LimitExceeded { resource, actual, limit }
+                    if *resource == axis && *actual == width && *limit == 1 << 18
+            ));
+        }
         let error = crate::api::read_header_with(
             &bytes,
             JxlDecoderLimits::unlimited().with_max_codestream_level(JxlCodestreamLevel::Level5),
