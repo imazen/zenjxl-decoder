@@ -356,45 +356,62 @@ impl JxlDecodeJob {
     }
 
     fn read_raw_metadata(&self, data: &[u8], info: &mut ImageInfo) -> CodecResult<()> {
-        let mut stream = false;
+        let mut has_metadata = false;
         for item in crate::api::JxlBoxes::new(data).map_err(native_error)? {
             self.pulse
                 .check()
                 .map_err(|reason| at!(CodecError::new(CODEC, reason.into())))?;
-            let Ok(item) = item else {
+            let Ok(item) = item else { break };
+            if matches!(&item.kind(), b"Exif" | b"xml " | b"hCdR" | b"jhgm")
+                || cfg!(feature = "brob") && &item.kind() == b"brob"
+            {
+                has_metadata = true;
                 break;
-            };
-            let body = item.payload();
-            match &item.kind() {
-                b"jxlc" | b"jxlp" => stream = true,
-                b"Exif" if stream && body.len() <= 16 << 20 && self.policy.resolve_exif(true) => {
-                    if let Some((offset, bytes)) = body.split_first_chunk::<4>()
-                        && let Some(tiff) = bytes.get(u32::from_be_bytes(*offset) as usize..)
-                    {
-                        info.embedded_metadata.exif = Some(Arc::from(tiff));
-                    }
-                }
-                b"xml " if stream && body.len() <= 16 << 20 && self.policy.resolve_xmp(true) => {
-                    info.embedded_metadata.xmp = Some(Arc::from(body));
-                }
-                b"hCdR" => {
-                    if let Some(description) = hdr::parse_description(body) {
-                        info.source_color.content_light_level = description.content_light_level;
-                        info.source_color.mastering_display = description.mastering;
-                    }
-                }
-                b"jhgm" => {
-                    if let Ok(parts) = crate::container::gain_map::GainMapParts::parse(body)
-                        && let Ok(gain) = hdr::describe_gain_map(parts.metadata, parts.codestream)
-                    {
-                        info.gain_map = GainMapPresence::Available(Box::new(gain));
-                    }
-                }
-                _ => {}
             }
+        }
+        if has_metadata
+            && let Some(bundle) = self.scan_trailer(data, info)?
+            && let Ok(gain) = hdr::metadata(&bundle)
+        {
+            info.gain_map = GainMapPresence::Available(Box::new(gain));
         }
         Ok(())
     }
+
+    fn scan_trailer(
+        &self,
+        mut input: &[u8],
+        info: &mut ImageInfo,
+    ) -> CodecResult<Option<crate::api::GainMapBundle>> {
+        let decoder = match crate::api::scan_frames_from(&mut input, self.options(false, false)) {
+            Ok(decoder) => decoder,
+            Err(error) if optional_trailer_error(error.error()) => return Ok(None),
+            Err(error) => return Err(native_error(error)),
+        };
+        self.drain_trailer(decoder, &mut input, info)
+    }
+
+    fn drain_trailer(
+        &self,
+        mut decoder: JxlDecoder<WithImageInfo>,
+        input: &mut &[u8],
+        info: &mut ImageInfo,
+    ) -> CodecResult<Option<crate::api::GainMapBundle>> {
+        match decoder.scan_trailer(input, &crate::api::NoPulse) {
+            Ok(_) => {}
+            Err(error) if optional_trailer_error(error.error()) => {}
+            Err(error) => return Err(native_error(error)),
+        }
+        self.add_metadata(&decoder, info);
+        Ok(decoder.take_gain_map())
+    }
+}
+
+fn optional_trailer_error(error: &Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorClass::InvalidBitstream | ErrorClass::Unsupported
+    )
 }
 
 impl<'a> DecodeJob<'a> for JxlDecodeJob {
@@ -463,6 +480,34 @@ impl<'a> DecodeJob<'a> for JxlDecodeJob {
         let mut prepared = self.prepare(data, &[], true)?;
         self.read_raw_metadata(data, &mut prepared.header.info)?;
         Ok(prepared.header.info)
+    }
+
+    fn probe_full(&self, data: &[u8]) -> CodecResult<ImageInfo> {
+        let mut info = self.prepare(data, &[], true)?.header.info;
+        let mut input = data;
+        let decoder = crate::api::scan_frames_from(&mut input, self.options(false, false))
+            .map_err(native_error)?;
+        let frames = decoder.scanned_frames();
+        let count = u32::try_from(frames.len())
+            .map_err(|_| native_error(at!(Error::ArithmeticOverflow)))?;
+        if let zencodec::ImageSequence::Animation {
+            frame_count,
+            random_access,
+            ..
+        } = &mut info.sequence
+        {
+            *frame_count = Some(count);
+            *random_access = frames
+                .iter()
+                .all(|frame| frame.is_keyframe && frame.seek_target.is_some());
+        }
+        self.limits.check_image_info(&info).map_err(limit_error)?;
+        if let Some(bundle) = self.drain_trailer(decoder, &mut input, &mut info)?
+            && let Ok(gain) = hdr::metadata(&bundle)
+        {
+            info.gain_map = GainMapPresence::Available(Box::new(gain));
+        }
+        Ok(info)
     }
 
     #[cfg(feature = "inventory")]
@@ -580,22 +625,10 @@ impl Decode for JxlDecode<'_> {
         let frame = complete(decoder.process(&mut input))?;
         let mut pixels = PixelBuf::new(width, height, format).map_err(buffer_error)?;
         let mut decoder = render(frame, &mut input, &mut pixels)?;
-        let bundle = if !decoder.has_more_frames() && decoder.is_container() {
-            match decoder.process(&mut input).map_err(native_error)? {
-                ProcessingResult::Complete { mut result } => {
-                    self.job.add_metadata(&result, &mut info);
-                    result.take_gain_map()
-                }
-                ProcessingResult::NeedsMoreInput { mut fallback, .. } => {
-                    self.job.add_metadata(&fallback, &mut info);
-                    fallback.take_gain_map()
-                }
-            }
+        let bundle = if decoder.is_container() {
+            self.job.drain_trailer(decoder, &mut input, &mut info)?
         } else {
             self.job.add_metadata(&decoder, &mut info);
-            if decoder.has_more_frames() {
-                self.job.read_raw_metadata(&self.data, &mut info)?;
-            }
             decoder.take_gain_map()
         };
         let (pixels, details, hdr_reservation) = hdr::finish_gain_map(

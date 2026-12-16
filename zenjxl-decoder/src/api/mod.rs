@@ -28,6 +28,8 @@ mod xyb_constants;
 
 pub use crate::image::JxlOutputBuffer;
 pub use color::*;
+#[cfg(feature = "zencodec")]
+pub(crate) use container::scan_frames_from;
 pub use container::{JxlBox, JxlBoxes, scan_frames};
 pub use convenience::{
     JxlImage, JxlImageInfo, decode, decode_with, read_header, read_header_with,

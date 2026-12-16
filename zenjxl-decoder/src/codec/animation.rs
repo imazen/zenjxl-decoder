@@ -61,7 +61,8 @@ impl JxlAnimationFrameDecoder {
         let mut input = data.as_ref();
         let mut decoder = complete(JxlDecoder::new(options).process(&mut input))?;
         let offset = data.len() - input.len();
-        let header = job.configure_header(&mut decoder, preferred, has_cms)?;
+        let mut header = job.configure_header(&mut decoder, preferred, has_cms)?;
+        job.read_raw_metadata(data.as_ref(), &mut header.info)?;
         let clock = decoder
             .basic_info()
             .animation

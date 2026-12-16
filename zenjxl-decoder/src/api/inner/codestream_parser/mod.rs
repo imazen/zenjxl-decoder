@@ -704,12 +704,12 @@ impl CodestreamParser {
 
                 if !self.skip_sections {
                     // Read sections up to the end of the current box.
-                    let mut available_codestream = match box_parser.get_more_codestream(input, stop)
-                    {
-                        Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
-                        Ok(c) => c as usize,
-                        Err(e) => return Err(e),
-                    };
+                    let mut available_codestream =
+                        match box_parser.get_frame_codestream(input, stop) {
+                            Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
+                            Ok(c) => c as usize,
+                            Err(e) => return Err(e),
+                        };
                     // `get_more_codestream` reports the codestream bytes left in the
                     // current box (u64::MAX for a bare codestream), not what the input
                     // can deliver now. Bound it by the bytes actually obtainable in this
@@ -816,7 +816,7 @@ impl CodestreamParser {
                         if to_skip == 0 {
                             break;
                         }
-                        let available_codestream = box_parser.get_more_codestream(input, stop)?;
+                        let available_codestream = box_parser.get_frame_codestream(input, stop)?;
                         let to_skip =
                             to_skip.min(available_codestream).min(usize::MAX as u64) as usize;
                         let skipped = if !box_parser.box_buffer.is_empty() {
@@ -925,7 +925,7 @@ impl CodestreamParser {
                 loop {
                     crate::error::check_stop(stop)?;
                     let file_read_before = box_parser.total_file_read;
-                    let available_codestream = match box_parser.get_more_codestream(input, stop) {
+                    let available_codestream = match box_parser.get_frame_codestream(input, stop) {
                         Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
                         Ok(c) => c as usize,
                         Err(e) => return Err(e),
