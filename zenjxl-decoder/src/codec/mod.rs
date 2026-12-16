@@ -574,7 +574,7 @@ impl Decode for JxlDecode<'_> {
         let mut decoder = render(frame, &mut input, &mut pixels)?;
         let bundle = if !decoder.has_more_frames() && decoder.is_container() {
             match decoder.process(&mut input).map_err(native_error)? {
-                ProcessingResult::Complete { result: mut result } => {
+                ProcessingResult::Complete { mut result } => {
                     self.job.add_metadata(&result, &mut info);
                     result.take_gain_map()
                 }
