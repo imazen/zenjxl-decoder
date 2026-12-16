@@ -34,6 +34,8 @@ libm = "0.2.16"
 brotli = { version = "9.1.5", default-features = false, features = ["std"], optional = true }
 zencodec = { version = "0.2.0", default-features = false, optional = true }
 zenmeta = { version = "0.1.0", default-features = false, optional = true }
+zenpixels = { version = "0.6.0", default-features = false, features = ["icc"], optional = true }
+zenpixels-convert = { version = "0.6.1", default-features = false, optional = true }
 
 [dev-dependencies]
 # `testable_dispatch` lets tests/cross_tier_determinism.rs disable SIMD tokens
@@ -84,6 +86,7 @@ cms = ["std", "dep:lcms"]
 brob = ["std", "dep:brotli"]
 jpeg = ["brob"]
 metadata-rewrite = ["dep:zencodec", "dep:zenmeta", "zenmeta/rewrite", "zenmeta/gainmap"]
+zencodec = ["dep:zencodec", "dep:zenpixels", "dep:zenpixels-convert"]
 # Dev-only: re-exports the pub(crate) transform kernels so benches/kernel_tiers.rs
 # can instantiate them against each SIMD descriptor. Never enable in a published
 # build — it is not public API.
