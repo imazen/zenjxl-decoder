@@ -366,6 +366,27 @@ impl JxlDecoderInner {
         self.codestream_parser.rewind().is_some()
     }
 
+    // Used only after a complete visible frame, when the caller needs metadata
+    // at the end of the remaining codestream and will not resume pixel rendering.
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn scan_trailer(
+        &mut self,
+        input: &mut impl super::JxlBitstreamInput,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Option<usize>> {
+        self.options.scan_frames_only = true;
+        loop {
+            let draining = !self.has_more_frames();
+            match self.process_with_pulse(input, None, pulse)? {
+                super::ProcessingResult::Complete { .. } if draining => return Ok(None),
+                super::ProcessingResult::Complete { .. } => {}
+                super::ProcessingResult::NeedsMoreInput { size_hint, .. } => {
+                    return Ok(Some(size_hint));
+                }
+            }
+        }
+    }
+
     pub fn has_more_frames(&self) -> bool {
         self.codestream_parser.has_more_frames
     }

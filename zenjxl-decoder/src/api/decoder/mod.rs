@@ -330,6 +330,15 @@ impl JxlDecoder<Initialized> {
 }
 
 impl JxlDecoder<WithImageInfo> {
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn scan_trailer(
+        &mut self,
+        input: &mut impl JxlBitstreamInput,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Option<usize>> {
+        self.inner.scan_trailer(input, pulse)
+    }
+
     /// Reserve storage for an output buffer allocated by the caller.
     ///
     /// Reserve its full byte length, including any row padding, before

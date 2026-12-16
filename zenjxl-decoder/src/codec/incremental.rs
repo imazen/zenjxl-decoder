@@ -20,7 +20,8 @@ use crate::api::{
 use super::{
     CodecError, Error, ImageInfo, JxlDecodeJob, JxlDecoder, JxlOutputBuffer, OutputHeader,
     OutputInfo, PixelBuf, PixelFormat, ProcessingResult, WithFrameInfo, WithImageInfo,
-    applied_orientation, buffer_error, finish_pixels, limit_error, native_error, output_bytes,
+    applied_orientation, buffer_error, finish_pixels, limit_error, native_error,
+    optional_trailer_error, output_bytes,
 };
 
 type StepResult = Result<Progress, StepError<At<CodecError>>>;
@@ -247,9 +248,7 @@ impl JxlIncrementalDecoder {
                         .process_with_pulse(&mut chunk, &mut [output], pulse)
                         .map_err(step_error)?
                     {
-                        ProcessingResult::Complete { result }
-                            if result.is_container() && !result.has_more_frames() =>
-                        {
+                        ProcessingResult::Complete { result } if result.is_container() => {
                             self.state = State::Trailing(result, storage);
                         }
                         ProcessingResult::Complete { result } => {
@@ -288,22 +287,19 @@ impl JxlIncrementalDecoder {
                         }
                     }
                 }
-                State::Trailing(decoder, storage) => match decoder
-                    .process_with_pulse(&mut chunk, pulse)
-                    .map_err(step_error)?
-                {
-                    ProcessingResult::Complete { result } => {
-                        break self.deliver(result, storage, sink, &output_pulse)?;
+                State::Trailing(mut decoder, storage) => {
+                    match decoder.scan_trailer(&mut chunk, pulse) {
+                        Ok(Some(size_hint)) if !chunk.eof => {
+                            self.state = State::Trailing(decoder, storage);
+                            self.need(&chunk, offered, size_hint)?;
+                            break Event::Need;
+                        }
+                        Ok(_) => {}
+                        Err(error) if optional_trailer_error(error.error()) => {}
+                        Err(error) => return Err(step_error(error)),
                     }
-                    ProcessingResult::NeedsMoreInput {
-                        fallback,
-                        size_hint,
-                    } => {
-                        self.state = State::Trailing(fallback, storage);
-                        self.need(&chunk, offered, size_hint)?;
-                        break Event::Need;
-                    }
-                },
+                    break self.deliver(decoder, storage, sink, &output_pulse)?;
+                }
                 State::Finish => {
                     sink.finish().map_err(StepError::Sink)?;
                     self.state = State::Done;
