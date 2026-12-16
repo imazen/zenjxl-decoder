@@ -80,6 +80,8 @@ use libm as _;
 whereat::define_at_crate_info!(path = "zenjxl-decoder/");
 
 pub mod api;
+#[cfg(feature = "metadata-rewrite")]
+pub mod metadata;
 pub use api::{
     Error, ErrorClass, JxlDecoderLimits, JxlDecoderOptions, JxlImage, JxlImageInfo, Result, decode,
     decode_with, read_header, read_header_with, read_header_with_options,
