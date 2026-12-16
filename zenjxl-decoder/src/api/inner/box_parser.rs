@@ -292,6 +292,20 @@ impl BoxParser {
         result
     }
 
+    // Frame parsing may still have buffered codestream bytes after the last
+    // container payload was read. Leave subsequent boxes for trailer draining.
+    pub(super) fn get_frame_codestream(
+        &mut self,
+        input: &mut dyn JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<u64> {
+        if self.codestream_ended() {
+            Ok(0)
+        } else {
+            self.get_more_codestream(input, stop)
+        }
+    }
+
     /// Parses the boxes after the codestream: skips whatever is left of the
     /// current codestream box (bytes the image no longer needs, such as junk
     /// after the last frame) and carries on with the next box, until the end
