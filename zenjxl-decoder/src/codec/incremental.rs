@@ -3,14 +3,14 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::mem;
 use enough::Stop;
 
 use whereat::{At, at};
 use zencodec::decode::{
     BatchMeta, DecodeDetails, DecodeRowSink, Event, IncrementalDecode, Input, InputRequest,
-    MetadataUpdate, Progress, StepError,
+    MetadataUpdate, Progress, RowStrip, StepError,
 };
 
 use crate::api::{
@@ -31,6 +31,7 @@ type StepResult = Result<Progress, StepError<At<CodecError>>>;
 /// Final rows become available after the first composited frame is complete.
 /// A final container frame also drains trailing metadata before delivering rows.
 /// Sinks that accept provisional rows can receive previews in a stable integer format.
+/// A complete integer frame can also use a compatible direct-write sink loan.
 pub struct JxlIncrementalDecoder {
     job: JxlDecodeJob,
     state: State,
@@ -43,6 +44,7 @@ pub struct JxlIncrementalDecoder {
     has_cms: bool,
     details: Option<DecodeDetails>,
     preview_pass: u16,
+    began: bool,
 }
 
 struct FrameStorage {
@@ -77,6 +79,7 @@ impl JxlDecodeJob {
             request: None,
             details: None,
             preview_pass: 0,
+            began: false,
         }
     }
 }
@@ -221,6 +224,28 @@ impl JxlIncrementalDecoder {
                         .map_err(step_error)?
                     {
                         ProcessingResult::Complete { result } => {
+                            let direct = chunk.eof
+                                && sink.prefers_direct_write()
+                                && header.extra_orientation.is_identity()
+                                && self.job.gain_map_render == super::GainMapRender::BaseOnly
+                                && !self.job.extract_gain_map
+                                && matches!(
+                                    header.format.layout().sample(),
+                                    zenpixels::SampleType::U8 | zenpixels::SampleType::U16
+                                );
+                            if direct {
+                                sink.begin(width, height, header.format.clone())
+                                    .map_err(StepError::Sink)?;
+                                self.began = true;
+                                if sink.max_buffer_rows().get() >= height {
+                                    break self.render_direct(
+                                        result,
+                                        &mut chunk,
+                                        sink,
+                                        &output_pulse,
+                                    )?;
+                                }
+                            }
                             let pixels = PixelBuf::new(width, height, header.format.clone())
                                 .map_err(buffer_error)
                                 .map_err(StepError::Codec)?;
@@ -273,8 +298,9 @@ impl JxlIncrementalDecoder {
                                     .flush_pixels_with_pulse(&mut [storage.output()?], pulse)
                                     .map_err(step_error)?
                             {
-                                if self.preview_pass == 0 {
+                                if !self.began {
                                     begin(sink, &storage.pixels)?;
+                                    self.began = true;
                                 }
                                 let meta = BatchMeta::new(0, false).with_pass(self.preview_pass);
                                 self.preview_pass = self.preview_pass.saturating_add(1);
@@ -313,6 +339,71 @@ impl JxlIncrementalDecoder {
         let consumed = offered - chunk.bytes.len();
         self.next_offset += consumed as u64;
         Ok(Progress::new(consumed, event))
+    }
+
+    fn render_direct(
+        &mut self,
+        frame: JxlDecoder<WithFrameInfo>,
+        chunk: &mut Chunk<'_>,
+        sink: &mut dyn DecodeRowSink,
+        pulse: &dyn Pulse,
+    ) -> Result<Event, StepError<At<CodecError>>> {
+        let header = self.header.as_mut().unwrap();
+        let (width, height) = header.native_size;
+        let meta = BatchMeta::final_rows(0);
+        let mut view = sink
+            .provide_next_buffer(RowStrip::new(0, width, height), &header.format)
+            .map_err(StepError::Sink)?;
+        if view.width() != width || view.height() != height || view.format() != &header.format {
+            return Err(StepError::Sink(
+                "sink returned a different output descriptor".into(),
+            ));
+        }
+        let bytes_per_row = width as usize * header.format.layout().bytes_per_pixel();
+        let align = header.format.layout().sample().min_alignment();
+        let decoder = if let Some((bytes, stride)) = view.as_strided_mut()
+            && bytes.as_ptr().align_offset(align) == 0
+            && stride.is_multiple_of(align)
+        {
+            let output =
+                JxlOutputBuffer::new_with_stride(bytes, height as usize, bytes_per_row, stride);
+            finish_frame(frame, chunk, output, pulse)?
+        } else {
+            let mut pixels = PixelBuf::new(width, height, header.format.clone())
+                .map_err(buffer_error)
+                .map_err(StepError::Codec)?;
+            let stride = pixels.row_bytes();
+            let data = pixels
+                .try_cow_contiguous_transmute_mut::<u8>()
+                .map_err(buffer_error)
+                .map_err(StepError::Codec)?;
+            let output = JxlOutputBuffer::new(data, height as usize, stride);
+            let decoder = finish_frame(frame, chunk, output, pulse)?;
+            for row in 0..height {
+                view.row_mut(row).copy_from_slice(pixels.as_view().row(row));
+            }
+            decoder
+        };
+        let mut decoder = decoder;
+        if decoder.is_container() {
+            match decoder.scan_trailer(chunk, pulse) {
+                Ok(_) => {}
+                Err(error) if optional_trailer_error(error.error()) => {}
+                Err(error) => return Err(step_error(error)),
+            }
+        }
+        self.job.add_metadata(&decoder, &mut header.info);
+        header.info.gain_map = match decoder.take_gain_map() {
+            Some(bundle) => match super::hdr::metadata(&bundle) {
+                Ok(metadata) => zencodec::gainmap::GainMapPresence::Available(Box::new(metadata)),
+                Err(_) => header.info.gain_map.clone(),
+            },
+            None => zencodec::gainmap::GainMapPresence::Absent,
+        };
+        self.details = Some(DecodeDetails::new(header.info.clone()));
+        pulse.check().map_err(StepError::Cancelled)?;
+        self.state = State::Finish;
+        Ok(Event::Rows { meta, rows: height })
     }
 
     fn need(
@@ -372,7 +463,7 @@ impl JxlIncrementalDecoder {
         header.info = details.info.clone();
         self.output_info.as_mut().unwrap().native_format = pixels.format().clone();
         self.details = Some(details);
-        if self.preview_pass == 0 {
+        if !self.began {
             begin(sink, &pixels)?;
         }
         let event = push(sink, BatchMeta::final_rows(0), &pixels)?;
@@ -392,6 +483,23 @@ impl FrameStorage {
             .map_err(buffer_error)
             .map_err(StepError::Codec)?;
         Ok(JxlOutputBuffer::new(bytes, height, stride))
+    }
+}
+
+fn finish_frame(
+    frame: JxlDecoder<WithFrameInfo>,
+    chunk: &mut Chunk<'_>,
+    output: JxlOutputBuffer<'_>,
+    pulse: &dyn Pulse,
+) -> Result<JxlDecoder<WithImageInfo>, StepError<At<CodecError>>> {
+    match frame
+        .process_with_pulse(chunk, &mut [output], pulse)
+        .map_err(step_error)?
+    {
+        ProcessingResult::Complete { result } => Ok(result),
+        ProcessingResult::NeedsMoreInput { size_hint, .. } => {
+            Err(step_error(at!(Error::OutOfBounds(size_hint))))
+        }
     }
 }
 

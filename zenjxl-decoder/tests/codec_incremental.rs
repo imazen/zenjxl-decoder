@@ -147,3 +147,97 @@ fn packet_driver_observes_provisional_rows_and_exact_final_output() {
         expected.pixels().as_contiguous_bytes()
     );
 }
+
+struct PaddedLoan {
+    bytes: Vec<u8>,
+    padding: usize,
+    row_bytes: usize,
+    begins: usize,
+    loans: usize,
+    finishes: usize,
+}
+
+impl DecodeRowSink for PaddedLoan {
+    fn prefers_direct_write(&self) -> bool {
+        true
+    }
+
+    fn begin(&mut self, width: u32, height: u32, format: PixelFormat) -> Result<(), SinkError> {
+        self.begins += 1;
+        self.row_bytes = width as usize * format.layout().bytes_per_pixel();
+        self.bytes
+            .resize(height as usize * (self.row_bytes + self.padding), 0xa5);
+        Ok(())
+    }
+
+    fn provide_next_buffer(
+        &mut self,
+        strip: RowStrip,
+        format: &PixelFormat,
+    ) -> Result<PixelViewMut<'_>, SinkError> {
+        self.loans += 1;
+        assert_eq!(strip.y, 0);
+        PixelViewMut::new(
+            &mut self.bytes,
+            strip.width,
+            strip.height,
+            self.row_bytes + self.padding,
+            format.clone(),
+        )
+        .map_err(|error| error.to_string().into())
+    }
+
+    fn push_rows(&mut self, _: BatchMeta, _: PixelView<'_>) -> Result<(), SinkError> {
+        panic!("the declared direct loan should be used");
+    }
+
+    fn finish(&mut self) -> Result<(), SinkError> {
+        self.finishes += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn direct_sink_uses_one_padded_loan_and_preserves_padding() {
+    let rgb8 = include_bytes!("testdata/plain-cursor/gradient_rgb8.jxl");
+    let gray16 = include_bytes!("testdata/plain-cursor/gradient_gray16.jxl");
+    for (data, padding) in [(&rgb8[..], 16), (&gray16[..], 16), (&gray16[..], 17)] {
+        let config =
+            JxlDecoderConfig::new().with_max_still_codestream_level(JxlCodestreamLevel::Level10);
+        let expected = config.clone().decode(data).unwrap();
+        let mut decoder = config.job().incremental_decoder(&[]);
+        let mut sink = PaddedLoan {
+            bytes: Vec::new(),
+            padding,
+            row_bytes: 0,
+            begins: 0,
+            loans: 0,
+            finishes: 0,
+        };
+        let mut offset = 0;
+        loop {
+            let progress = decoder
+                .step(
+                    Input::new(offset as u64, &data[offset..]).with_total_len(data.len() as u64),
+                    &mut sink,
+                    None,
+                )
+                .unwrap();
+            offset += progress.consumed;
+            if progress.event.is_done() {
+                break;
+            }
+            assert!(!matches!(progress.event, Event::Need));
+        }
+        assert_eq!((sink.begins, sink.loans, sink.finishes), (1, 1, 1));
+        let packed = expected.pixels().as_contiguous_bytes().unwrap();
+        for (actual, expected) in sink
+            .bytes
+            .chunks_exact(sink.row_bytes + padding)
+            .zip(packed.chunks_exact(sink.row_bytes))
+        {
+            assert_eq!(&actual[..sink.row_bytes], expected);
+            assert!(actual[sink.row_bytes..].iter().all(|&value| value == 0xa5));
+        }
+    }
+}
