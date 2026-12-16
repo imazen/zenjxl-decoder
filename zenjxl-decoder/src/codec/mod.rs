@@ -8,13 +8,13 @@
 mod pixels;
 
 use alloc::{borrow::Cow, boxed::Box, sync::Arc, vec::Vec};
-use core::fmt;
 use whereat::{At, at};
 use zencodec::{
-    CodecError, DecodePolicy, ErrorCategory, ImageFormat, ImageInfo, OrientationHint,
-    ResourceLimits, SharedPulse, UnsupportedOperation,
+    CodecError, ErrorCategory, ImageFormat, ImageInfo, OrientationHint, ResourceLimits,
+    SharedPulse, UnsupportedOperation,
     decode::{
-        Decode, DecodeCapabilities, DecodeJob, DecodeOutput, DecoderConfig, OutputInfo, Unsupported,
+        Decode, DecodeCapabilities, DecodeJob, DecodeOutput, DecodePolicy, DecoderConfig,
+        OutputInfo, Unsupported,
     },
     errors::{ImageError, InternalKind, RequestError, ResourceError, UnsupportedImageKind},
     estimate::{ComputeEnvironment, ImageCharacteristics, ResourceEstimate, ThreadingInformation},
@@ -57,18 +57,8 @@ enum Cms {
     Custom(SharedCms),
 }
 
-impl fmt::Debug for Cms {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Default => "Default",
-            Self::Disabled => "Disabled",
-            Self::Custom(_) => "Custom",
-        })
-    }
-}
-
 /// Reusable JPEG XL decode configuration.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct JxlDecoderConfig {
     still_level: JxlCodestreamLevel,
     cms: Cms,
