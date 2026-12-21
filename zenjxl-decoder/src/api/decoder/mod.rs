@@ -41,7 +41,7 @@ pub struct JxlDecoder<State: JxlState> {
 }
 
 #[cfg(test)]
-pub type FrameCallback = dyn FnMut(&Frame, usize) -> Result<()>;
+pub type FrameCallback = dyn FnMut(&Frame, usize) -> Result<()> + Send;
 
 /// One visible frame discovered while decoding or scanning an image
 /// (upstream jxl-rs #678 design).
@@ -296,6 +296,16 @@ impl JxlDecoder<Initialized> {
         Self::wrap_inner(Box::new(JxlDecoderInner::new(options)))
     }
 
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn with_memory_tracker(
+        options: JxlDecoderOptions,
+        tracker: crate::util::MemoryTracker,
+    ) -> Self {
+        Self::wrap_inner(Box::new(JxlDecoderInner::with_memory_tracker(
+            options, tracker,
+        )))
+    }
+
     pub fn process(
         mut self,
         input: &mut impl JxlBitstreamInput,
@@ -320,6 +330,24 @@ impl JxlDecoder<Initialized> {
 }
 
 impl JxlDecoder<WithImageInfo> {
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn scan_trailer(
+        &mut self,
+        input: &mut impl JxlBitstreamInput,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Option<usize>> {
+        self.inner.scan_trailer(input, pulse)
+    }
+
+    /// Reserve storage for an output buffer allocated by the caller.
+    ///
+    /// Reserve its full byte length, including any row padding, before
+    /// allocating it. Subsequent frame work shares the remaining budget.
+    /// Drop the returned guard to release the charge.
+    pub fn reserve_output_bytes(&self, bytes: u64) -> Result<super::JxlOutputReservation> {
+        super::JxlOutputReservation::new(self.memory_tracker(), bytes)
+    }
+
     /// Obtains the image's basic information.
     pub fn basic_info(&self) -> &JxlBasicInfo {
         self.inner.basic_info().unwrap()

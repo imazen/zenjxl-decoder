@@ -8,6 +8,7 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 mod color;
+mod container;
 mod convenience;
 mod data_types;
 #[cfg(not(test))]
@@ -21,23 +22,33 @@ mod input;
 #[cfg(feature = "cms")]
 mod lcms_wrapper;
 mod options;
+mod resources;
 mod signature;
 mod xyb_constants;
 
 pub use crate::image::JxlOutputBuffer;
 pub use color::*;
-pub use convenience::{JxlImage, JxlImageInfo, decode, decode_with, read_header, read_header_with};
+#[cfg(feature = "zencodec")]
+pub(crate) use container::scan_frames_from;
+pub use container::{JxlBox, JxlBoxes, scan_frames};
+pub use convenience::{
+    JxlImage, JxlImageInfo, decode, decode_with, read_header, read_header_with,
+    read_header_with_options,
+};
 #[cfg(feature = "jpeg")]
 pub use convenience::{reconstruct_jpeg, reconstruct_jpeg_with};
 pub use data_types::*;
 pub use decoder::*;
 pub use enough::{Stop, StopReason, Unstoppable};
 pub use how_far::{NoPulse, Pulse, SharedPulse, StopOnly, WithStop};
+#[cfg(feature = "inventory")]
+pub(crate) use inner::BoxAudit;
 pub(crate) use inner::JxlDecoderInner;
 pub use input::*;
 #[cfg(feature = "cms")]
 pub use lcms_wrapper::*;
 pub use options::*;
+pub use resources::{JxlDecodeEstimate, JxlOutputReservation};
 pub use signature::*;
 
 // Error types

@@ -273,7 +273,7 @@ pub struct Frame {
     #[cfg(test)]
     use_simple_pipeline: bool,
     #[cfg(test)]
-    render_pipeline: Option<Box<dyn core::any::Any>>,
+    render_pipeline: Option<Box<dyn core::any::Any + Send>>,
     #[cfg(not(test))]
     render_pipeline: Option<Box<crate::render::LowMemoryRenderPipeline>>,
     reference_frame_data: Option<Vec<Image<f32>>>,
@@ -678,7 +678,7 @@ mod test {
 
     fn decode(
         bytes: &[u8],
-        verify: impl Fn(&Frame, usize) -> Result<()> + 'static,
+        verify: impl Fn(&Frame, usize) -> Result<()> + Send + 'static,
     ) -> Result<usize> {
         crate::api::tests::decode(bytes, usize::MAX, false, false, Some(Box::new(verify)))
             .map(|x| x.0)

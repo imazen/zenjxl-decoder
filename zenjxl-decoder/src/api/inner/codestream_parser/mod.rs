@@ -47,6 +47,7 @@ use crate::{
         toc::IncrementalTocReader,
     },
     icc::IncrementalIccReader,
+    util::MemoryTracker,
 };
 
 mod non_section;
@@ -140,6 +141,7 @@ pub(super) struct CodestreamParser {
     // TODO(veluca): this would probably be cleaner with some kind of state enum.
     pub(super) file_header: Option<FileHeader>,
     icc_parser: Option<IncrementalIccReader>,
+    pub(super) memory_tracker: MemoryTracker,
     // These fields are populated once image information is available.
     pub(super) decoder_state: Option<DecoderState>,
     pub(super) basic_info: Option<JxlBasicInfo>,
@@ -295,10 +297,11 @@ impl CodestreamParser {
         r
     }
 
-    pub(super) fn new() -> Self {
+    pub(super) fn new(memory_tracker: MemoryTracker) -> Self {
         Self {
             file_header: None,
             icc_parser: None,
+            memory_tracker,
             decoder_state: None,
             basic_info: None,
             animation: None,
@@ -385,7 +388,7 @@ impl CodestreamParser {
     pub(super) fn rewind(&mut self) -> Option<JxlPixelFormat> {
         let pixel_format = self.pixel_format.take();
         let parsed_frame_headers = self.parsed_frame_headers;
-        *self = Self::new();
+        *self = Self::new(self.memory_tracker.clone());
         self.parsed_frame_headers = parsed_frame_headers;
         self.pixel_format = pixel_format.clone();
         pixel_format
@@ -569,6 +572,7 @@ impl CodestreamParser {
             &mut state,
             decode_options,
             &self.embedded_color_profile,
+            &self.memory_tracker,
         );
         state.visible_frame_index = target.point.visible_counter;
         state.nonvisible_frame_index = target.point.nonvisible_counter;
@@ -633,6 +637,7 @@ impl CodestreamParser {
                     &mut new_state,
                     decode_options,
                     &self.embedded_color_profile,
+                    &self.memory_tracker,
                 );
                 self.decoder_state = Some(new_state);
             }
@@ -699,12 +704,12 @@ impl CodestreamParser {
 
                 if !self.skip_sections {
                     // Read sections up to the end of the current box.
-                    let mut available_codestream = match box_parser.get_more_codestream(input, stop)
-                    {
-                        Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
-                        Ok(c) => c as usize,
-                        Err(e) => return Err(e),
-                    };
+                    let mut available_codestream =
+                        match box_parser.get_frame_codestream(input, stop) {
+                            Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
+                            Ok(c) => c as usize,
+                            Err(e) => return Err(e),
+                        };
                     // `get_more_codestream` reports the codestream bytes left in the
                     // current box (u64::MAX for a bare codestream), not what the input
                     // can deliver now. Bound it by the bytes actually obtainable in this
@@ -811,7 +816,7 @@ impl CodestreamParser {
                         if to_skip == 0 {
                             break;
                         }
-                        let available_codestream = box_parser.get_more_codestream(input, stop)?;
+                        let available_codestream = box_parser.get_frame_codestream(input, stop)?;
                         let to_skip =
                             to_skip.min(available_codestream).min(usize::MAX as u64) as usize;
                         let skipped = if !box_parser.box_buffer.is_empty() {
@@ -920,7 +925,7 @@ impl CodestreamParser {
                 loop {
                     crate::error::check_stop(stop)?;
                     let file_read_before = box_parser.total_file_read;
-                    let available_codestream = match box_parser.get_more_codestream(input, stop) {
+                    let available_codestream = match box_parser.get_frame_codestream(input, stop) {
                         Err(e) if matches!(e.error(), Error::OutOfBounds(_)) => 0,
                         Ok(c) => c as usize,
                         Err(e) => return Err(e),
@@ -1244,7 +1249,7 @@ mod jpeg_drain_tests {
         let buffered_before = box_parser.box_buffer.len();
         let slice_len_before = slice.len();
 
-        let mut cs_parser = CodestreamParser::new();
+        let mut cs_parser = CodestreamParser::new(MemoryTracker::unlimited());
         cs_parser.jpeg_recon = Some(empty_jpeg_data());
         cs_parser.has_more_frames = true;
 

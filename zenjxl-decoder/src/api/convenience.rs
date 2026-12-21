@@ -24,7 +24,8 @@
 
 use super::{
     GainMapBundle, JxlBasicInfo, JxlColorProfile, JxlColorType, JxlDataFormat, JxlDecoder,
-    JxlDecoderLimits, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat, ProcessingResult, states,
+    JxlDecoderLimits, JxlDecoderOptions, JxlOutputBuffer, JxlOutputReservation, JxlPixelFormat,
+    ProcessingResult, states,
 };
 use crate::error::{Error, Result};
 use crate::headers::extra_channels::ExtraChannel;
@@ -275,8 +276,15 @@ fn decode_with_inner(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImage
     };
 
     // Copy to tightly packed Vec<u8>
-    let total_bytes = row_bytes * height;
-    let mut pixels = Vec::with_capacity(total_bytes);
+    drop(extra_outputs);
+    let total_bytes = row_bytes
+        .checked_mul(height)
+        .ok_or_else(|| at!(Error::ImageSizeTooLarge(width, height)))?;
+    let _packed_output = JxlOutputReservation::new(tracker, total_bytes as u64)?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(total_bytes)
+        .map_err(|error| at!(Error::OutOfMemory(error)))?;
     for y in 0..height {
         pixels.extend_from_slice(output.row(y));
     }
@@ -422,13 +430,16 @@ pub fn read_header(data: &[u8]) -> Result<JxlImageInfo> {
 
 /// Read image metadata with custom security limits.
 pub fn read_header_with(data: &[u8], limits: JxlDecoderLimits) -> Result<JxlImageInfo> {
-    let mut input: &[u8] = data;
-    let options = JxlDecoderOptions {
-        limits,
-        ..JxlDecoderOptions::default()
-    };
-    let decoder = JxlDecoder::<states::Initialized>::new(options);
-    let decoder = match decoder.process(&mut input)? {
+    read_header_with_options(data, JxlDecoderOptions::default().with_limits(limits))
+}
+
+/// Read the image header using the configured orientation, limits and pulse.
+///
+/// Returns the source profile and image metadata without reading frame
+/// headers or allocating pixel buffers.
+pub fn read_header_with_options(data: &[u8], options: JxlDecoderOptions) -> Result<JxlImageInfo> {
+    let mut input = data;
+    let decoder = match JxlDecoder::<states::Initialized>::new(options).process(&mut input)? {
         ProcessingResult::Complete { result } => result,
         ProcessingResult::NeedsMoreInput { .. } => {
             return Err(at!(Error::OutOfBounds(0)));

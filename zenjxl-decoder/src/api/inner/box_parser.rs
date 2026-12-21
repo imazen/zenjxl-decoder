@@ -7,6 +7,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 use whereat::at;
 
 use crate::container::frame_index::FrameIndexBox;
+use crate::container::framing::BoxHeader;
 use crate::container::gain_map::GainMapBundle;
 use crate::error::{Error, Result};
 
@@ -143,6 +144,18 @@ impl JxlBitstreamInput for CountingInput<'_> {
     }
 }
 
+/// File positions from successful native parsing and the first rejected box.
+#[cfg(feature = "inventory")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BoxAudit {
+    active: Option<u64>,
+    pub(crate) rejected: Option<u64>,
+    pub(crate) exif: Option<u64>,
+    pub(crate) xmp: Option<u64>,
+    pub(crate) hdr: Option<u64>,
+    pub(crate) gain: Option<u64>,
+}
+
 pub(super) struct BoxParser {
     pub(super) box_buffer: SmallBuffer,
     /// Total bytes ever pulled from the caller's input (through
@@ -185,6 +198,8 @@ pub(super) struct BoxParser {
     /// only when buffering container payloads) so short reads never repeatedly
     /// zero a slice proportional to already-buffered payload length.
     read_scratch: Vec<u8>,
+    #[cfg(feature = "inventory")]
+    pub(super) audit: BoxAudit,
 }
 
 impl BoxParser {
@@ -208,6 +223,8 @@ impl BoxParser {
             is_container: false,
             ooo_jxlp: OooJxlp::default(),
             read_scratch: Vec::new(),
+            #[cfg(feature = "inventory")]
+            audit: BoxAudit::default(),
         }
     }
 
@@ -288,7 +305,29 @@ impl BoxParser {
         let result = self.get_more_codestream_impl(&mut counting, stop);
         self.total_file_read += counting.count;
         self.record_entered_codestream_box();
+        #[cfg(feature = "inventory")]
+        if let Err(error) = &result
+            && !matches!(error.error(), Error::OutOfBounds(_))
+            && error.error().kind() == crate::error::ErrorClass::InvalidBitstream
+            && self.audit.rejected.is_none()
+        {
+            self.audit.rejected = self.audit.active;
+        }
         result
+    }
+
+    // Frame parsing may still have buffered codestream bytes after the last
+    // container payload was read. Leave subsequent boxes for trailer draining.
+    pub(super) fn get_frame_codestream(
+        &mut self,
+        input: &mut dyn JxlBitstreamInput,
+        stop: &dyn enough::Stop,
+    ) -> Result<u64> {
+        if self.codestream_ended() {
+            Ok(0)
+        } else {
+            self.get_more_codestream(input, stop)
+        }
     }
 
     /// Parses the boxes after the codestream: skips whatever is left of the
@@ -565,6 +604,10 @@ impl BoxParser {
                     )? {
                         // Parse the buffered gain map bundle.
                         self.gain_map = Some(GainMapBundle::parse(buf)?);
+                        #[cfg(feature = "inventory")]
+                        {
+                            self.audit.gain = self.audit.active;
+                        }
                         self.state = ParseState::BoxNeeded;
                     }
                 }
@@ -583,7 +626,7 @@ impl BoxParser {
                             // (big-endian u32). Strip it in place to return raw EXIF/TIFF data.
                             let mut buf = core::mem::take(buf);
                             if strip_exif_offset(&mut buf) {
-                                self.exif = Some(buf);
+                                self.set_exif(buf);
                             }
                             self.state = status.next_state();
                         }
@@ -600,7 +643,8 @@ impl BoxParser {
                     )? {
                         MetadataFill::More => {}
                         status => {
-                            self.xmp = Some(core::mem::take(buf));
+                            let payload = core::mem::take(buf);
+                            self.set_xmp(payload);
                             self.state = status.next_state();
                         }
                     }
@@ -619,6 +663,10 @@ impl BoxParser {
                             let payload = core::mem::take(buf);
                             if self.hcdr.is_none() && is_valid_hcdr_len(payload.len()) {
                                 self.hcdr = Some(payload);
+                                #[cfg(feature = "inventory")]
+                                {
+                                    self.audit.hdr = self.audit.active;
+                                }
                             }
                             self.state = ParseState::BoxNeeded;
                         }
@@ -648,8 +696,8 @@ impl BoxParser {
                                 match &buf[0..4] {
                                     // Same handling as a raw Exif box: strip the
                                     // 4-byte TIFF-header offset in place.
-                                    b"Exif" if strip_exif_offset(&mut out) => self.exif = Some(out),
-                                    b"xml " => self.xmp = Some(out),
+                                    b"Exif" if strip_exif_offset(&mut out) => self.set_exif(out),
+                                    b"xml " => self.set_xmp(out),
                                     _ => {}
                                 }
                             }
@@ -672,40 +720,27 @@ impl BoxParser {
                         self.state = ParseState::Exhausted;
                         return Ok(0);
                     }
-                    let min_len = match &self.box_buffer[..] {
-                        [0, 0, 0, 1, ..] => 16,
-                        _ => 8,
-                    };
-                    if self.box_buffer.len() < min_len {
-                        return Err(at!(Error::OutOfBounds(min_len - self.box_buffer.len())));
+                    #[cfg(feature = "inventory")]
+                    {
+                        self.audit.active =
+                            Some(self.total_file_read + input.count - self.box_buffer.len() as u64);
                     }
-                    let ty: [_; 4] = self.box_buffer[4..8].try_into().unwrap();
+                    let header = BoxHeader::parse(&self.box_buffer)?;
+                    let min_len = header.header_len;
+                    let ty = header.kind;
                     let extra_len = if &ty == b"jxlp" { 4 } else { 0 };
                     if self.box_buffer.len() < min_len + extra_len {
                         return Err(at!(Error::OutOfBounds(
                             min_len + extra_len - self.box_buffer.len(),
                         )));
                     }
-                    let box_len = match &self.box_buffer[..] {
-                        [0, 0, 0, 1, ..] => {
-                            u64::from_be_bytes(self.box_buffer[8..16].try_into().unwrap())
-                        }
-                        _ => u32::from_be_bytes(self.box_buffer[0..4].try_into().unwrap()) as u64,
-                    };
                     // ISOBMFF: a box size of 0 means "extends to the end of the
                     // file" -- for any box type, as libjxl handles it (decode.cc);
                     // every consumer below treats u64::MAX as "until EOF". A box
                     // whose size equals its header size is a legal empty box
                     // (libjxl only rejects `box_size < header_size`); the fork used
                     // to reject both with InvalidBox. (jxl-rs #828)
-                    let content_len = if box_len == 0 {
-                        u64::MAX
-                    } else {
-                        if box_len < (min_len + extra_len) as u64 {
-                            return Err(at!(Error::InvalidBox));
-                        }
-                        box_len - min_len as u64 - extra_len as u64
-                    };
+                    let content_len = header.payload_len(extra_len)?.unwrap_or(u64::MAX);
                     // ISO/IEC 18181-2: `ftyp` is the second box, exactly once
                     // (libjxl: "the second box must be the ftyp box").
                     if self.ooo_jxlp.ftyp_seen == (&ty == b"ftyp") {
@@ -899,6 +934,22 @@ impl BoxParser {
                     self.box_buffer.consume(min_len + extra_len);
                 }
             }
+        }
+    }
+
+    fn set_exif(&mut self, data: Vec<u8>) {
+        self.exif = Some(data);
+        #[cfg(feature = "inventory")]
+        {
+            self.audit.exif = self.audit.active;
+        }
+    }
+
+    fn set_xmp(&mut self, data: Vec<u8>) {
+        self.xmp = Some(data);
+        #[cfg(feature = "inventory")]
+        {
+            self.audit.xmp = self.audit.active;
         }
     }
 

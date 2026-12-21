@@ -46,6 +46,7 @@ pub(super) fn apply_decoder_options(
     state: &mut DecoderState,
     decode_options: &JxlDecoderOptions,
     embedded_color_profile: &Option<JxlColorProfile>,
+    memory_tracker: &MemoryTracker,
 ) {
     state.render_spotcolors = decode_options.render_spot_colors;
     state.coalescing = decode_options.coalescing;
@@ -55,8 +56,10 @@ pub(super) fn apply_decoder_options(
     state.adjust_orientation = decode_options.adjust_orientation;
     state.desired_intensity_target = decode_options.desired_intensity_target;
     state.embedded_color_profile = embedded_color_profile.clone();
-    state.limits = decode_options.limits.clone();
-    state.memory_tracker = MemoryTracker::from_limit(decode_options.limits.max_memory_bytes);
+    state.limits = decode_options
+        .limits
+        .for_stream(state.file_header.image_metadata.animation.is_some());
+    state.memory_tracker = memory_tracker.clone();
     state.parallel = decode_options.parallel;
     state.scan_only = decode_options.scan_frames_only;
 }
@@ -163,12 +166,17 @@ fn check_size_limit(
     Ok(())
 }
 
-fn check_level_size(level: crate::api::JxlCodestreamLevel, (xs, ys): (usize, usize)) -> Result<()> {
-    for dimension in [xs, ys] {
-        if dimension as u64 > level.max_dimension() {
+fn check_dimensions([width, height]: [usize; 2], max: u64) -> Result<()> {
+    for dimension in [width, height] {
+        if dimension as u64 > max {
             return Err(at!(Error::ImageDimensionTooLarge(dimension as u64)));
         }
     }
+    Ok(())
+}
+
+fn check_level_size(level: crate::api::JxlCodestreamLevel, (xs, ys): (usize, usize)) -> Result<()> {
+    check_dimensions([xs, ys], level.max_dimension())?;
     if (xs as u64) * (ys as u64) > level.max_area() {
         return Err(at!(Error::ImageSizeTooLarge(xs, ys)));
     }
@@ -245,22 +253,30 @@ impl CodestreamParser {
             let mut br = BitReader::new(&self.non_section_buf);
             br.skip_bits(self.non_section_bit_offset as usize)?;
             let file_header = FileHeader::read(&mut br)?;
-            check_sample_precision(&decode_options.limits, &file_header.image_metadata)?;
+            let data = &file_header.image_metadata;
+            let limits = decode_options.limits.for_stream(data.animation.is_some());
+            check_sample_precision(&limits, data)?;
             let xsize = file_header.size.xsize() as usize;
             let ysize = file_header.size.ysize() as usize;
-            check_size_limit(
-                &decode_options.limits,
-                (xsize, ysize),
-                file_header.image_metadata.extra_channel_info.len(),
-            )?;
-            if let Some(preview) = &file_header.image_metadata.preview {
-                check_size_limit(
-                    &decode_options.limits,
-                    (preview.xsize() as usize, preview.ysize() as usize),
-                    file_header.image_metadata.extra_channel_info.len(),
-                )?;
+            let preview_size = data
+                .preview
+                .as_ref()
+                .map(|p| (p.xsize() as usize, p.ysize() as usize));
+            for (width, height) in core::iter::once((xsize, ysize)).chain(preview_size) {
+                if limits.has_bounded_level10() {
+                    let limit = crate::api::JxlCodestreamLevel::Level5.max_dimension();
+                    for (resource, actual) in [("width", width as u64), ("height", height as u64)] {
+                        if actual > limit {
+                            return Err(at!(Error::LimitExceeded {
+                                resource,
+                                actual,
+                                limit
+                            }));
+                        }
+                    }
+                }
+                check_size_limit(&limits, (width, height), data.extra_channel_info.len())?;
             }
-            let data = &file_header.image_metadata;
             self.animation = data.animation.clone();
             // The stored (coded) dimensions, before orientation is applied.
             let coded_size = (xsize, ysize);
@@ -326,10 +342,7 @@ impl CodestreamParser {
                     relative_to_max_display: data.tone_mapping.relative_to_max_display,
                     linear_below: data.tone_mapping.linear_below,
                 },
-                preview_size: data
-                    .preview
-                    .as_ref()
-                    .map(|p| (p.xsize() as usize, p.ysize() as usize)),
+                preview_size,
                 intrinsic_size: data
                     .intrinsic_size
                     .as_ref()
@@ -349,15 +362,14 @@ impl CodestreamParser {
             br.skip_bits(self.non_section_bit_offset as usize)?;
             let embedded_color_profile = if file_header.image_metadata.color_encoding.want_icc {
                 if self.icc_parser.is_none() {
-                    let output_limit = decode_options
+                    let limits = decode_options
                         .limits
-                        .max_codestream_level
-                        .max_icc_output_size();
+                        .for_stream(file_header.image_metadata.animation.is_some());
+                    let output_limit = limits.max_codestream_level.max_icc_output_size();
                     self.icc_parser = Some(IncrementalIccReader::new_with_output_limit(
                         &mut br,
-                        decode_options.limits.max_icc_size,
-                        output_limit
-                            .min(decode_options.limits.max_icc_size.unwrap_or(output_limit)),
+                        limits.max_icc_size,
+                        output_limit.min(limits.max_icc_size.unwrap_or(output_limit)),
                     )?);
                 }
                 let icc_parser = self.icc_parser.as_mut().unwrap();
@@ -449,6 +461,7 @@ impl CodestreamParser {
                 &mut decoder_state,
                 decode_options,
                 &self.embedded_color_profile,
+                &self.memory_tracker,
             );
             self.decoder_state = Some(decoder_state);
             // Reset bit offset to 0 since we've consumed everything up to a byte boundary
@@ -460,11 +473,12 @@ impl CodestreamParser {
 
         if self.frame_header.is_none() {
             crate::error::check_stop(stop)?;
+            let limits = &decoder_state.limits;
             let next_header = self
                 .parsed_frame_headers
                 .checked_add(1)
                 .ok_or_else(|| at!(Error::ArithmeticOverflow))?;
-            if let Some(limit) = decode_options.limits.max_frame_headers
+            if let Some(limit) = limits.max_frame_headers
                 && next_header > limit
             {
                 return Err(at!(Error::LimitExceeded {
@@ -505,16 +519,16 @@ impl CodestreamParser {
             // The frame is rendered at its upsampled size (up to 8x per axis),
             // so that is what the pixel limit must bound. Upstream jxl-rs c07c7d5.
             check_level_size(
-                decode_options.limits.max_codestream_level,
+                limits.max_codestream_level,
                 (frame_header.width as usize, frame_header.height as usize),
             )?;
             check_size_limit(
-                &decode_options.limits,
+                limits,
                 frame_header.size_upsampled(),
                 frame_header.num_extra_channels as usize,
             )?;
             check_frame_duration(
-                decode_options.limits.max_codestream_level,
+                limits.max_codestream_level,
                 self.animation.as_ref(),
                 frame_header.duration,
             )?;
@@ -528,7 +542,7 @@ impl CodestreamParser {
                     self.zero_duration_pixels,
                     frame_header.width as u64 * frame_header.height as u64,
                     frame_header.duration,
-                    decode_options.limits.max_codestream_level,
+                    limits.max_codestream_level,
                 )?;
             }
 
@@ -861,7 +875,7 @@ mod conformance_limit_tests {
             next_zero_duration_pixels(u64::MAX, 1, 0, JxlCodestreamLevel::Level10).unwrap(),
             0
         );
-        let mut parser = CodestreamParser::new();
+        let mut parser = CodestreamParser::new(MemoryTracker::unlimited());
         parser.zero_duration_pixels = total;
         parser.parsed_frame_headers = 257;
         let (header, _, _) =
@@ -897,19 +911,32 @@ mod conformance_limit_tests {
     #[test]
     fn large_level10_wire_header_needs_no_pixel_allocation() {
         let (width, height) = (1u64 << 20, 2048u64); // area 2^31, above the old fixed 2^30 cap
-        let bytes = crate::util::test::pack_bits(&[
-            (0x0aff, 16),
-            (0, 1), // signature, small=false
-            (3, 2),
-            (height - 1, 30),
-            (0, 3), // height, explicit aspect ratio
-            (3, 2),
-            (width - 1, 30), // width
-            (1, 1),
-            (1, 1), // default metadata and transform data
-        ]);
+        let header_bits = |width, height| {
+            crate::util::test::pack_bits(&[
+                (0x0aff, 16),
+                (0, 1), // signature, small=false
+                (3, 2),
+                (height - 1, 30),
+                (0, 3), // height, explicit aspect ratio
+                (3, 2),
+                (width - 1, 30), // width
+                (1, 1),
+                (1, 1), // default metadata and transform data
+            ])
+        };
+        let bytes = header_bits(width, height);
         let header = crate::api::read_header_with(&bytes, JxlDecoderLimits::unlimited()).unwrap();
         assert_eq!(header.info.size, (width as usize, height as usize));
+        let bounded =
+            JxlDecoderLimits::unlimited().with_still_codestream_level(JxlCodestreamLevel::Level10);
+        for (bytes, axis) in [(&bytes, "width"), (&header_bits(height, width), "height")] {
+            let error = crate::api::read_header_with(bytes, bounded.clone()).unwrap_err();
+            assert!(matches!(
+                error.error(),
+                Error::LimitExceeded { resource, actual, limit }
+                    if *resource == axis && *actual == width && *limit == 1 << 18
+            ));
+        }
         let error = crate::api::read_header_with(
             &bytes,
             JxlDecoderLimits::unlimited().with_max_codestream_level(JxlCodestreamLevel::Level5),
@@ -1084,9 +1111,22 @@ mod conformance_limit_tests {
                 limit: 120,
             }
         ));
-        let options = JxlDecoderOptions::default().with_limits(
-            JxlDecoderLimits::default().with_max_codestream_level(JxlCodestreamLevel::Level10),
-        );
+        let still_limits =
+            JxlDecoderLimits::default().with_still_codestream_level(JxlCodestreamLevel::Level10);
+        let error =
+            crate::api::decode_with(fast, JxlDecoderOptions::default().with_limits(still_limits))
+                .unwrap_err();
+        assert!(matches!(
+            error.error(),
+            Error::LimitExceeded {
+                resource: "frame rate",
+                actual: 500,
+                limit: 120,
+            }
+        ));
+        let animation_limits = JxlDecoderLimits::default()
+            .with_level10_animation(core::num::NonZeroU64::new(1).unwrap());
+        let options = JxlDecoderOptions::default().with_limits(animation_limits);
         let fast_image = crate::api::decode_with(fast, options).unwrap();
         assert_eq!(fast_image.data, original_image.data);
     }
