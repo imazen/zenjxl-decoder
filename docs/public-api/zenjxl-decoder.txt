@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenjxl-decoder.txt 1050 lines (supported surface) | zenjxl-decoder.features.txt 37 added (features: all-simd,avx,avx512,brob,cms,inventory,jpeg,metadata-rewrite,neon,profiling,rayon,reconstruct-hdr,sse42,std,threads,tracing,wasm128,zencodec) | zenjxl-decoder.internal.txt 117 lines (129 hidden + 0 excluded-feature)
+# files: zenjxl-decoder.txt 1052 lines (supported surface) | zenjxl-decoder.features.txt 37 added (features: all-simd,avx,avx512,brob,cms,inventory,jpeg,metadata-rewrite,neon,profiling,rayon,reconstruct-hdr,sse42,std,threads,tracing,wasm128,zencodec) | zenjxl-decoder.internal.txt 117 lines (129 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -14,7 +14,7 @@
 #   pub types (struct/enum/trait/alias)        70
 #   pub consts/statics                          5
 #   free functions                             12
-#   inherent methods                          350
+#   inherent methods                          352
 #   struct fields                             156
 #   enum variants                             379
 #   re-exports                                  8
@@ -24,9 +24,9 @@
 #
 # per-module pub lines:
 #   (root)                          194
-#   api                             790
+#   api                             792
 
-## items (971 lines)
+## items (973 lines)
 
 pub mod zenjxl_decoder
 pub mod api
@@ -519,8 +519,10 @@ pub fn api::JxlBoxes<'a>::new(&'a [u8]) -> Result<Self>
 pub fn api::JxlBoxes<'a>::offset(&self) -> usize
 pub struct api::JxlDecodeEstimate
 pub fn api::JxlDecodeEstimate::for_image(u32, u32, u8) -> core::option::Option<Self>
+pub fn api::JxlDecodeEstimate::for_image_saturating(u32, u32, u8) -> Self
 pub fn api::JxlDecodeEstimate::output_bytes(self) -> u64
 pub fn api::JxlDecodeEstimate::peak_memory_bytes(self) -> u64
+pub fn api::JxlDecodeEstimate::peak_memory_bytes_max(self) -> u64
 pub fn api::JxlDecodeEstimate::single_core_ms(self) -> u64
 pub struct api::JxlDecoder<State: api::states::JxlState>
 pub fn api::JxlDecoder<api::states::Initialized>::new(api::JxlDecoderOptions) -> Self

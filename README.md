@@ -27,7 +27,7 @@ The Rust lib name is `zenjxl_decoder`, so you `use zenjxl_decoder::...` in code.
 
 ```toml
 [dependencies]
-zenjxl-decoder = "0.4.0"
+zenjxl-decoder = "0.4.1"
 ```
 
 ```rust
@@ -154,7 +154,7 @@ The `threads` feature (on by default in the bundled `zenjxl-decoder-cli`) parall
 
 ```toml
 [dependencies]
-zenjxl-decoder = { version = "0.4.0", features = ["threads"] }
+zenjxl-decoder = { version = "0.4.1", features = ["threads"] }
 ```
 
 To force single-threaded mode at runtime, use `JxlDecoderOptions::default().with_parallel(false)`.
@@ -192,7 +192,10 @@ let with_info = match dec.process_with_pulse(&mut slice, &pulse)? {
 ## Other entry points
 
 - [`decode_with(bytes, options)`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/fn.decode_with.html) — full control over limits, cancellation, parallel mode, CMS, and premultiplied alpha.
-- [`read_header(bytes)`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/fn.read_header.html) / `read_header_with(bytes, limits)` — metadata only, no pixel decode.
+- [`read_header(bytes)`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/fn.read_header.html) / `read_header_with(bytes, limits)` / `read_header_with_options(bytes, options)` — metadata only, no pixel decode.
+- `JxlDecodeEstimate` & `JxlDecoder::reserve_output_bytes` (`JxlOutputReservation`) — geometry-based typical/upper-bound peak memory and wall-time estimates (accounting for up to 4 native `f32` reference frames), plus charging caller-owned output storage to the decoder's memory budget.
+- `JxlBoxes` / `JxlBox` / `scan_frames` — native container box and frame inventory without decoding pixels; enable `metadata-rewrite` for lossless container Exif/XMP/gain-map rewrite planning, or `inventory` for physical byte attribution via `zencodec`.
+- `codec` module (`zencodec` feature) — native `zencodec` `JxlDecoderConfig` / `JxlDecodeJob` supporting one-shot decode, direct strided sinks, sans-IO incremental packet/row streaming, composited animation on its exact clock, and HDR gain-map reconstruction (`reconstruct-hdr`).
 - `reconstruct_jpeg(bytes)` / `reconstruct_jpeg_with(..)` — losslessly reconstruct the original JPEG from a JXL that was transcoded from one (requires the `jpeg` feature). Returns `Ok(None)` when the file carries no reconstruction data.
 - The streaming [`JxlDecoder`](https://docs.rs/zenjxl-decoder/latest/zenjxl_decoder/api/struct.JxlDecoder.html) typestate API decodes frame-by-frame for animation, and seeks: `scanned_frames()` lists every visible frame with a `seek_target`, `start_new_frame(target)?` jumps to it (feed the file from `target.decode_start_file_offset`), and `JxlDecoderOptions::with_scan_frames_only(true)` builds the seek table from frame headers alone. Low-level untyped state (`JxlDecoderInner`) and aligned image buffers live under `zenjxl_decoder::api::low_level`.
 
@@ -207,6 +210,10 @@ let with_info = match dec.process_with_pulse(&mut slice, &pulse)? {
 | `cms` | — | [`lcms`](https://crates.io/crates/lcms) pure-Rust ICC-profile color transforms (`api::Lcms`, bit-exact port of Little CMS 2.20); custom CMS backends and raw CMYK do not require this feature (implies `std`) |
 | `brob` | — | Brotli decompression of `brob`-wrapped `Exif` / `xml ` metadata boxes (implies `std`) |
 | `jpeg` | — | Lossless JPEG reconstruction from JXL containers (implies `brob`) |
+| `zencodec` | — | Native [`zencodec`](https://crates.io/crates/zencodec) still, incremental packet/row, animation, and HDR decode jobs |
+| `reconstruct-hdr` | — | Reconstruct HDR output from SDR-base `jhgm` gain maps in `zencodec` jobs (implies `zencodec`) |
+| `inventory` | — | Physical container and codestream byte attribution in `zencodec` (implies `zencodec`) |
+| `metadata-rewrite` | — | Lossless container Exif/XMP/gain-map rewrite planner via `zenmeta` |
 
 ## Comparison with upstream `jxl-rs` (`jxl 0.8.0`)
 
@@ -224,7 +231,7 @@ let with_info = match dec.process_with_pulse(&mut slice, &pulse)? {
 | **Multithreading** | Built-in opt-in `threads` feature (Rayon, runtime `with_parallel(false)`) | Pluggable `JxlParallelRunner` trait (bring any executor; zero threadpool dep in `jxl`) |
 | **Color management (CMS)** | Built-in opt-in `cms` feature using `#![forbid(unsafe_code)]` [`lcms`](https://crates.io/crates/lcms) 0.1.2 (Little CMS 2.20 port, parallel inside render pipeline, byte-exact `djxl` CMYK→sRGB) + pluggable `JxlCms` | Separate `jxl_cms` (`moxcms`) crate applied post-decode by caller |
 | **JPEG recon (`jbrd`) & `brob`** | Full lossless JPEG reconstruction (`reconstruct_jpeg`, `jpeg` feature, 6/6 conformance byte-exact, skips pixel pipeline) + `brob` decompression + `Exif`/`XMP`/gain map/`hCdR` | Raw aux box extraction (`brotli` feature) + companion `jxl-gainmap` crate; no JPEG reconstruction |
-| **API & ecosystem** | One-shot `decode()`/`read_header()` + typestate `JxlDecoder<State>` + `api::low_level`; `whereat::At<Error>` + `ErrorClass`; enforced `coalescing(false)` layers; `with_dither_u8`; `zencodec` via [`zenjxl`](https://github.com/imazen/zenjxl) | Event-driven `JxlDecoder` + `reset()` reuse, `AlphaMode::Unpremultiplied`, `high_precision` mode, companion `jxl-image-rs-integration` crate |
+| **API & ecosystem** | One-shot `decode()`/`read_header()` + typestate `JxlDecoder<State>` + `api::low_level`; `whereat::At<Error>` + `ErrorClass`; enforced `coalescing(false)` layers; `with_dither_u8`; native `zencodec` jobs, `inventory`, and `metadata-rewrite` (also re-exported by [`zenjxl`](https://github.com/imazen/zenjxl)) | Event-driven `JxlDecoder` + `reset()` reuse, `AlphaMode::Unpremultiplied`, `high_precision` mode, companion `jxl-image-rs-integration` crate |
 
 ### Decode speed (`zenjxl-decoder 0.4.0` vs `jxl 0.8.0`)
 
@@ -272,7 +279,7 @@ Default builds (`#![forbid(unsafe_code)]`) depend only on pure-Rust crates:
 
 - **Imazen / Zen foundations:** [`archmage`](https://crates.io/crates/archmage), [`magetypes`](https://crates.io/crates/magetypes), [`enough`](https://crates.io/crates/enough), [`how-far`](https://crates.io/crates/how-far), [`whereat`](https://crates.io/crates/whereat), plus workspace crates `zenjxl-decoder-simd` and `zenjxl-decoder-macros`.
 - **Core utilities:** `atomic_refcell`, `bytemuck`, `libm`, `num-derive`, `num-traits`, `smallvec`, `thiserror`.
-- **Optional (feature-gated, off by default):** [`lcms`](https://crates.io/crates/lcms) (`cms`, pure-Rust Imazen port of Little CMS 2.20), `brotli` (`brob` / `jpeg`), `rayon` (`threads`), `tracing` (`tracing`).
+- **Optional (feature-gated, off by default):** [`lcms`](https://crates.io/crates/lcms) (`cms`, pure-Rust Imazen port of Little CMS 2.20), `brotli` (`brob` / `jpeg`), `rayon` (`threads`), `tracing` (`tracing`), plus Imazen `zencodec` / `zenmeta` / `zenpixels` / `zenpixels-convert` (`zencodec`, `reconstruct-hdr`, `inventory`, `metadata-rewrite`).
 
 ## License & Support
 **Imazen-Supported:** Tier 2 — Active Development · **API (Semver):** Evolving

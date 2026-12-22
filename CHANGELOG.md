@@ -17,6 +17,39 @@ This project is a fork of [libjxl/jxl-rs](https://github.com/libjxl/jxl-rs). The
   (`pixel_format_can_change_between_frames`), so this would only be for
   upstream API parity, and it would remove per-frame format switching.
 
+## [0.4.1] - 2026-12-22
+
+Additive release moving native bounded admission, container inventory, metadata
+rewrite planning, resource estimates, and `zencodec` decode jobs directly into
+`zenjxl-decoder` (with zero breaking changes from `0.4.0`).
+
+### Added
+- **Native `zencodec` decode jobs (`zencodec` feature):** `codec::JxlDecoderConfig`
+  and `codec::JxlDecodeJob` for one-shot decode, direct strided integer sinks,
+  sans-IO incremental packet/row streaming, composited animation on its exact
+  rational clock, and HDR metadata preservation (#119).
+- **HDR gain-map reconstruction (`reconstruct-hdr` feature):** Reconstructs HDR
+  linear output from SDR-base `jhgm` gain-map bundles inside `zencodec` jobs
+  (#119).
+- **Native resource estimates & output budget reservations:**
+  `api::JxlDecodeEstimate` (`for_image`, `for_image_saturating`,
+  `output_bytes`, `peak_memory_bytes`, `peak_memory_bytes_max` including up to
+  four native `f32` reference frames at `64 B/px`, `single_core_ms`) and
+  `JxlDecoder::reserve_output_bytes` returning `api::JxlOutputReservation` so
+  caller-owned output storage is charged against the decoder's memory budget
+  (#119).
+- **Bounded admission helpers:** `JxlDecoderLimits::with_still_codestream_level`,
+  `JxlDecoderLimits::with_level10_animation`, and `read_header_with_options`
+  preserving Level 5 / Level 10 limit axes (#119).
+- **Container inventory & lossless metadata rewrite (`inventory`,
+  `metadata-rewrite` features):** `api::JxlBoxes`, `api::JxlBox`,
+  `api::scan_frames`, physical container/codestream byte attribution, trailing
+  Exif/XMP preservation, and lossless container metadata rewrite planning
+  (#119).
+
+### Fixed
+- Pass pinned references to every CI coverage shard (#119).
+
 ## [0.4.0] - 2026-12-14
 
 ### Migrating from 0.3.10

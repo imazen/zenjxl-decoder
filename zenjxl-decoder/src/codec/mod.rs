@@ -156,12 +156,10 @@ impl DecoderConfig for JxlDecoderConfig {
         compute: &ComputeEnvironment,
     ) -> ResourceEstimate {
         let bpp = image.pixel_format().layout().bytes_per_pixel() as u8;
-        JxlDecodeEstimate::for_image(image.width(), image.height(), bpp)
-            .map(|e| {
-                ResourceEstimate::new(e.peak_memory_bytes(), e.single_core_ms())
-                    .with_threading(ThreadingInformation::SERIAL)
-            })
-            .unwrap_or_else(|| ResourceEstimate::conservative(image))
+        let estimate = JxlDecodeEstimate::for_image_saturating(image.width(), image.height(), bpp);
+        ResourceEstimate::new(estimate.peak_memory_bytes(), estimate.single_core_ms())
+            .with_peak_memory_bytes_max(estimate.peak_memory_bytes_max())
+            .with_threading(ThreadingInformation::SERIAL)
             .at_cores(compute.cores())
     }
 
