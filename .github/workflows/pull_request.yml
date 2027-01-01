@@ -136,7 +136,7 @@ jobs:
         components: llvm-tools-preview
 
     - name: Download required PNG references
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       with:
         name: coverage-reference-pngs
         path: ${{ github.workspace }}/corpus/jxl/reference
@@ -147,7 +147,7 @@ jobs:
       run: python3 scripts/upstream-audit/prepare_feature_references.py --check
 
     - name: Download instrumented test binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       with:
         name: coverage-bins
         path: ${{ runner.temp }}/coverage-bins
@@ -186,13 +186,13 @@ jobs:
         components: llvm-tools-preview
 
     - name: Download instrumented test binaries
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       with:
         name: coverage-bins
         path: ${{ runner.temp }}/coverage-bins
 
     - name: Download all shard profiles
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@v8
       with:
         pattern: coverage-shard-*
         path: ${{ runner.temp }}/coverage-shards
