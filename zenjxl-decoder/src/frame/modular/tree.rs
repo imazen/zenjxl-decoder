@@ -387,80 +387,129 @@ impl<'a> BitsetTreeView<'a> {
         self.num_leaf_buckets
     }
 
+    /// Unrolled `P`-property single-bucket lookup: gathers all `P` property
+    /// values and LUT intervals before ANDing masks so out-of-order CPUs (notably
+    /// ARM64) overlap all `P` table loads without a loop-carried dependency.
     #[inline(always)]
-    fn leaf_props<const PROPERTIES: usize, const LEAF_BUCKETS: usize>(
-        &self,
-        properties: &[i32],
-    ) -> &TreeLeaf {
-        let mut ps = [0i32; PROPERTIES];
-        for i in 0..PROPERTIES {
+    fn leaf_single_bucket_n<const P: usize>(&self, properties: &[i32]) -> &TreeLeaf {
+        let mut ps = [0i32; P];
+        for i in 0..P {
             ps[i] = properties[self.properties[i] as usize];
         }
-        let mut ivs = [0usize; PROPERTIES];
-        for i in 0..PROPERTIES {
+        let mut ivs = [0usize; P];
+        for i in 0..P {
             ivs[i] = self.property_luts[i][p_to_idx(ps[i])] as usize;
         }
-        match LEAF_BUCKETS {
-            1 => {
-                let mut m0 = !0u64;
-                for &iv in &ivs {
-                    m0 &= self.leaf_masks_1[iv];
-                }
-                &self.leaves[m0.trailing_zeros() as usize]
-            }
-            2 => {
-                let mut m0 = !0u64;
-                let mut m1 = !0u64;
-                for &iv in &ivs {
-                    let mask = self.leaf_masks_2[iv];
-                    m0 &= mask[0];
-                    m1 &= mask[1];
-                }
-                let leaf = if m0 != 0 {
-                    m0.trailing_zeros()
-                } else {
-                    64 + m1.trailing_zeros()
-                };
-                &self.leaves[leaf as usize]
-            }
-            _ => {
-                let mut m = [!0u64; 4];
-                for &iv in &ivs {
-                    let mask = self.leaf_masks_4[iv];
-                    m[0] &= mask[0];
-                    m[1] &= mask[1];
-                    m[2] &= mask[2];
-                    m[3] &= mask[3];
-                }
-                let leaf = if m[0] != 0 {
-                    m[0].trailing_zeros()
-                } else if m[1] != 0 {
-                    64 + m[1].trailing_zeros()
-                } else if m[2] != 0 {
-                    128 + m[2].trailing_zeros()
-                } else {
-                    192 + m[3].trailing_zeros()
-                };
-                &self.leaves[leaf as usize]
-            }
+        let mut m0 = !0u64;
+        for &iv in &ivs {
+            m0 &= self.leaf_masks_1[iv];
         }
+        &self.leaves[m0.trailing_zeros() as usize]
     }
 
+    /// Inline single-bucket (`<= 64` leaves) leaf lookup for the hot interior loop
+    /// of `decode_bitset_ans`. Unrolls the common `1..=4` property counts for full
+    /// load parallelism while falling back to a compact loop for `5..=8` properties.
     #[inline(always)]
-    pub(super) fn leaf<const LEAF_BUCKETS: usize>(&self, properties: &[i32]) -> &TreeLeaf {
+    pub(super) fn leaf_single_bucket(&self, properties: &[i32]) -> &TreeLeaf {
         match self.num_properties {
             1 => {
                 let p = properties[self.properties[0] as usize];
                 let leaf = self.property_luts[0][p_to_idx(p)];
                 &self.leaves[leaf as usize]
             }
-            2 => self.leaf_props::<2, LEAF_BUCKETS>(properties),
-            3 => self.leaf_props::<3, LEAF_BUCKETS>(properties),
-            4 => self.leaf_props::<4, LEAF_BUCKETS>(properties),
-            5 => self.leaf_props::<5, LEAF_BUCKETS>(properties),
-            6 => self.leaf_props::<6, LEAF_BUCKETS>(properties),
-            7 => self.leaf_props::<7, LEAF_BUCKETS>(properties),
-            _ => self.leaf_props::<8, LEAF_BUCKETS>(properties),
+            2 => self.leaf_single_bucket_n::<2>(properties),
+            3 => self.leaf_single_bucket_n::<3>(properties),
+            4 => self.leaf_single_bucket_n::<4>(properties),
+            _ => {
+                let mut m0 = !0u64;
+                for i in 0..self.num_properties {
+                    let p = properties[self.properties[i] as usize];
+                    let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                    m0 &= self.leaf_masks_1[iv];
+                }
+                &self.leaves[m0.trailing_zeros() as usize]
+            }
+        }
+    }
+
+    /// Unrolled `P`-property 2-bucket (`65..=128` leaves) lookup for the hot
+    /// interior loop of `decode_bitset_ans`.
+    #[inline(always)]
+    fn leaf_two_bucket_n<const P: usize>(&self, properties: &[i32]) -> &TreeLeaf {
+        let mut ps = [0i32; P];
+        for i in 0..P {
+            ps[i] = properties[self.properties[i] as usize];
+        }
+        let mut ivs = [0usize; P];
+        for i in 0..P {
+            ivs[i] = self.property_luts[i][p_to_idx(ps[i])] as usize;
+        }
+        let mut m0 = !0u64;
+        let mut m1 = !0u64;
+        for &iv in &ivs {
+            let mask = self.leaf_masks_2[iv];
+            m0 &= mask[0];
+            m1 &= mask[1];
+        }
+        let leaf = if m0 != 0 {
+            m0.trailing_zeros()
+        } else {
+            64 + m1.trailing_zeros()
+        };
+        &self.leaves[leaf as usize]
+    }
+
+    /// Inline multi-bucket (`65..=256` leaves) leaf lookup for the hot interior
+    /// loop of `decode_bitset_ans`. Avoids a per-pixel out-of-line call to
+    /// `leaf_dynamic` (which stays `#[inline(never)]` for cold borders and the
+    /// non-ANS fallback) and unrolls `2..=4` properties for 2-bucket trees.
+    #[inline(always)]
+    pub(super) fn leaf_multi_bucket(&self, properties: &[i32]) -> &TreeLeaf {
+        if self.num_leaf_buckets == 2 {
+            match self.num_properties {
+                2 => self.leaf_two_bucket_n::<2>(properties),
+                3 => self.leaf_two_bucket_n::<3>(properties),
+                4 => self.leaf_two_bucket_n::<4>(properties),
+                _ => {
+                    let mut m0 = !0u64;
+                    let mut m1 = !0u64;
+                    for i in 0..self.num_properties {
+                        let p = properties[self.properties[i] as usize];
+                        let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                        let mask = self.leaf_masks_2[iv];
+                        m0 &= mask[0];
+                        m1 &= mask[1];
+                    }
+                    let leaf = if m0 != 0 {
+                        m0.trailing_zeros()
+                    } else {
+                        64 + m1.trailing_zeros()
+                    };
+                    &self.leaves[leaf as usize]
+                }
+            }
+        } else {
+            let mut m = [!0u64; 4];
+            for i in 0..self.num_properties {
+                let p = properties[self.properties[i] as usize];
+                let iv = self.property_luts[i][p_to_idx(p)] as usize;
+                let mask = self.leaf_masks_4[iv];
+                m[0] &= mask[0];
+                m[1] &= mask[1];
+                m[2] &= mask[2];
+                m[3] &= mask[3];
+            }
+            let leaf = if m[0] != 0 {
+                m[0].trailing_zeros()
+            } else if m[1] != 0 {
+                64 + m[1].trailing_zeros()
+            } else if m[2] != 0 {
+                128 + m[2].trailing_zeros()
+            } else {
+                192 + m[3].trailing_zeros()
+            };
+            &self.leaves[leaf as usize]
         }
     }
 
@@ -1795,14 +1844,16 @@ mod bitset_tests {
                         else {
                             unreachable!()
                         };
-                        let leaf = match expected_buckets {
-                            1 => view.leaf::<1>(&pb),
-                            2 => view.leaf::<2>(&pb),
-                            _ => view.leaf::<4>(&pb),
-                        };
+                        let leaf = view.leaf_dynamic(&pb);
                         assert_eq!(leaf.context, id);
                         assert_eq!(leaf.multiplier, multiplier);
                         assert_eq!(leaf.offset, offset);
+                        if expected_buckets == 1 {
+                            let single = view.leaf_single_bucket(&pb);
+                            assert_eq!(single.context, id);
+                            assert_eq!(single.multiplier, multiplier);
+                            assert_eq!(single.offset, offset);
+                        }
                     }
                 }
             }
