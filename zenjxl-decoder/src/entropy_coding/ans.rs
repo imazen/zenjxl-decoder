@@ -390,23 +390,23 @@ impl AnsCodes {
         &self.flat[start..start + len]
     }
 
-    /// Reads one symbol from a single cluster's fixed-size bucket slice.
-    /// Specializing `LOG_ALPHA` (5..=8) eliminates variable shifts and lets
-    /// the compiler prove `i < N` without a bounds check.
+    /// Reads one symbol from a single cluster's bucket slice (`buckets.len() == 1 << log_alpha`,
+    /// power of two in `32..=256`). Uses the precomputed `log_bucket_size` and `bucket_mask`
+    /// directly so callers don't need 4× monomorphization across `log_alpha` 5..=8.
     #[inline(always)]
-    pub(crate) fn read_fast_buckets<const LOG_ALPHA: usize, const N: usize>(
-        buckets: &[Bucket; N],
+    pub(crate) fn read_fast_buckets(
+        buckets: &[Bucket],
+        log_bucket_size: usize,
+        bucket_mask: u32,
         fb: &mut FastBits<'_>,
         state: &mut u32,
     ) -> u32 {
-        const { assert!(LOG_ALPHA >= 5 && LOG_ALPHA <= 8 && N == (1 << LOG_ALPHA)) };
-        let log_bucket_size = LOG_SUM_PROBS - LOG_ALPHA;
-        let bucket_mask = (1u32 << log_bucket_size) - 1;
+        debug_assert!(buckets.len().is_power_of_two());
         let idx = *state & 0xfff;
         let i = (idx >> log_bucket_size) as usize;
         let pos = idx & bucket_mask;
 
-        let bucket = buckets[i];
+        let bucket = buckets[i & (buckets.len() - 1)];
         let use_alias = pos >= bucket.alias_cutoff as u32;
         let dist = if use_alias {
             (bucket.dist ^ bucket.alias_dist_xor) as u32
@@ -434,6 +434,16 @@ impl AnsCodes {
         };
         fb.consume_optimistic(if need_refill { 16 } else { 0 });
         symbol
+    }
+
+    #[inline(always)]
+    pub(crate) fn log_bucket_size(&self) -> usize {
+        self.log_bucket_size
+    }
+
+    #[inline(always)]
+    pub(crate) fn bucket_mask(&self) -> u32 {
+        self.bucket_mask
     }
 
     /// One ANS step for histogram `ctx`: the bucket for `state`, then the

@@ -240,15 +240,17 @@ fn decode_fused_prefix<'r, 'b, 'a>(
 }
 
 #[inline(always)]
-fn next_signed_buckets<const LOG_ALPHA: usize, const N: usize, const UINT_KIND: u8>(
-    buckets: &[Bucket; N],
+fn next_signed_buckets<const UINT_KIND: u8>(
+    buckets: &[Bucket],
+    log_bucket_size: usize,
+    bucket_mask: u32,
     uint: HybridUint,
     fb: &mut crate::bit_reader::FastBits<'_>,
     ans_state: &mut u32,
     nbits_acc: &mut u32,
 ) -> i32 {
     fb.refill_optimistic();
-    let token = AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(buckets, fb, ans_state);
+    let token = AnsCodes::read_fast_buckets(buckets, log_bucket_size, bucket_mask, fb, ans_state);
     let raw = match UINT_KIND {
         1 => HybridUint::read_config_420_fast(token, fb, nbits_acc),
         2 => HybridUint::read_config_n00_fast::<0>(token, fb, nbits_acc),
@@ -262,14 +264,11 @@ fn next_signed_buckets<const LOG_ALPHA: usize, const N: usize, const UINT_KIND: 
 /// ANS state, bit buffer, and cluster bucket slice in registers without
 /// `PredictionData`, `Codes` dispatch, or per-pixel bounds checks.
 #[archmage::attune(_v3, dispatch)]
-fn decode_single_gradient_ans_inner<
-    'a,
-    const LOG_ALPHA: usize,
-    const N: usize,
-    const UINT_KIND: u8,
->(
+fn decode_single_gradient_ans_inner<'a, const UINT_KIND: u8>(
     channel: &mut ModularChannel,
-    buckets: &[Bucket; N],
+    buckets: &[Bucket],
+    log_bucket_size: usize,
+    bucket_mask: u32,
     uint: HybridUint,
     cursor: PlainCursor<'a>,
 ) -> PlainCursor<'a> {
@@ -284,8 +283,10 @@ fn decode_single_gradient_ans_inner<
         if y == 0 {
             let mut left = 0i32;
             for pixel in row {
-                let res = next_signed_buckets::<LOG_ALPHA, N, UINT_KIND>(
+                let res = next_signed_buckets::<UINT_KIND>(
                     buckets,
+                    log_bucket_size,
+                    bucket_mask,
                     uint,
                     &mut fb,
                     &mut ans_state,
@@ -300,8 +301,10 @@ fn decode_single_gradient_ans_inner<
         let mut left = top[0];
         let mut top_left = top[0];
         for (pixel, &above) in row.iter_mut().zip(top) {
-            let res = next_signed_buckets::<LOG_ALPHA, N, UINT_KIND>(
+            let res = next_signed_buckets::<UINT_KIND>(
                 buckets,
+                log_bucket_size,
+                bucket_mask,
                 uint,
                 &mut fb,
                 &mut ans_state,
@@ -381,29 +384,36 @@ fn try_decode_single_gradient_ans(
         0
     };
 
-    macro_rules! dispatch_uint {
-        ($log_alpha:expr, $n:expr) => {{
-            let arr: &[Bucket; $n] = buckets.try_into().unwrap();
-            match uint_kind {
-                1 => decode_single_gradient_ans_inner::<$log_alpha, $n, 1>(
-                    channel, arr, uint, cursor,
-                ),
-                2 => decode_single_gradient_ans_inner::<$log_alpha, $n, 2>(
-                    channel, arr, uint, cursor,
-                ),
-                _ => decode_single_gradient_ans_inner::<$log_alpha, $n, 0>(
-                    channel, arr, uint, cursor,
-                ),
-            }
-        }};
+    if !(5..=8).contains(&ans.log_alpha_size()) {
+        return false;
     }
-
-    let cursor = match ans.log_alpha_size() {
-        5 => dispatch_uint!(5, 32),
-        6 => dispatch_uint!(6, 64),
-        7 => dispatch_uint!(7, 128),
-        8 => dispatch_uint!(8, 256),
-        _ => return false,
+    let log_bucket_size = ans.log_bucket_size();
+    let bucket_mask = ans.bucket_mask();
+    let cursor = match uint_kind {
+        1 => decode_single_gradient_ans_inner::<1>(
+            channel,
+            buckets,
+            log_bucket_size,
+            bucket_mask,
+            uint,
+            cursor,
+        ),
+        2 => decode_single_gradient_ans_inner::<2>(
+            channel,
+            buckets,
+            log_bucket_size,
+            bucket_mask,
+            uint,
+            cursor,
+        ),
+        _ => decode_single_gradient_ans_inner::<0>(
+            channel,
+            buckets,
+            log_bucket_size,
+            bucket_mask,
+            uint,
+            cursor,
+        ),
     };
     #[cfg(test)]
     tests::CURSOR_USES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -503,14 +513,12 @@ fn decode_single_gradient_ans_lz77_row0(
 /// Caller decodes row 0 via `decode_single_gradient_ans_lz77_row0`.
 #[archmage::attune(_v3, dispatch)]
 #[allow(clippy::too_many_arguments)]
-fn decode_single_gradient_ans_lz77_inner<
-    const LOG_ALPHA: usize,
-    const N: usize,
-    const UINT_KIND: u8,
->(
+fn decode_single_gradient_ans_lz77_inner<const UINT_KIND: u8>(
     channel: &mut ModularChannel,
-    buckets: &[Bucket; N],
-    dist_buckets: &[Bucket; N],
+    buckets: &[Bucket],
+    dist_buckets: &[Bucket],
+    log_bucket_size: usize,
+    bucket_mask: u32,
     uint: HybridUint,
     len_uint: HybridUint,
     dist_uint: HybridUint,
@@ -566,8 +574,13 @@ fn decode_single_gradient_ans_lz77_inner<
                 continue;
             }
             fb.refill_optimistic();
-            let token =
-                AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(buckets, &mut fb, &mut ans_state);
+            let token = AnsCodes::read_fast_buckets(
+                buckets,
+                log_bucket_size,
+                bucket_mask,
+                &mut fb,
+                &mut ans_state,
+            );
             if let Some(lz_token) = token.checked_sub(min_symbol) {
                 if num_decoded == 0 {
                     *lz77_repeat = true;
@@ -591,8 +604,10 @@ fn decode_single_gradient_ans_lz77_inner<
                     continue;
                 };
                 fb.refill_optimistic();
-                let dist_tok = AnsCodes::read_fast_buckets::<LOG_ALPHA, N>(
+                let dist_tok = AnsCodes::read_fast_buckets(
                     dist_buckets,
+                    log_bucket_size,
+                    bucket_mask,
                     &mut fb,
                     &mut ans_state,
                 );
@@ -940,30 +955,45 @@ fn try_decode_single_gradient_ans_lz77(
         return true;
     }
 
-    macro_rules! dispatch_lz {
-        ($log_alpha:expr, $n:expr) => {{
-            let b: &[Bucket; $n] = buckets.try_into().unwrap();
-            let db: &[Bucket; $n] = dist_buckets.try_into().unwrap();
-            match uint_kind {
-                1 => decode_single_gradient_ans_lz77_inner::<$log_alpha, $n, 1>(
-                    channel, b, db, uint, len_uint, dist_uint, reader, br,
-                ),
-                2 => decode_single_gradient_ans_lz77_inner::<$log_alpha, $n, 2>(
-                    channel, b, db, uint, len_uint, dist_uint, reader, br,
-                ),
-                _ => decode_single_gradient_ans_lz77_inner::<$log_alpha, $n, 0>(
-                    channel, b, db, uint, len_uint, dist_uint, reader, br,
-                ),
-            }
-        }};
-    }
-
-    match log_alpha {
-        5 => dispatch_lz!(5, 32),
-        6 => dispatch_lz!(6, 64),
-        7 => dispatch_lz!(7, 128),
-        8 => dispatch_lz!(8, 256),
-        _ => unreachable!(),
+    let log_bucket_size = ans.log_bucket_size();
+    let bucket_mask = ans.bucket_mask();
+    match uint_kind {
+        1 => decode_single_gradient_ans_lz77_inner::<1>(
+            channel,
+            buckets,
+            dist_buckets,
+            log_bucket_size,
+            bucket_mask,
+            uint,
+            len_uint,
+            dist_uint,
+            reader,
+            br,
+        ),
+        2 => decode_single_gradient_ans_lz77_inner::<2>(
+            channel,
+            buckets,
+            dist_buckets,
+            log_bucket_size,
+            bucket_mask,
+            uint,
+            len_uint,
+            dist_uint,
+            reader,
+            br,
+        ),
+        _ => decode_single_gradient_ans_lz77_inner::<0>(
+            channel,
+            buckets,
+            dist_buckets,
+            log_bucket_size,
+            bucket_mask,
+            uint,
+            len_uint,
+            dist_uint,
+            reader,
+            br,
+        ),
     }
     true
 }
@@ -975,10 +1005,11 @@ fn try_decode_single_gradient_ans_lz77(
 #[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn decode_bitset_ans_edge<'a, const HAS_WP: bool, const CONFIG_420: bool>(
+fn decode_bitset_ans_edge<'a, const HAS_WP: bool>(
     bitset: &BitsetTreeView<'_>,
     ans: &AnsCodes,
     uint_configs: &[HybridUint],
+    config_420: bool,
     mut cursor: PlainCursor<'a>,
     pd: PredictionData,
     x: usize,
@@ -1002,7 +1033,7 @@ fn decode_bitset_ans_edge<'a, const HAS_WP: bool, const CONFIG_420: bool>(
     cursor.fb.refill_optimistic();
     let ctx = pred_res.context as usize;
     let tok = ans.read_fast(&mut cursor.fb, &mut cursor.ans, ctx);
-    let raw = if CONFIG_420 {
+    let raw = if config_420 {
         HybridUint::read_config_420_fast(tok, &mut cursor.fb, &mut cursor.nbits_acc)
     } else {
         uint_configs[ctx].read_fast(tok, &mut cursor.fb, &mut cursor.nbits_acc)
@@ -1024,7 +1055,7 @@ fn decode_bitset_ans_edge<'a, const HAS_WP: bool, const CONFIG_420: bool>(
 fn decode_bitset_ans<
     'a,
     const HAS_WP: bool,
-    const LEAF_BUCKETS: usize,
+    const SINGLE_BUCKET: bool,
     const DEFAULT_WP: bool,
     const CONFIG_420: bool,
 >(
@@ -1066,10 +1097,11 @@ fn decode_bitset_ans<
         if y == 0 || width <= 4 {
             for x in 0..width {
                 let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-                let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, CONFIG_420>(
+                let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP>(
                     bitset,
                     ans,
                     uint_configs,
+                    CONFIG_420,
                     PlainCursor {
                         fb,
                         ans: ans_state,
@@ -1095,10 +1127,11 @@ fn decode_bitset_ans<
         let mut last = 0i32;
         for x in 0..2 {
             pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, CONFIG_420>(
+            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP>(
                 bitset,
                 ans,
                 uint_configs,
+                CONFIG_420,
                 PlainCursor {
                     fb,
                     ans: ans_state,
@@ -1134,9 +1167,12 @@ fn decode_bitset_ans<
                 property_buffer,
                 used_mask,
             );
-            let pred_res = bitset
-                .leaf::<LEAF_BUCKETS>(property_buffer)
-                .prediction(pd, wp_pred);
+            let leaf = if SINGLE_BUCKET {
+                bitset.leaf_single_bucket(property_buffer)
+            } else {
+                bitset.leaf_multi_bucket(property_buffer)
+            };
+            let pred_res = leaf.prediction(pd, wp_pred);
             fb.refill_optimistic();
             let ctx = pred_res.context as usize;
             let tok = ans.read_fast(&mut fb, &mut ans_state, ctx);
@@ -1155,10 +1191,11 @@ fn decode_bitset_ans<
 
         for x in width - 2..width {
             let pd = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP, CONFIG_420>(
+            let (val, next_cur) = decode_bitset_ans_edge::<HAS_WP>(
                 bitset,
                 ans,
                 uint_configs,
+                CONFIG_420,
                 PlainCursor {
                     fb,
                     ans: ans_state,
@@ -1483,24 +1520,20 @@ fn decode_bitset_channel(
                 )
             };
         }
-        let cursor = match (plan.config_420, plan.uses_wp, default_wp, buckets) {
-            (true, true, true, 1) => run_ans!(true, 1, true, true, wp_state.as_mut()),
-            (true, true, true, 2) => run_ans!(true, 2, true, true, wp_state.as_mut()),
-            (true, true, true, _) => run_ans!(true, 4, true, true, wp_state.as_mut()),
-            (true, false, _, 1) => run_ans!(false, 1, false, true, None),
-            (true, false, _, 2) => run_ans!(false, 2, false, true, None),
-            (true, false, _, _) => run_ans!(false, 4, false, true, None),
-            (false, true, true, 1) => run_ans!(true, 1, true, false, wp_state.as_mut()),
-            (false, true, true, 2) => run_ans!(true, 2, true, false, wp_state.as_mut()),
-            (false, true, true, _) => run_ans!(true, 4, true, false, wp_state.as_mut()),
+        let single_bucket = buckets == 1;
+        let cursor = match (plan.config_420, plan.uses_wp, default_wp, single_bucket) {
+            (true, true, true, true) => run_ans!(true, true, true, true, wp_state.as_mut()),
+            (true, true, true, false) => run_ans!(true, false, true, true, wp_state.as_mut()),
+            (true, false, _, true) => run_ans!(false, true, false, true, None),
+            (true, false, _, false) => run_ans!(false, false, false, true, None),
+            (false, true, true, true) => run_ans!(true, true, true, false, wp_state.as_mut()),
+            (false, true, true, false) => run_ans!(true, false, true, false, wp_state.as_mut()),
             // Non-default custom WP parameters are rare; share the general
             // uint_configs path (bit-exact for config_420 as well).
-            (_, true, false, 1) => run_ans!(true, 1, false, false, wp_state.as_mut()),
-            (_, true, false, 2) => run_ans!(true, 2, false, false, wp_state.as_mut()),
-            (_, true, false, _) => run_ans!(true, 4, false, false, wp_state.as_mut()),
-            (false, false, _, 1) => run_ans!(false, 1, false, false, None),
-            (false, false, _, 2) => run_ans!(false, 2, false, false, None),
-            (false, false, _, _) => run_ans!(false, 4, false, false, None),
+            (_, true, false, true) => run_ans!(true, true, false, false, wp_state.as_mut()),
+            (_, true, false, false) => run_ans!(true, false, false, false, wp_state.as_mut()),
+            (false, false, _, true) => run_ans!(false, true, false, false, None),
+            (false, false, _, false) => run_ans!(false, false, false, false, None),
         };
         reader.finish_plain_cursor(cursor, br);
     } else if plan.uses_wp {
@@ -1642,6 +1675,61 @@ fn decode_modular_channel_impl<D: ModularChannelDecoder>(
     Ok(())
 }
 
+/// Outlined border-pixel helper for `channel_loop`: keeps boundary handling
+/// (`y < 2`, `x < 2`, `x >= width - 2`) out of the hot interior loop so
+/// `decoder.decode_one` is only inlined once for borders and once for the
+/// interior row instead of 4×.
+#[cold]
+#[inline(never)]
+fn decode_one_cold<D: ModularChannelDecoder, S: SymbolSource>(
+    decoder: &mut D,
+    prediction_data: PredictionData,
+    pos: (usize, usize),
+    xsize: usize,
+    mut src: S,
+    histograms: &Histograms,
+) -> (i32, S) {
+    let val = decoder.decode_one(prediction_data, pos, xsize, &mut src, histograms);
+    (val, src)
+}
+
+/// Outlined hot interior-row loop (`x in 2..width-2`, `y >= 2`) for `channel_loop`.
+///
+/// Keeping the interior pixel loop in its own call-free function — and passing
+/// both `D` and `S` by value once per row — lets LLVM scalar-replace all
+/// loop-invariant fields (`reader`, `br`, `histograms`, `tree`, `property_buffer`,
+/// `used_mask`) into registers with zero alias reloads and zero interference from
+/// the sibling `decode_one_cold` border calls in the outer `for y` loop.
+#[inline(never)]
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+fn decode_interior_row<D: ModularChannelDecoder, S: SymbolSource>(
+    mut decoder: D,
+    row: &mut [i32],
+    row_top: &[i32],
+    row_toptop: &[i32],
+    y: usize,
+    width: usize,
+    mut prediction_data: PredictionData,
+    mut last: i32,
+    mut src: S,
+    histograms: &Histograms,
+) -> (D, S) {
+    for x in 2..width - 2 {
+        prediction_data = prediction_data.update_for_interior_row(
+            row_top,
+            row_toptop,
+            x,
+            last,
+            D::NEEDS_TOP,
+            D::NEEDS_TOPTOP,
+        );
+        let val = decoder.decode_one(prediction_data, (x, y), width, &mut src, histograms);
+        row[x] = val;
+        last = val;
+    }
+    (decoder, src)
+}
+
 /// Takes and returns the symbol source by value so a cursor in it can live
 /// in registers.
 #[inline(always)]
@@ -1662,11 +1750,6 @@ fn channel_loop<D: ModularChannelDecoder, S: SymbolSource>(
 
     const { assert!(IMAGE_OFFSET.1 == 2) };
 
-    // Let the compiler decide whether inlining in the borders is worth it.
-    let do_decode_cold = |decoder: &mut D, prediction_data, pos, src: &mut S| {
-        decoder.decode_one(prediction_data, pos, size.0, src, histograms)
-    };
-
     for y in 0..size.1 {
         decoder.init_row(buffers, chan, y);
         let [row, row_top, row_toptop] =
@@ -1678,34 +1761,59 @@ fn channel_loop<D: ModularChannelDecoder, S: SymbolSource>(
         let mut prediction_data = PredictionData::default();
         for x in 0..2 {
             prediction_data = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let val = do_decode_cold(&mut decoder, prediction_data, (x, y), &mut src);
+            let (val, next_src) = decode_one_cold(
+                &mut decoder,
+                prediction_data,
+                (x, y),
+                size.0,
+                src,
+                histograms,
+            );
+            src = next_src;
             row[x] = val;
             last = val;
         }
         if y < 2 {
             for x in 2..size.0 - 2 {
                 let prediction_data = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-                let val = do_decode_cold(&mut decoder, prediction_data, (x, y), &mut src);
+                let (val, next_src) = decode_one_cold(
+                    &mut decoder,
+                    prediction_data,
+                    (x, y),
+                    size.0,
+                    src,
+                    histograms,
+                );
+                src = next_src;
                 row[x] = val;
             }
         } else {
-            for x in 2..size.0 - 2 {
-                prediction_data = prediction_data.update_for_interior_row(
-                    row_top,
-                    row_toptop,
-                    x,
-                    last,
-                    D::NEEDS_TOP,
-                    D::NEEDS_TOPTOP,
-                );
-                let val = decoder.decode_one(prediction_data, (x, y), size.0, &mut src, histograms);
-                row[x] = val;
-                last = val;
-            }
+            let (next_dec, next_src) = decode_interior_row(
+                decoder,
+                row,
+                row_top,
+                row_toptop,
+                y,
+                size.0,
+                prediction_data,
+                last,
+                src,
+                histograms,
+            );
+            decoder = next_dec;
+            src = next_src;
         }
         for x in size.0 - 2..size.0 {
             prediction_data = PredictionData::get_rows(row, row_top, row_toptop, x, y);
-            let val = do_decode_cold(&mut decoder, prediction_data, (x, y), &mut src);
+            let (val, next_src) = decode_one_cold(
+                &mut decoder,
+                prediction_data,
+                (x, y),
+                size.0,
+                src,
+                histograms,
+            );
+            src = next_src;
             row[x] = val;
         }
     }
